@@ -12,6 +12,8 @@
 //| hieu den tre/EA khong phan hoi) thi DAT BU lenh cho (Limit/Stop) |
 //| tai Entry cua Signal, tu huy sau N giay (InpMakeupExpirySec).    |
 //| EA bao Setup (input) va lenh cho len Server de hien tren giao dien|
+//| v0.6.1: them InpSLToTP1AfterTP2 (mac dinh TAT): TP2 chot lai thi|
+//| SL lenh TP3 con lai doi ve gia TP1.                              |
 //| BreakEven (tuy chon, mac dinh TAT): khi lenh TP1 (hoac TP2) chot |
 //| lai thi doi SL cac lenh con lai ve gan gia vao N don vi.         |
 //| EA chi noi chuyen voi Gateway/Server tren VPS (khong goi Worker).|
@@ -28,7 +30,7 @@
 
 #include <Trade\Trade.mqh>
 
-#define EA_VER "0.6.0"
+#define EA_VER "0.6.1"
 
 input string InpGateway = "http://127.0.0.1:47860";  // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int    InpPingSec = 2;                         // Nhip ping (giay, toi thieu 1)
@@ -69,6 +71,8 @@ input ENUM_BE_TRIGGER InpBETrigger = BE_AFTER_TP1;                             /
 input double InpBEOffset = 3.0;                                                // N: khoang cach tu GIA VAO toi SL moi (>= 0)
 input ENUM_BE_UNIT InpBEUnit = BE_UNIT_PRICE;                                  // Don vi N: GIA (XAUUSD: 3.0 = 3 USD) hoac PIP (1 pip = 10 point)
 input bool InpBELockProfit = false;                                            // false: SL phia LO (BUY: Entry-N, SELL: Entry+N). true: khoa lai (BUY: Entry+N, SELL: Entry-N)
+
+input group "=== DOI SL VE TP1 KHI DAT TP2 (mac dinh TAT) ===" input bool InpSLToTP1AfterTP2 = false; // BAT/TAT: khi lenh TP2 chot lai do cham TP thi doi SL lenh TP3 con lai ve GIA TP1 (chi dich theo huong co loi; chi hoat dong khi InpAllowTrading = true; vo hieu khi InpTP3Only = true)
 
 input group "=== BU LENH (mac dinh TAT) ==="
 input bool   InpMakeupEnable    = false;             // BAT/TAT bu lenh: chan TP1/2/3 con thieu thi dat Limit/Stop tai Entry (chi hoat dong khi InpAllowTrading = true)
@@ -539,7 +543,7 @@ int OnInit()
    g_trade.SetAsyncMode(false);
    ParseManualNews();
    Print("OceanRelay ", EA_VER, " san sang. Gateway=", InpGateway, InpAllowTrading ? " | DANH LENH: BAT" : " | DANH LENH: TAT (chi theo doi)",
-         " | BREAKEVEN: ", BeLabel(),
+         " | BREAKEVEN: ", BeLabel(), " | SL->TP1: ", T1Label(),
          " | BU LENH: ", MakeupLabel(), " | ", BlockLabel(),
          " | SAI SO GIA: ", rv_InpMaxDevPips > 0 ? DoubleToString(rv_InpMaxDevPips, 1) + " pip" : "khong kiem",
          " | RETRY: moi ", IntegerToString(rv_InpRetrySec), "s, toi da ", IntegerToString(rv_InpRetryMaxSec), "s");
@@ -555,6 +559,7 @@ void OnTimer()
     ProcessRetries();  // moi giay: thu lai cac chan lenh chua mo duoc (mat ket noi may chu giao dich...)
     CleanupPending();  // moi giay: huy lenh bu qua han (lop du phong ngoai han cua san)
     ManageBreakEven(); // moi giay, doc lap voi nhip ping Gateway
+    ManageSlToTP1();   // moi giay: TP2 chot -> doi SL lenh TP3 ve TP1 (neu bat InpSLToTP1AfterTP2)
     ulong now = GetTickCount64();
     if (now < g_nextPingMs)
         return;
@@ -1732,6 +1737,200 @@ void ManageBreakEven()
      }
   }
 
+  //+------------------------------------------------------------------+
+  //| SL VE TP1 KHI DAT TP2 (InpSLToTP1AfterTP2): khi lenh TP2 cua mot |
+  //| tin hieu chot lai do cham TP thi lenh TP3 con lai doi SL ve GIA  |
+  //| TP1 cua chinh tin hieu do (TP1 da bao gom InpTP1Extend).         |
+  //|  - Chi dich SL theo huong co loi, khong bao gio keo SL ra xa.    |
+  //|  - Moi nhom lenh chi lam mot lan: Global Variable                |
+  //|    OCEANT1_<login>_<yyyymmdd*10000+so>.                          |
+  //|  - Chay doc lap voi BreakEven; neu ca hai bat thi SL nao co loi  |
+  //|    hon se duoc giu (TP1 tot hon gia vao).                        |
+  //+------------------------------------------------------------------+
+#define T1_KEY_OFFSET ((ulong)10000000000000)
+
+  string T1Gv(ulong key) {
+      return "OCEANT1_" + (string)AccountInfoInteger(ACCOUNT_LOGIN) + "_" + (string)key;
+  }
+
+  // Lay gia TP1 cua nhom: lenh TP1 con mo -> TP cua no; da dong -> TP luc dong (DEAL_TP), khong co thi gia khop. false = khong tim thay.
+  bool GetTp1Price(int seq, int day, datetime tRef, double& px) {
+      for (int i = PositionsTotal() - 1; i >= 0; i--) {
+          ulong tk = PositionGetTicket(i);
+          if (tk == 0 || !PositionSelectByTicket(tk))
+              continue;
+          if (PositionGetInteger(POSITION_MAGIC) != InpMagic)
+              continue;
+          int ps, tpn;
+          if (!ParseComment(PositionGetString(POSITION_COMMENT), ps, tpn) || ps != seq || tpn != 1)
+              continue;
+          if (DayOf((datetime)PositionGetInteger(POSITION_TIME)) != day)
+              continue;
+          double t = PositionGetDouble(POSITION_TP);
+          if (t > 0) {
+              px = t;
+              return true;
+          }
+      }
+      long tol = 300 + (MakeupOn() ? (long)MakeupSec() : 0);
+      if (!HistorySelect(tRef - (datetime)(tol + 300), TimeCurrent() + 60))
+          return false;
+      string want = InpComment + "#" + IntegerToString(seq) + "/TP1";
+      int total = HistoryDealsTotal();
+      for (int i = total - 1; i >= 0; i--) {
+          ulong d = HistoryDealGetTicket(i);
+          if (d == 0)
+              continue;
+          if (HistoryDealGetInteger(d, DEAL_MAGIC) != InpMagic)
+              continue;
+          if (HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN)
+              continue;
+          if (HistoryDealGetString(d, DEAL_COMMENT) != want)
+              continue;
+          datetime dt = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+          if (MathAbs((long)dt - (long)tRef) > tol)
+              continue;
+          long pid = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+          for (int j = total - 1; j >= 0; j--) {
+              ulong o = HistoryDealGetTicket(j);
+              if (o == 0 || HistoryDealGetInteger(o, DEAL_POSITION_ID) != pid)
+                  continue;
+              long en = HistoryDealGetInteger(o, DEAL_ENTRY);
+              if (en == DEAL_ENTRY_OUT || en == DEAL_ENTRY_INOUT || en == DEAL_ENTRY_OUT_BY) {
+                  double t = HistoryDealGetDouble(o, DEAL_TP);
+                  px = (t > 0) ? t : HistoryDealGetDouble(o, DEAL_PRICE);
+                  return px > 0;
+              }
+          }
+          return false;
+      }
+      return false;
+  }
+
+  // Doi SL cac lenh TP3 con mo cua nhom (seq, day) ve gia px. true = moi lenh da o SL moi hoac tot hon.
+  bool ApplySlToTp1(int seq, int day, double px) {
+      bool allOk = true;
+      for (int i = PositionsTotal() - 1; i >= 0; i--) {
+          ulong tk = PositionGetTicket(i);
+          if (tk == 0 || !PositionSelectByTicket(tk))
+              continue;
+          if (PositionGetInteger(POSITION_MAGIC) != InpMagic)
+              continue;
+          int ps, tpn;
+          if (!ParseComment(PositionGetString(POSITION_COMMENT), ps, tpn) || ps != seq || tpn != 3)
+              continue;
+          if (DayOf((datetime)PositionGetInteger(POSITION_TIME)) != day)
+              continue;
+
+          string sym = PositionGetString(POSITION_SYMBOL);
+          bool buy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+          double curSl = PositionGetDouble(POSITION_SL);
+          double tp = PositionGetDouble(POSITION_TP);
+          double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+          int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+          double want = NormalizeDouble(px, dg);
+
+          // SL hien tai da tot hon hoac bang muc moi: khong dong vao (khong bao gio keo SL ra xa).
+          if (curSl > 0 && (buy ? curSl >= want - pt / 2 : curSl <= want + pt / 2))
+              continue;
+
+          // SL moi phai cach gia thi truong it nhat stops level (BUY: duoi Bid, SELL: tren Ask).
+          double minDist = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * pt;
+          double bid = SymbolInfoDouble(sym, SYMBOL_BID), ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+          bool valid = buy ? (want < bid - minDist) : (want > ask + minDist);
+          if (!valid) {
+              allOk = false;
+              continue;
+          }
+
+          if (g_trade.PositionModify(tk, want, tp) && (g_trade.ResultRetcode() == TRADE_RETCODE_DONE || g_trade.ResultRetcode() == TRADE_RETCODE_PLACED))
+              Print("OceanRelay SL->TP1: lenh so ", seq, " TP", tpn, " ticket ", tk, " SL ", DoubleToString(curSl, dg), " -> ", DoubleToString(want, dg));
+          else {
+              allOk = false;
+              Print("OceanRelay SL->TP1: doi SL ticket ", tk, " that bai retcode=", g_trade.ResultRetcode(), " ", g_trade.ResultRetcodeDescription());
+          }
+      }
+      return allOk;
+  }
+
+  string T1Label() {
+      return (InpSLToTP1AfterTP2 && !rv_InpTP3Only) ? "BAT (TP2 chot -> SL TP3 ve TP1)" : "TAT";
+  }
+
+  // Chay moi giay. Nhe khi khong co viec: chi quet danh sach vi the dang mo.
+  void ManageSlToTP1() {
+      if (!InpSLToTP1AfterTP2 || !InpAllowTrading || rv_InpTP3Only)
+          return;
+      if (!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED))
+          return;
+
+      ulong keys[32];
+      int seqs[32];
+      int days[32];
+      int mask[32]; // bit (n-1) = lenh TPn cua nhom dang con mo
+      datetime tref[32];
+      int cnt = 0;
+      for (int i = 0; i < PositionsTotal(); i++) {
+          ulong tk = PositionGetTicket(i);
+          if (tk == 0 || !PositionSelectByTicket(tk))
+              continue;
+          if (PositionGetInteger(POSITION_MAGIC) != InpMagic)
+              continue;
+          int seq, tpn;
+          if (!ParseComment(PositionGetString(POSITION_COMMENT), seq, tpn))
+              continue;
+          datetime ot = (datetime)PositionGetInteger(POSITION_TIME);
+          int day = DayOf(ot);
+          ulong key = BeKeyOf(day, seq);
+          int g = -1;
+          for (int k = 0; k < cnt; k++)
+              if (keys[k] == key) {
+                  g = k;
+                  break;
+              }
+          if (g < 0) {
+              if (cnt >= 32)
+                  continue;
+              g = cnt++;
+              keys[g] = key;
+              seqs[g] = seq;
+              days[g] = day;
+              mask[g] = 0;
+              tref[g] = ot;
+          }
+          mask[g] |= (1 << (tpn - 1));
+      }
+
+      for (int g = 0; g < cnt; g++) {
+          bool tp3Open = ((mask[g] >> 2) & 1) != 0;
+          bool tp2Open = ((mask[g] >> 1) & 1) != 0;
+          if (!tp3Open || tp2Open)
+              continue; // chua toi luc (TP2 con mo) hoac khong con lenh TP3
+          ulong key = keys[g];
+          if (HasPendingLeg(seqs[g], days[g], 2))
+              continue; // chan TP1/TP2 con dang cho khop (lenh bu): chua toi luc
+          if (GlobalVariableCheck(T1Gv(key)))
+              continue; // da xu ly (xong hoac bo qua)
+
+          int r = TpClosedByTp(seqs[g], 2, tref[g]);
+          if (r == 0) {
+              GlobalVariableSet(T1Gv(key), 0);
+              Print("OceanRelay SL->TP1: lenh so ", seqs[g], " (", days[g], ") TP2 dong khong phai do cham TP -> khong doi SL");
+              continue;
+          }
+          double px = 0;
+          if (r == 1 && GetTp1Price(seqs[g], days[g], tref[g], px) && ApplySlToTp1(seqs[g], days[g], px)) {
+              GlobalVariableSet(T1Gv(key), 1);
+              continue;
+          }
+          if (BeBump(key + T1_KEY_OFFSET) >= BE_MAX_TRY) {
+              GlobalVariableSet(T1Gv(key), 0);
+              Print("OceanRelay SL->TP1: lenh so ", seqs[g], " (", days[g], ") bo cuoc sau ", BE_MAX_TRY, " lan thu (",
+                    r < 0 ? "khong thay deal dong TP2 trong lich su" : (px <= 0 ? "khong tim thay gia TP1" : "SL moi khong hop le/bi san tu choi"), ")");
+          }
+      }
+  }
+
 void UpdateComment(bool ok)
   {
     Comment("OceanRelay ", EA_VER, InpAllowTrading ? "  [DANH LENH: BAT]" : "  [CHI THEO DOI]", "\n",
@@ -1739,6 +1938,7 @@ void UpdateComment(bool ok)
             g_remoteOff ? "NHAN TIN HIEU: TAT TU XA (bat lai tren trang Worker)" : "Nhan tin hieu: BAT", "\n",
             "Sai so gia: ", rv_InpMaxDevPips > 0 ? DoubleToString(rv_InpMaxDevPips, 1) + " pip" : "khong kiem", "   Cho thu lai: ", IntegerToString(g_jobN), " tin hieu", "\n",
             "BreakEven: ", BeLabel(), "\n",
+            "SL->TP1 (sau TP2): ", T1Label(), "\n",
             "Bu lenh: ", MakeupLabel(), "\n",
             BlockLabel(), "\n",
             "Tin hieu cuoi: ", g_last);
