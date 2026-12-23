@@ -12,9 +12,9 @@ OCEAN VIP by Duong | BUY ENTRY | XAUUSD | M3 | Entry: 4094.540 | SL: 4088.700 | 
 ## Worker
 | Đường | Auth | Chức năng |
 |---|---|---|
-| `POST /webhook?key=` | WEBHOOK_KEY | Lưu D1, trả `{ok,id}`, đẩy nền |
-| `GET /api/pull` | Bearer SYNC_KEY | `{now, items:[{wid,age,raw}]}` chưa push (≤ 50, trong 1 giờ) |
-| `POST /api/ack` | Bearer SYNC_KEY | `{ids:[…]}` đánh dấu đã nhận |
+| `POST /webhook?key=` | WEBHOOK_KEY | Lưu D1, trả `{ok,id}`, đẩy nền. Đường nóng: 1 câu tra khóa + VPS đích + địa chỉ tunnel, 1 `batch` lưu (signals + deliveries + lượt dùng Webhook), đẩy về VPS ngay; Telegram lập lượt song song trong `waitUntil` |
+| `GET /api/pull` | Bearer SYNC_KEY | `{now, now_ms, items:[{wid,age,raw}]}` chưa push (≤ 50, trong 1 giờ). `now_ms` để VPS ước lượng lệch giờ |
+| `POST /api/ack` | Bearer SYNC_KEY | `{ids:[…], lat?:[{wid,ea,fill}]}` đánh dấu đã nhận (một câu cho cả danh sách); `lat` = số đo EA VPS gửi kèm |
 | `POST /api/tunnel` | Bearer SYNC_KEY | `{url}` địa chỉ VPS hoặc `{url:null}` |
 | `POST /api/tgpush/claim`, `/api/tgpush/done` | Bearer SYNC_KEY | VPS giữ chỗ trước khi gửi Telegram / báo `message_id` sau khi gửi ([TELEGRAM-PUSH.md](TELEGRAM-PUSH.md)) |
 | `GET /`, `/api/recent`, `/api/health` | công khai | Trang/JSON chỉ đọc |
@@ -23,12 +23,13 @@ OCEAN VIP by Duong | BUY ENTRY | XAUUSD | M3 | Entry: 4094.540 | SL: 4088.700 | 
 | Đường | Auth | Chức năng |
 |---|---|---|
 | `POST /webhook?key=` | OCEAN_WEBHOOK_KEY | Webhook trực tiếp (tắt nếu không đặt khóa) |
-| `POST /api/ingest` | `x-ocean-ts` + `x-ocean-sig` = HMAC(SYNC_KEY, `ts.body`) | Worker đẩy `{wid,age,raw}` |
-| `POST /api/ping` | như `/api/ingest` | Worker đo độ trễ (nút “Đo độ trễ”): không tạo tín hiệu, trả `{ok,now,skew}` để biết VPS lệch giờ |
+| `POST /api/ingest` | `x-ocean-ts` + `x-ocean-sig` = HMAC(SYNC_KEY, `ts.body`) | Worker đẩy `{wid,age,raw,wt?}` (`wt` = ms Worker nhận webhook). Trả `{ok,duplicate,now_ms,lat?}`: `now_ms` để Worker ước lượng lệch giờ, `lat` = số đo EA của các tín hiệu trước |
+| `POST /api/ping` | như `/api/ingest` | Worker đo độ trễ (nút “Đo độ trễ”): không tạo tín hiệu, trả `{ok,now,now_ms,skew}` để biết VPS lệch giờ |
 | `POST /api/gw/ping` | Bearer EA_KEY | Gateway ping, nhận `{now, signals:[…+sig]}` |
+| `POST /api/gw/wait` | Bearer EA_KEY | EA hỏi nhanh: Gateway gửi `{v, ms}` (`v` = phiên bản Gateway đang biết, `ms` ≤ 25000). Server trả `{v}` ngay nếu phiên bản khác `v`, không thì giữ yêu cầu tới khi có tín hiệu mới / công tắc tài khoản / input từ xa (hoặc hết `ms`). Phiên bản dạng `<boot>:<n>` (đổi khi Server chạy lại), chỉ so bằng/khác. Không đụng SQLite. Tối đa 32 yêu cầu chờ cùng lúc |
 | `POST /api/gw/config` | Bearer EA_KEY | Gateway gửi `{port, error}` (cổng đang nghe thật, lý do nếu chưa mở được cổng); nhận `{now, config:{tfs, symbolMap, gatewayPort}}`. `gatewayPort` null = chưa đặt rõ, Gateway dùng cổng trong `gateway.env`. Gateway gọi mỗi 5 giây |
-| `POST /api/signals/purge` | chỉ từ chính VPS (như `/api/setup`) + `x-ocean-setup: 1` + JSON | `{mode:"older",days:1..3650}` xóa tín hiệu đã xong cũ hơn N ngày, `{mode:"all"}` xóa mọi tín hiệu đã xong; luôn giữ tín hiệu còn hạn giao cho EA (`maxAgeSec` + 60 giây). Trả `{ok,deleted,kept_fresh,count}` |
-| `GET /api/state`, `/api/info`, `/api/health`, tệp tĩnh | công khai | Giao diện. `/api/info` chỉ kèm `retention` (số tín hiệu đang lưu, số ngày giữ, lần dọn gần nhất) cho người xem từ chính VPS |
+| `POST /api/signals/purge` | chỉ từ chính VPS (như `/api/setup`) + `x-ocean-setup: 1` + JSON | `{mode:"older",days:1..3650}` xóa tín hiệu đã xong cũ hơn N ngày, `{mode:"all"}` xóa mọi tín hiệu đã xong; luôn giữ tín hiệu còn hạn giao cho EA hoặc EA còn bù lệnh (`max(maxAgeSec, 1800)` + 60 giây, xem WORKFLOW-SPEC.md). Trả `{ok,deleted,kept_fresh,count}` |
+| `GET /api/state`, `/api/info`, `/api/health`, tệp tĩnh | công khai | Giao diện. `/api/state` có `latency` (24 giờ, trung vị/p95 từng chặng, cả theo terminal), `lat` trên từng tín hiệu và `clock` (lệch giờ với Worker, mức `ok`/`warn` ≥ 30 giây/`alert` ≥ 120 giây). `/api/info` chỉ kèm `retention` (số tín hiệu đang lưu, số ngày giữ, lần dọn gần nhất) cho người xem từ chính VPS |
 
 ## EA ⇄ Gateway (`POST /v1/ping`, text `khóa=giá trị`)
 Gửi: `login, server, [tid], bal, eq, mg, fm, ver, pos=ticket,symbol,side,vol,open,sl,tp,profit;…, ord=ticket,symbol,type,vol,price,sl,tp,conLaiGiay;…, [cfg=khóa=giá trị;khóa=giá trị;…], acks=id:kết quả,…`. `ord` = lệnh chờ của EA (type: `buylimit|buystop|selllimit|sellstop`; có mặt nhưng rỗng = không có lệnh chờ; vắng = EA đời cũ, Server giữ bản cũ). `cfg` = các input của EA, EA mới gửi mỗi 10 nhịp (vắng = giữ bản đã lưu); Server dùng `InpAllowTrading`, `InpMakeupEnable`, `InpMakeupExpirySec` để quyết định giao bù, các khóa khác chỉ để hiển thị. Khi `cfg` làm đổi phần input Worker thấy được (các khóa trong `REMOTE_PARAMS`) của một tài khoản đã biết, Server báo Worker ngay qua `POST /api/accounts` (gộp 1 giây) thay vì đợi nhịp kéo bù.
@@ -37,7 +38,15 @@ Nhận: dòng đầu `OK`, tiếp theo:
 - `U|id|side|status|symbol|tf|entry|sl|tp|ageSec`
 - `R|0` (chỉ khi có): tài khoản này đang bị TẮT từ xa (Worker); Server không giao tín hiệu nào. Chỉ có 2 trường nên EA cũ bỏ qua (`nf < 3`). EA MT5 0.5.0 / MT4 0.4.0 hiện trạng thái trên biểu đồ.
 
-Kết quả ack của EA: `received`, `opened:N`, `trading_off`, `too_old`, `price_dev`, `bad_levels`, `bad_stops`, `no_symbol`, `max_lots`, `failed:<retcode>`. EA 0.3.0 thêm: `retry:D/N` (đang thử lại: D chân đã mở / N chân cần mở), `partial:D/N_<lý do>` (kết thúc thiếu chân; lý do là một mã ở trên hoặc `fill_dev`, `retry_timeout`, `no_connection`, `no_quote`), và các mã kết thúc khi không mở được chân nào (`no_connection`, `retry_timeout`, `fill_dev`...). Ack cùng id gửi lại thì **ghi đè** kết quả cũ ở Server (`retry:1/3` → `opened:3`). Gateway tách ack ở dấu `:` đầu tiên nên phần sau (`opened:3`, `failed:10031`) giữ nguyên. Gateway tự sinh `skipped_tf`, `bad_sig`. Server ghi `remote_off` cho tín hiệu bị chặn vì tài khoản đang TẮT từ xa, và `skipped_symbol` cho tín hiệu có symbol không nằm trong bộ lọc symbol của tài khoản.
+### Hỏi nhanh (`POST /v1/poll`, EA MT5 0.8.0 / MT4 0.7.0)
+Ngoài ping đầy đủ mỗi `InpPingSec` giây (giữ nguyên ở trên), EA mới gửi ping nhẹ mỗi `InpFastPollMs` (mặc định 250 ms, timeout `InpFastTimeoutMs` = 500 ms) với `login, server, [tid], acks`.
+- Gateway trả `OK` + `F|0` ngay từ bộ nhớ khi phiên bản Server (biết qua `/api/gw/wait`) không đổi kể từ lần Gateway hỏi Server thay terminal này và ping nhẹ không có ack: không gọi Server, không ghi SQLite.
+- Có gì mới (phiên bản đổi, có ack, hoặc lần đầu) thì Gateway gọi `/api/gw/ping` với `{tid, login, server, acks, lite: true}` (không gửi vị thế/lệnh chờ/số dư/setup/`prev`: Server giữ bản đã lưu, không giao `P|`) và trả `OK` + `F|1` + các dòng `S|`/`U|`/`R|0` như `/v1/ping`. EA chỉ đọc dòng khi có `F|1`. Dòng `F|..` có 2 trường nên bộ đọc dòng cũ bỏ qua.
+- Câu trả lời có giao tín hiệu thì Gateway không coi là đã phục vụ: lần hỏi sau vẫn hỏi Server (phòng câu trả lời không tới EA vì hết timeout), Server giao lại tới khi có ack, EA lọc trùng theo id.
+- Server đời cũ (`/api/gw/wait` trả 404) hoặc mất liên lạc: ping nhẹ hỏi Server tối đa 1 lần/giây/terminal. Gateway đời cũ (không có `/v1/poll`, trả 404): EA tự quay về nhịp `InpPingSec`, 5 phút thử lại. EA đời cũ không gọi `/v1/poll`: chạy như trước.
+- `GET /v1/status` thêm `fast: {mode: on|off|unknown, version, cached, forwarded}`.
+
+Kết quả ack của EA: `received`, `opened:N`, `trading_off`, `too_old`, `price_dev`, `bad_levels`, `bad_stops`, `no_symbol`, `max_lots`, `failed:<retcode>`. EA 0.3.0 thêm: `retry:D/N` (đang thử lại: D chân đã mở / N chân cần mở), `partial:D/N_<lý do>` (kết thúc thiếu chân; lý do là một mã ở trên hoặc `fill_dev`, `retry_timeout`, `no_connection`, `no_quote`), và các mã kết thúc khi không mở được chân nào (`no_connection`, `retry_timeout`, `fill_dev`...). Ack cùng id gửi lại thì **ghi đè** kết quả cũ ở Server (`retry:1/3` → `opened:3`). Gateway tách ack ở dấu `:` đầu tiên nên phần sau (`opened:3`, `failed:10031`) giữ nguyên. Gateway tự sinh `skipped_tf`, `bad_sig`. Server ghi `remote_off` cho tín hiệu bị chặn vì tài khoản đang TẮT từ xa, và `skipped_symbol` cho tín hiệu có symbol không nằm trong bộ lọc symbol của tài khoản. EA MT5 0.8.0 / MT4 0.7.0 thêm (quản lý vốn, xem [ea/RISK.md](ea/RISK.md)): `daily_stop` (lỗ trong ngày chạm giới hạn), `risk_lot_small` (lot theo % rủi ro nhỏ hơn lot tối thiểu), `risk_calc` (không tính được lot theo rủi ro); cả ba là kết quả cuối, không giao lại. `cfg=` có thêm khóa trạng thái `DailyLoss`, `DailyLimit`, `DailyStop` (Server chỉ chuyển `DailyStop` lên Worker).
 
 ### Lọc symbol theo tài khoản MT
 - Mặc định **ALL** (nhận mọi symbol). Danh sách `XAUUSD,USDJPY` = chỉ giao 2 symbol này cho EA của tài khoản đó; symbol khác (EURUSD) được Server ghi `skipped_symbol` (hiện trên giao diện, không giao lại, kể cả bù lệnh) và không bao giờ tới Gateway/EA. Áp cho cả tín hiệu vào lệnh lẫn tín hiệu cập nhật (SL/TP hit).
@@ -62,3 +71,13 @@ Terminal khai bật bù lệnh (`InpAllowTrading=1` và `InpMakeupEnable=1`, c�
 
 ## Chữ ký tín hiệu
 `sig = hex(HMAC-SHA256(EA_KEY, [tid,id,kind,side,symbol,tf,entry,sl,tp1,tp2,tp3,tp,status].join('|')))`, số null = chuỗi rỗng. Cài đặt: `src/shared/hmac.ts` (`signalCanon`, `signSignal`).
+
+## Độ trễ từng chặng
+| Chặng | Đo ở đâu | Đồng hồ |
+|---|---|---|
+| Worker nhận → VPS nhận | Worker: `deliveries.at_ms − signals.recv_ms` (đẩy trả 2xx hoặc `/api/ack` sau kéo bù, `deliveries.via`) | Worker |
+| Worker nhận → VPS nhận (≈) | VPS: giờ nhận − `wt` − lệch giờ ước lượng | hai máy (đã trừ lệch) |
+| VPS nhận → EA nhận | VPS: lúc Server giao tín hiệu trong phản hồi ping của terminal | VPS |
+| VPS nhận → EA báo vào lệnh | VPS: lúc Server nhận ack `opened:*`/`partial:*` đầu tiên (ack đi kèm nhịp ping kế tiếp nên gồm cả chu kỳ ping) | VPS |
+
+VPS báo hai chặng sau về Worker (`deliveries.ea_ms`, `fill_ms`) kèm phản hồi của lần đẩy kế tiếp hoặc thân `/api/ack`: không tốn request Worker nào. Lệch giờ: Worker ước lượng ở mỗi lần đẩy thành công (lưu trong chẩn đoán `push:<id>`), VPS ở mỗi lần kéo bù; cảnh báo từ 30 giây, đỏ từ 120 giây, trước ngưỡng từ chối chữ ký 300 giây.

@@ -5,7 +5,8 @@ CREATE TABLE IF NOT EXISTS signals (
   raw TEXT NOT NULL,                  -- body gốc của alert TradingView
   pushed INTEGER NOT NULL DEFAULT 0,  -- (cũ, không dùng nữa: trạng thái giao nằm ở bảng deliveries)
   owner INTEGER,                      -- users.id của chủ Webhook (NULL = kênh chung)
-  hook INTEGER                        -- hooks.id
+  hook INTEGER,                       -- hooks.id
+  recv_ms INTEGER                     -- ms Unix lúc Worker nhận webhook (khớp migrations/0009_fast_path_latency.sql)
 );
 CREATE INDEX IF NOT EXISTS signals_pending ON signals (pushed, id);
 CREATE TABLE IF NOT EXISTS kv (
@@ -27,6 +28,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
   sid INTEGER NOT NULL,               -- signals.id
   server TEXT NOT NULL,               -- servers.id
   pushed INTEGER NOT NULL DEFAULT 0,  -- 1 = Server đã nhận (qua push hoặc kéo bù + ack)
+  at_ms INTEGER,                      -- ms Unix (giờ Worker) lúc VPS xác nhận đã nhận (khớp 0009_fast_path_latency.sql)
+  via TEXT,                           -- 'push' | 'pull'
+  ea_ms INTEGER,                      -- VPS báo: ms từ VPS nhận tới terminal đầu tiên nhận
+  fill_ms INTEGER,                    -- VPS báo: ms từ VPS nhận tới EA đầu tiên báo vào lệnh
   PRIMARY KEY (sid, server)
 );
 CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (server, pushed, sid);
@@ -148,6 +153,8 @@ CREATE TABLE IF NOT EXISTS tg_chats (
   title TEXT,
   check_at INTEGER NOT NULL DEFAULT 0,
   check_json TEXT,
+  tpl_json TEXT,                             -- mẫu tin riêng của nhóm (JSON), NULL = chưa đặt (khớp migrations/0015_tg_templates.sql)
+  need_entry INTEGER NOT NULL DEFAULT 1,     -- 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry làm mốc
   PRIMARY KEY (server, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tg_chats_chat ON tg_chats (server, chat_id) WHERE deleted = 0;
@@ -155,7 +162,8 @@ CREATE TABLE IF NOT EXISTS tg_state (
   server TEXT PRIMARY KEY,                   -- servers.id
   rev INTEGER NOT NULL DEFAULT 0,            -- tăng 1 mỗi lần cấu hình Telegram của VPS đổi
   fetched_rev INTEGER NOT NULL DEFAULT 0,    -- rev mà VPS đã tải về (rev > fetched_rev = VPS chưa nhận bản mới)
-  changed INTEGER NOT NULL DEFAULT 0
+  changed INTEGER NOT NULL DEFAULT 0,
+  fmt_json TEXT                              -- từ khóa nhận diện + múi giờ (JSON), NULL = mặc định (0015)
 );
 -- ==== Đẩy tín hiệu Telegram hai đường (khớp migrations/0008_telegram_push.sql) ====
 CREATE TABLE IF NOT EXISTS tg_deliveries (
@@ -176,6 +184,7 @@ CREATE TABLE IF NOT EXISTS tg_deliveries (
   error TEXT,
   created INTEGER NOT NULL,
   updated INTEGER NOT NULL,
+  anchor INTEGER NOT NULL DEFAULT 0,         -- 1 = tin cập nhật cần mốc Entry (0015)
   PRIMARY KEY (sid, chat)
 );
 CREATE INDEX IF NOT EXISTS tg_deliveries_due ON tg_deliveries (state, created);

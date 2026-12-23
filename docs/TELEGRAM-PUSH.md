@@ -11,7 +11,7 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
 ```
 
 ## Luật chung
-1. Mỗi cặp **(tín hiệu Worker, chat Telegram)** là một lượt giao trong `tg_deliveries` ở D1, tạo ngay lúc Worker nhận alert (trước khi đẩy về VPS).
+1. Mỗi cặp **(tín hiệu Worker, chat Telegram)** là một lượt giao trong `tg_deliveries` ở D1, tạo ngay sau khi Worker lưu alert, song song với việc đẩy về VPS (trong `waitUntil`, để Telegram không làm chậm đường tới EA). VPS nhanh có thể xin giữ chỗ trước khi lượt kịp ghi: khi đó `/api/tgpush/claim` tự lập lượt cho tín hiệu đó (tín hiệu trẻ hơn 60 giây, `TG_PLAN_ON_CLAIM_SEC`) rồi cấp chỗ như thường, không trả `unknown`. Lượt lập trong `waitUntil` mà lỗi (D1 chập chờn, bị cắt) và VPS cũng không xin giữ chỗ thì Cron mỗi phút (`planMissed`) lập lượt cho tín hiệu còn trẻ hơn 60 giây chưa có lượt nào; quá 60 giây thì không lập, vì VPS có thể đã nhận `unknown` và tự gửi.
    Hai VPS cùng cấu hình một nhóm vẫn chỉ một lượt. Alert TradingView gửi lại (cùng khóa chống trùng trong 300 giây) không tạo lượt mới.
 2. **Muốn gửi phải giữ chỗ.** VPS gọi `POST /api/tgpush/claim`; Worker cấp hợp đồng 60 giây (`holder`, `lease_until`) cho đúng một bên bằng một câu
    `UPDATE … WHERE holder IS NULL OR lease_until < now … RETURNING` (D1 có một bản chính nên câu này nguyên tử). Bên còn lại nhận `held`.
@@ -22,6 +22,7 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
    Tín hiệu đến thẳng VPS (webhook trực tiếp, không có Worker) thì VPS gửi một mình.
 6. Telegram trả lỗi: `429` → chờ đúng `retry_after` (lượt giao giữ `next_at`, không bên nào gửi trước mốc đó); `5xx` → thử lại sau 5 giây;
    `migrate_to_chat_id` → gửi lại ngay vào chat mới, báo phần quản lý đổi `chat_id`, chuyển cả bản đồ trả lời sang chat mới;
+   Worker ghi bí danh `kv['tgmove:<chat cũ>']` để VPS giữ chỗ/báo kết quả bằng khóa chat cũ cho các tín hiệu đang chờ vẫn khớp (không gửi trùng);
    lỗi vĩnh viễn (bot bị đuổi, chat không tồn tại, thiếu quyền, token sai) → `failed`, báo bên kia để cũng không gửi.
    Hết giờ / rớt mạng giữa chừng (không biết Telegram đã nhận chưa) → thử lại theo nhịp 2, 5, 10, 20, 40, 60, 120, 300 giây.
 7. Quá 6 giờ vẫn chưa gửi được thì bỏ (`expired`). Gửi trễ hơn 2 phút thì tin có dòng “⏱ Gửi trễ N phút”.
@@ -34,6 +35,12 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
 - Ví dụ: Buy XAUUSD (tin 100), Sell XAUUSD (tin 101), Buy chạm SL → tin SL HIT trả lời **tin 100**, không phải tin Sell.
 - Hai đường dùng chung một bản đồ: VPS giữ chỗ thì Worker trả kèm `reply_to` (kể cả khi tin gốc do Worker gửi lúc VPS sập); Worker gửi thì đọc
   `tg_messages` mà VPS đã báo lên qua `done`.
+
+## Tin Entry làm mốc và mẫu tin riêng (từ bản thêm mẫu tin)
+- Công tắc theo nhóm **"Cần tin Entry làm mốc"** (mặc định bật): tin cập nhật (30%, TP, SL) chỉ gửi khi nhóm đã có tin Entry của cùng lệnh;
+  Entry còn đang chờ gửi thì tin cập nhật đợi; không có Entry thì bỏ (`skipped`, `no_entry`). Chi tiết: [TELEGRAM-TEMPLATES.md](TELEGRAM-TEMPLATES.md) mục 4.
+- Nội dung tin theo mẫu riêng của nhóm cho từng loại thông báo (Entry, 30%, TP1, TP2, TP3, Stop Loss), nhận diện bằng từ khóa:
+  [TELEGRAM-TEMPLATES.md](TELEGRAM-TEMPLATES.md). Nhóm không có mẫu gửi định dạng như trên.
 
 ## Các tình huống lỗi và kết quả
 | Tình huống | Kết quả |
@@ -59,8 +66,8 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
 - Chỉ dùng D1 (nhất quán mạnh khi không bật đọc bản sao). KV nhất quán dần nên không dùng để giữ chỗ.
 
 ## API (Worker, xác thực như `/api/pull`)
-- `POST /api/tgpush/claim` `{items:[{wid, chat}]}` → `{now, results:[{wid, chat, grant:true, lease_until, reply_to} | {wid, chat, grant:false, state:'sent'|'failed'|'skipped'|'held'|'wait'|'unknown', message_id?, retry_at?}]}`
-- `POST /api/tgpush/done` `{items:[{wid, chat, ok:true, message_id, moved_to?} | {wid, chat, ok:false, error}]}` (`error:'release'` = nhả chỗ) → `{ok, saved, duplicate?}`
+- `POST /api/tgpush/claim` `{items:[{wid, chat}]}` → `{now, results:[{wid, chat, grant:true, lease_until, reply_to} | {wid, chat, grant:false, state:'sent'|'failed'|'skipped'|'held'|'wait'|'unknown', reason?:'no_entry', message_id?, retry_at?}]}`
+- `POST /api/tgpush/done` `{items:[{wid, chat, ok:true, message_id, moved_to?} | {wid, chat, ok:false, error}]}` (`error:'release'` = nhả chỗ, `error:'no_entry'` = bỏ vì nhóm chưa có tin Entry làm mốc) → `{ok, saved, duplicate?}`
 - Chỉ VPS là đích của tín hiệu (`deliveries`) mới giữ chỗ / báo được cho tín hiệu đó.
 
 ## Dữ liệu

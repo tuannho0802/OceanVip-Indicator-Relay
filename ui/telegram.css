@@ -19,3 +19,16 @@
 .tg-sum{font-size:12px;font-weight:600;margin-top:6px}.tg-sum.ok{color:var(--buy)}.tg-sum.bad{color:var(--sell)}.tg-sum.warn{color:var(--warn)}
 .tg-empty{color:var(--muted);font-size:12px;padding:4px 0}
 .tg-slot{display:none}
+/* Mẫu tin theo loại thông báo + từ khóa. Phông có đủ dấu tiếng Việt trên Windows (Segoe UI, Consolas) đứng trước phông chung của hệ thống. */
+.tg-tpl,.tg-fmt{margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.tg-kind{border-top:1px dashed var(--line);padding-top:6px}
+.tg-ta{width:100%;box-sizing:border-box;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:13px/1.45 Consolas,"Cascadia Mono","Segoe UI Mono","DejaVu Sans Mono",ui-monospace,monospace;resize:vertical;margin-top:4px}
+.tg-badge{font-size:11px;padding:1px 7px;border-radius:7px;border:1px solid var(--line);color:var(--muted)}.tg-badge.own{color:var(--buy);border-color:var(--buy)}
+.tg-prev{white-space:pre-wrap;word-break:break-word;border-radius:10px;padding:8px 10px;margin-top:4px;background:rgba(127,127,127,.12);font:14px/1.45 "Segoe UI","Segoe UI Emoji",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif}
+.tg-prev .st-b{font-weight:700}.tg-prev .st-i{font-style:italic}.tg-prev .st-u{text-decoration:underline}.tg-prev .st-s{text-decoration:line-through}
+.tg-prev .st-code,.tg-prev .st-pre{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;color:var(--accent)}.tg-prev .st-spoiler{background:var(--line)}.tg-prev .st-quote{border-left:3px solid var(--accent);padding-left:6px}
+.tg-kw{display:flex!important;gap:8px;align-items:center;flex-wrap:wrap;margin:0!important}
+.tg-kw-l{min-width:150px;font-size:12px;font-weight:600}
+.tg-kw input,.tg-kw select{flex:1 1 240px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:13px "Segoe UI",system-ui,sans-serif}
+.setup .tg-kw input[type=text]{width:auto}
+.tg-ph summary{cursor:pointer;font-size:12px;color:var(--muted)}

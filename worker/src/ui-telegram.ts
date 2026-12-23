@@ -86,8 +86,10 @@ export const TG_JS = String.raw`
           tgBotSelect(d, c.bot, { 'data-change': 'tgChatBot', 'data-id': c.id, 'aria-label': 'Bot của nhóm' }),
           h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', class: 'sw', 'data-change': 'tgChatFlag', 'data-k': 'enabled', 'data-id': c.id, checked: c.enabled ? true : null }), 'Nhận tín hiệu'),
           h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', class: 'sw', 'data-change': 'tgChatFlag', 'data-k': 'reply_prev', 'data-id': c.id, checked: c.reply_prev ? true : null }), 'Trả lời tin cũ'),
+          h('label', { class: 'row', style: 'flex-direction:row', title: 'Tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó' }, h('input', { type: 'checkbox', class: 'sw', 'data-change': 'tgChatFlag', 'data-k': 'need_entry', 'data-id': c.id, checked: c.need_entry !== false ? true : null }), 'Cần tin Entry làm mốc'),
           h('span', { class: 'grow' }),
           h('button', { class: 'pri', 'data-act': 'tgCheckChat', 'data-id': c.id, disabled: c.bot ? null : true, text: 'Kiểm tra' }),
+          h('button', { 'data-act': 'tgEdit', 'data-k': 't' + c.id, text: 'Mẫu tin' + (Object.keys(c.tpl || {}).length ? ' (' + Object.keys(c.tpl || {}).length + ')' : '') }),
           h('button', { 'data-act': 'tgEdit', 'data-k': 'c' + c.id, text: 'Sửa' }),
           h('button', { class: 'dng', 'data-act': 'tgDelChat', 'data-id': c.id, 'data-name': c.name, text: 'Xóa' })),
         c.bot ? null : h('div', { class: 'warn', text: 'Chưa gán bot: nhóm này chưa nhận tín hiệu.' }))
@@ -98,6 +100,7 @@ export const TG_JS = String.raw`
           h('button', { class: 'pri', type: 'submit', text: 'Lưu' }),
           h('button', { type: 'button', 'data-act': 'tgEdit', 'data-k': 'c' + c.id, text: 'Hủy' })))
       }
+      if (S.tg.edit['t' + c.id]) add(card, tgTplEditor(d, c))
       add(card, tgCheckView(c.check))
       add(out, card)
     })
@@ -106,10 +109,120 @@ export const TG_JS = String.raw`
       h('label', { text: 'Chat ID' }, h('input', { name: 'chat_id', maxlength: 64, placeholder: '-100… hoặc @tên_kênh', required: true })),
       h('label', { text: 'Bot' }, tgBotSelect(d, d.bots.length === 1 ? d.bots[0].id : null, { name: 'bot' })),
       h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', name: 'reply_prev', checked: true }), 'Trả lời tin cũ'),
+      h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', name: 'need_entry', checked: true }), 'Cần tin Entry làm mốc'),
       h('button', { class: 'pri', type: 'submit', text: 'Thêm nhóm' })))
+    if (d.fmt_meta) {
+      add(out, h('h2', { text: 'Nhận diện loại thông báo (từ khóa)' }))
+      add(out, tgFmtView(d))
+    }
     add(out, h('p', { class: 'muted', text: 'Chat ID: thêm bot vào nhóm trước (kênh: thêm bot làm quản trị, bật quyền Đăng bài). Mở nhóm trên web.telegram.org/a, chat ID là phần sau dấu # trên thanh địa chỉ (supergroup và kênh có dạng -100…). Kênh công khai có thể nhập @tên_kênh. Nhóm thường được nâng lên supergroup thì đổi chat ID: bấm Kiểm tra là tự cập nhật.' }))
+    // Cảnh báo hệ thống (ui-health.ts)
+    if (typeof hcView === 'function') add(out, hcView(d))
     return out
   }
+  // ---------- Mẫu tin theo loại thông báo + từ khóa (src/shared/tg-format.ts) ----------
+  function tgNfc(v) { return typeof v === 'string' && v.normalize ? v.normalize('NFC') : v }
+  function tgKindLabel(d, k) { var x = d.fmt_meta.kinds.filter(function (y) { return y.key === k })[0]; return x ? x.label : k }
+  function tgPrevView(d, key) {
+    var r = S.tg.prev && S.tg.prev[key]
+    if (!r) return h('div', { 'data-role': 'tgPrev' })
+    if (r.error) return h('div', { class: 'err', 'data-role': 'tgPrev', text: r.error })
+    var box = h('div', { class: 'tgprev', style: 'white-space:pre-wrap;word-break:break-word;background:#0d2230;border:1px solid #17394d;border-radius:10px;padding:8px 10px;margin-top:6px;font:14px/1.45 "Segoe UI","Segoe UI Emoji",Roboto,"Noto Sans",Arial,sans-serif' },
+      (r.runs || []).map(function (x) {
+        var st = x.st || []
+        var css = (st.indexOf('b') >= 0 ? 'font-weight:700;' : '') + (st.indexOf('i') >= 0 ? 'font-style:italic;' : '') + (st.indexOf('u') >= 0 ? 'text-decoration:underline;' : '') + (st.indexOf('s') >= 0 ? 'text-decoration:line-through;' : '') + (st.indexOf('code') >= 0 || st.indexOf('pre') >= 0 ? 'font-family:Consolas,ui-monospace,monospace;color:#19c3b1;' : '')
+        return h('span', { style: css || null, text: x.text })
+      }))
+    return h('div', { 'data-role': 'tgPrev' },
+      h('div', { class: 'muted', text: (r.kind ? 'Nhận là: ' + tgKindLabel(d, r.kind) : 'Không khớp từ khóa nào') + ' · ' + (r.used === 'template' ? 'dùng mẫu này' : 'định dạng mặc định') + ' · ' + r.length + '/4096 ký tự' }),
+      box, (r.warn || []).map(function (w) { return h('div', { class: 'warn', text: w }) }))
+  }
+  function tgTplEditor(d, c) {
+    var meta = d.fmt_meta
+    var box = h('div', { 'data-role': 'tgTpl' },
+      h('p', { class: 'muted', text: 'Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.' }),
+      h('details', null, h('summary', { class: 'muted', text: 'Các chỗ trống dùng được' }), h('ul', null, meta.placeholders.map(function (p) { return h('li', { class: 'muted', text: '{' + p.key + '}: ' + p.text }) }))))
+    meta.kinds.forEach(function (k) {
+      var own = c.tpl && typeof c.tpl[k.key] === 'string'
+      var dk = c.id + '|' + k.key
+      var drafts = S.tg.drafts || {}
+      var text = drafts[dk] !== undefined ? drafts[dk] : own ? c.tpl[k.key] : k.default_template
+      add(box, h('form', { 'data-form': 'tgTpl', 'data-id': c.id, 'data-kind': k.key, style: 'border-top:1px dashed #17394d;padding-top:6px;margin-top:6px' },
+        h('div', { class: 'row' },
+          h('b', { text: k.label }),
+          h('span', { class: own ? 'badge ok' : 'badge', text: own ? 'Mẫu riêng' : 'Mặc định' }),
+          h('span', { class: 'grow' }),
+          h('button', { type: 'button', 'data-act': 'tgPreview', 'data-id': c.id, 'data-kind': k.key, text: 'Xem trước' }),
+          h('button', { class: 'pri', type: 'submit', text: 'Lưu' }),
+          h('button', { type: 'button', 'data-act': 'tgTplReset', 'data-id': c.id, 'data-kind': k.key, disabled: own ? null : true, text: 'Về mặc định' })),
+        h('textarea', { name: 'tpl', rows: 6, maxlength: meta.template_max, spellcheck: 'false', 'data-draft': dk, 'aria-label': 'Mẫu ' + k.label, style: 'width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace', text: text }),
+        tgPrevView(d, dk)))
+    })
+    return box
+  }
+  function tgFmtView(d) {
+    var meta = d.fmt_meta
+    var f = d.fmt
+    var form = h('form', { class: 'card', 'data-form': 'tgFmt' },
+      h('p', { class: 'muted', text: 'Mỗi tin của indicator được nhận ra loại (Entry, 30%, TP1, TP2, TP3, Stop Loss) bằng từ khóa: không phân biệt hoa thường, gõ có dấu hay không dấu đều được, bỏ qua các trường giá (Entry: …, SL: …). Nhiều từ khóa cách nhau bằng dấu phẩy. Khớp nhiều loại thì ưu tiên: ' + meta.priority.map(function (k) { return tgKindLabel(d, k) }).join(' > ') + '. Không khớp loại nào thì tin vẫn gửi theo định dạng mặc định. Dùng chung cho mọi nhóm của VPS này.' }))
+    meta.kinds.forEach(function (k) {
+      add(form, h('label', { text: k.label }, h('input', { name: 'kw_' + k.key, maxlength: 800, spellcheck: 'false', value: (f.keywords[k.key] || []).join(', '), placeholder: k.default_keywords.join(', ') })))
+    })
+    var opts = []
+    for (var hh = -12; hh <= 14; hh++) opts.push(h('option', { value: String(hh * 60), selected: hh * 60 === f.tz ? true : null, text: 'UTC' + (hh >= 0 ? '+' : '') + hh + (hh === 7 ? ' (Việt Nam)' : '') }))
+    add(form, h('label', { text: 'Giờ của {time}' }, h('select', { name: 'tz' }, opts)))
+    add(form, h('div', { class: 'row' },
+      h('button', { class: 'pri', type: 'submit', text: 'Lưu từ khóa' }),
+      h('button', { type: 'button', 'data-act': 'tgFmtReset', text: 'Về từ khóa mặc định' })))
+    add(form, h('label', { text: 'Thử một alert' }, h('textarea', { name: 'sample', rows: 2, spellcheck: 'false', 'data-draft': 'try', placeholder: 'OCEAN VIP by Duong | SELL | TP 30% PROTECTED | XAUUSD | M3 | Entry: 3603.680 | SL: 3612.245', text: (S.tg.drafts || {}).try || '' })))
+    add(form, h('div', { class: 'row' }, h('button', { type: 'button', 'data-act': 'tgTry', text: 'Thử nhận diện' })))
+    add(form, tgPrevView(d, 'try'))
+    return form
+  }
+  function tgFmtKeywords(f) {
+    var kw = {}
+    S.tg.d.fmt_meta.kinds.forEach(function (k) { kw[k.key] = tgNfc(val(f, 'kw_' + k.key)) })
+    return kw
+  }
+  function tgRunPreview(key, body) {
+    S.tg.prev = S.tg.prev || {}
+    return api('POST', tgPath('/preview'), body).then(function (r) { S.tg.prev[key] = r }).catch(function (e) { S.tg.prev[key] = { error: e && e.message ? e.message : String(e) } }).then(render)
+  }
+  acts.tgPreview = function (t) {
+    var f = t.closest('form')
+    var key = t.getAttribute('data-id') + '|' + t.getAttribute('data-kind')
+    tgRunPreview(key, { kind: t.getAttribute('data-kind'), template: tgNfc(val(f, 'tpl')) })
+  }
+  acts.tgTplReset = function (t) {
+    if (!window.confirm('Bỏ mẫu riêng của loại này, dùng lại định dạng mặc định?')) return
+    var id = t.getAttribute('data-id')
+    var b = {}
+    b[t.getAttribute('data-kind')] = null
+    call('PATCH', tgPath('/chats/' + id), { tpl: b }).then(function (r) { if (r) { if (S.tg.drafts) delete S.tg.drafts[id + '|' + t.getAttribute('data-kind')]; toast('Đã về định dạng mặc định'); return tgReload() } })
+  }
+  acts.tgFmtReset = function () {
+    if (!window.confirm('Dùng lại từ khóa mặc định cho mọi loại?')) return
+    call('PATCH', tgPath('/format'), { reset: true }).then(tgDone('Đã về từ khóa mặc định'))
+  }
+  acts.tgTry = function (t) {
+    var f = t.closest('form')
+    tgRunPreview('try', { sample: tgNfc(val(f, 'sample')), keywords: tgFmtKeywords(f) })
+  }
+  forms.tgTpl = function (f) {
+    var id = f.getAttribute('data-id')
+    var k = f.getAttribute('data-kind')
+    var b = {}
+    b[k] = tgNfc(val(f, 'tpl'))
+    call('PATCH', tgPath('/chats/' + id), { tpl: b }).then(function (r) { if (r) { if (S.tg.drafts) delete S.tg.drafts[id + '|' + k]; toast('Đã lưu mẫu'); return tgReload() } })
+  }
+  forms.tgFmt = function (f) {
+    call('PATCH', tgPath('/format'), { keywords: tgFmtKeywords(f), tz: Number(val(f, 'tz')) }).then(tgDone('Đã lưu từ khóa'))
+  }
+  root.addEventListener('input', function (ev) {
+    var el = ev.target
+    var k = el && el.getAttribute ? el.getAttribute('data-draft') : null
+    if (k && S.tg) { S.tg.drafts = S.tg.drafts || {}; S.tg.drafts[k] = el.value }
+  })
   function tgDone(msg) { return function (r) { if (r) { if (msg) toast(msg); return tgReload() } } }
   acts.tgEdit = function (t) { var k = t.getAttribute('data-k'); if (S.tg.edit[k]) delete S.tg.edit[k]; else S.tg.edit[k] = true; render() }
   acts.tgCheckBot = function (t) {
@@ -142,7 +255,8 @@ export const TG_JS = String.raw`
   }
   forms.tgAddChat = function (f) {
     var rp = f.elements.namedItem('reply_prev')
-    call('POST', tgPath('/chats'), { name: val(f, 'name'), chat_id: val(f, 'chat_id'), bot: val(f, 'bot') || null, reply_prev: rp ? rp.checked : true }).then(tgDone('Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa'))
+    var ne = f.elements.namedItem('need_entry')
+    call('POST', tgPath('/chats'), { name: tgNfc(val(f, 'name')), chat_id: val(f, 'chat_id'), bot: val(f, 'bot') || null, reply_prev: rp ? rp.checked : true, need_entry: ne ? ne.checked : true }).then(tgDone('Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa'))
   }
   forms.tgEditChat = function (f) {
     var id = f.getAttribute('data-id')
@@ -151,7 +265,7 @@ export const TG_JS = String.raw`
   root.addEventListener('change', function (ev) {
     var el = ev.target
     var k = el && el.getAttribute ? el.getAttribute('data-change') : null
-    if (k === 'tgServer') { S.tg.server = el.value; S.tg.d = null; S.tg.edit = {}; render(); tgReload() }
+    if (k === 'tgServer') { S.tg.server = el.value; S.tg.d = null; S.tg.edit = {}; S.tg.drafts = {}; S.tg.prev = {}; render(); tgReload() }
     else if (k === 'tgChatBot') call('PATCH', tgPath('/chats/' + el.getAttribute('data-id')), { bot: el.value || null }).then(tgDone(el.value ? 'Đã gán bot. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa' : 'Đã bỏ gán bot'))
     else if (k === 'tgChatFlag') {
       var body = {}

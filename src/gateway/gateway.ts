@@ -38,6 +38,13 @@ export type CloudSignal = {
 type Ack = { id: number; result: string }
 type FetchFn = typeof fetch
 
+/** Ping nhẹ (/v1/poll) khi Server chưa báo được phiên bản (Server đời cũ hoặc đang mất liên lạc): hỏi Server tối đa 1 lần/giây/terminal. */
+export const POLL_FALLBACK_MS = 1000
+/** Mỗi yêu cầu chờ /api/gw/wait giữ tối đa chừng này (Server cũng tự chặn ở 25 giây). */
+export const WAIT_HOLD_MS = 20_000
+/** Terminal không hỏi quá chừng này thì xóa khỏi bảng "đã phục vụ tới phiên bản nào" (bảng không phình mãi). */
+const SERVED_TTL_MS = 10 * 60_000
+
 export function loadGatewayConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
   const map: Record<string, string> = {}
   for (const pair of (env.OCEAN_SYMBOL_MAP ?? '').split(',')) {
@@ -97,6 +104,20 @@ export class Gateway {
     return this.liveMap ?? this.cfg.symbolMap
   }
 
+  /**
+   * EA hỏi nhanh: phiên bản "có gì mới" Server báo qua /api/gw/wait. null = chưa biết (chưa chờ được lần nào, Server đời cũ
+   * hoặc đang mất liên lạc): ping nhẹ khi đó hỏi Server theo nhịp POLL_FALLBACK_MS.
+   */
+  version: string | null = null
+  /** 'on' = Server hỗ trợ /api/gw/wait; 'off' = Server đời cũ (404); 'unknown' = chưa biết / đang lỗi. */
+  waitMode: 'unknown' | 'on' | 'off' = 'unknown'
+  /** Từng terminal: phiên bản Server lúc Gateway hỏi Server thay nó lần gần nhất, lúc hỏi (ms) và lúc EA hỏi Gateway gần nhất (ms). */
+  private served = new Map<string, { v: string | null; at: number; seen: number }>()
+  /** Đếm để hiện trên /v1/status: ping nhẹ trả từ bộ nhớ và ping nhẹ phải hỏi Server. */
+  pollStats = { cached: 0, forwarded: 0 }
+  private watching = false
+  private watchAbort: AbortController | null = null
+
   /** Máy chủ HTTP cục bộ cho EA (đổi cổng thì dựng cái mới rồi đóng cái cũ). */
   private srv: Server | null = null
   /** Cổng đang nghe thật sự (0 = chưa nghe được cổng nào). */
@@ -111,25 +132,58 @@ export class Gateway {
     private readonly fetchFn: FetchFn = fetch,
     private readonly clock: () => number = () => Math.floor(Date.now() / 1000),
     private readonly log: Logger = nullLogger,
+    /** Đồng hồ mili giây (test thay được) cho nhịp ping nhẹ. */
+    private readonly msClock: () => number = Date.now,
   ) {
     this.wantPort = cfg.port
   }
 
-  /** Xử lý một ping của EA. Trả về nội dung text cho EA. */
-  async handlePing(body: string): Promise<{ status: number; text: string }> {
-    const kv = parseKv(body)
+  /**
+   * Cất ack để gửi ở ping sau, GỘP với những gì đang chờ (theo đúng đối tượng, không nhân đôi). EA có thể ping chồng nhau
+   * (Server chậm, hai biểu đồ cùng tài khoản): ghi đè sẽ làm mất ack `opened:3` của ping kia, Server tưởng chưa giao và giao lại.
+   */
+  private keepAcks(tid: string, list: Ack[]): void {
+    const cur = this.pendingAcks.get(tid) ?? []
+    const merged = [...cur, ...list.filter((a) => !cur.includes(a))]
+    this.pendingAcks.set(tid, merged.slice(-200))
+  }
+
+  /** Bỏ các ack vừa gửi lên Server thành công; ack do ping khác cất vào trong lúc chờ thì giữ lại. */
+  private dropAcks(tid: string, sent: Ack[]): void {
+    const left = (this.pendingAcks.get(tid) ?? []).filter((a) => !sent.includes(a))
+    if (left.length > 0) this.pendingAcks.set(tid, left)
+    else this.pendingAcks.delete(tid)
+  }
+
+
+  /** Đọc login/server/tid của EA (dùng chung cho ping đầy đủ và ping nhẹ). null = ping sai dạng. */
+  private ident(kv: Record<string, string>): { login: string; server: string; tid: string } | null {
     const login = kv.login ?? ''
     const server = kv.server ?? ''
     const tid = (kv.tid || `${login}@${server}`).replace(/[^A-Za-z0-9._:@-]/g, '_').slice(0, 64)
-    if (!login || tid.length < 3) return { status: 400, text: 'ERR bad_ping' }
+    if (!login || tid.length < 3) return null
+    return { login, server, tid }
+  }
 
+  /** Ack EA gửi kèm (`acks=12:opened:3,13:received`) cộng ack còn treo của terminal này. */
+  private collectAcks(tid: string, raw: string | undefined): Ack[] {
     const acks = [...(this.pendingAcks.get(tid) ?? [])]
-    for (const a of (kv.acks ?? '').split(',')) {
+    for (const a of (raw ?? '').split(',')) {
       // Chỉ tách ở dấu ':' ĐẦU TIÊN: kết quả của EA có thể chứa thêm ':' (opened:3, failed:10031, partial:2/3_price_dev).
       const colon = a.indexOf(':')
       const n = Number(colon < 0 ? a : a.slice(0, colon))
       if (Number.isInteger(n) && n > 0) acks.push({ id: n, result: clean(colon < 0 ? 'ok' : a.slice(colon + 1)) || 'ok' })
     }
+    return acks
+  }
+
+  /** Xử lý một ping của EA. Trả về nội dung text cho EA. */
+  async handlePing(body: string): Promise<{ status: number; text: string }> {
+    const kv = parseKv(body)
+    const id = this.ident(kv)
+    if (!id) return { status: 400, text: 'ERR bad_ping' }
+    const { login, server, tid } = id
+    const acks = this.collectAcks(tid, kv.acks)
 
     const positions = (kv.pos ?? '')
       .split(';')
@@ -150,28 +204,72 @@ export class Gateway {
     // Setup (input) của EA: EA chỉ gửi mỗi vài chục nhịp; ping không có `cfg` thì không gửi `setup` để Server giữ bản đã lưu.
     const setup = parseCfgLine(kv.cfg)
 
+    const r = await this.exchange(tid, login, acks, {
+      tid, login, server,
+      balance: nz(kv.bal), equity: nz(kv.eq), margin: nz(kv.mg), free_margin: nz(kv.fm),
+      ea_ver: kv.ver, positions, acks,
+      // `ord=` luôn có trong ping của EA mới (rỗng = không có lệnh chờ); EA cũ không gửi thì để undefined.
+      orders: kv.ord !== undefined ? orders : undefined,
+      setup: setup ?? undefined,
+      // Rev bộ input ghi đè từ xa mà EA đang áp (EA đời cũ không gửi `prev` thì Server không giao bộ ghi đè nào).
+      prev: kv.prev !== undefined && /^\d{1,10}$/.test(kv.prev) ? Number(kv.prev) : undefined,
+      // Cảnh báo sức khỏe: Algo Trading bật (1)/tắt (0) và terminal còn kết nối sàn. EA đời cũ không gửi thì để undefined.
+      algo: kv.algo === '1' ? true : kv.algo === '0' ? false : undefined,
+      conn: kv.conn === '1' ? true : kv.conn === '0' ? false : undefined,
+    })
+    return { status: r.status, text: r.lines.join('\n') }
+  }
+
+  /**
+   * Ping nhẹ của EA (/v1/poll, EA mới hỏi mỗi ~250 ms): chỉ có login/server/tid và ack. Không có gì mới (phiên bản Server
+   * không đổi kể từ lần Gateway hỏi thay terminal này, không có ack) thì trả `OK` + `F|0` ngay từ bộ nhớ, không gọi Server.
+   * Có gì mới thì hỏi Server như ping đầy đủ nhưng KHÔNG gửi vị thế/lệnh chờ/số dư/setup (Server giữ bản đã lưu) và trả
+   * `OK` + `F|1` + các dòng tín hiệu như /v1/ping. Dòng `F|..` chỉ có 2 trường nên bộ đọc dòng của EA bỏ qua.
+   */
+  async handlePoll(body: string): Promise<{ status: number; text: string }> {
+    const kv = parseKv(body)
+    const id = this.ident(kv)
+    if (!id) return { status: 400, text: 'ERR bad_ping' }
+    const { login, server, tid } = id
+    const nowMs = this.msClock()
+    const acks = this.collectAcks(tid, kv.acks)
+    const last = this.served.get(tid)
+    const fresh =
+      last === undefined ||
+      acks.length > 0 ||
+      (this.version === null ? nowMs - last.at >= POLL_FALLBACK_MS : last.v !== this.version)
+    if (!fresh) {
+      this.pollStats.cached++
+      last.seen = nowMs
+      return { status: 200, text: 'OK\nF|0' }
+    }
+    this.pollStats.forwarded++
+    const r = await this.exchange(tid, login, acks, { tid, login, server, acks, lite: true })
+    if (r.status !== 200) return { status: r.status, text: r.lines.join('\n') }
+    return { status: 200, text: ['OK', 'F|1', ...r.lines.slice(1)].join('\n') }
+  }
+
+  /**
+   * Gửi một ping (đầy đủ hoặc nhẹ) lên Server thay EA và dựng các dòng trả lời cho EA. Ghi nhớ phiên bản Server đã phục vụ
+   * cho terminal (để ping nhẹ sau biết còn gì mới không).
+   */
+  private async exchange(tid: string, login: string, acks: Ack[], payload: Record<string, unknown>): Promise<{ status: number; lines: string[] }> {
+    // Phiên bản TRƯỚC khi hỏi: tín hiệu đến trong lúc đang hỏi sẽ làm phiên bản đổi và ping nhẹ kế tiếp hỏi lại.
+    const vBefore = this.version
+    const startMs = this.msClock()
     let res: Response
     try {
       res = await this.fetchFn(`${this.cfg.serverUrl}/api/gw/ping`, {
         method: 'POST',
         headers: { authorization: `Bearer ${this.cfg.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          tid, login, server,
-          balance: nz(kv.bal), equity: nz(kv.eq), margin: nz(kv.mg), free_margin: nz(kv.fm),
-          ea_ver: kv.ver, positions, acks,
-          // `ord=` luôn có trong ping của EA mới (rỗng = không có lệnh chờ); EA cũ không gửi thì để undefined.
-          orders: kv.ord !== undefined ? orders : undefined,
-          setup: setup ?? undefined,
-          // Rev bộ input ghi đè từ xa mà EA đang áp (EA đời cũ không gửi `prev` thì Server không giao bộ ghi đè nào).
-          prev: kv.prev !== undefined && /^\d{1,10}$/.test(kv.prev) ? Number(kv.prev) : undefined,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(this.cfg.timeoutMs),
       })
     } catch (e) {
       this.lastError = `server: ${(e as Error).message}`
       this.log.warn(`ping lỗi: ${this.lastError}`)
-      this.pendingAcks.set(tid, acks.slice(-200))
-      return { status: 502, text: 'ERR server_unreachable' }
+      this.keepAcks(tid, acks)
+      return { status: 502, lines: ['ERR server_unreachable'] }
     }
     if (!res.ok) {
       this.lastError = `server HTTP ${res.status}`
@@ -179,10 +277,11 @@ export class Gateway {
         `ping bị Server từ chối: HTTP ${res.status}` +
           (res.status === 401 ? ' (OCEAN_EA_KEY không khớp Server?)' : res.status === 403 ? ` (tài khoản MT5 ${login} không nằm trong danh sách tài khoản của Server: thêm ở trang Cài đặt http://127.0.0.1:8090/#setup)` : ''),
       )
-      this.pendingAcks.set(tid, acks.slice(-200))
-      return { status: 502, text: `ERR server_${res.status}` }
+      this.keepAcks(tid, acks)
+      return { status: 502, lines: [`ERR server_${res.status}`] }
     }
-    this.pendingAcks.delete(tid)
+    // Chỉ bỏ những ack vừa gửi được; ack do ping khác cất vào trong lúc chờ phản hồi thì giữ lại cho lần sau.
+    this.dropAcks(tid, acks)
     this.lastServerOk = this.clock()
     this.lastError = ''
 
@@ -199,7 +298,8 @@ export class Gateway {
       else this.log.warn('bỏ bộ input từ xa: sai định dạng')
     }
     const skipped: Ack[] = []
-    for (const s of data.signals) {
+    let delivered = 0
+    for (const s of Array.isArray(data.signals) ? data.signals : []) {
       // Chỉ nhận tín hiệu do chính Server của bạn ký (cùng khóa EA, gắn với terminal): bị sửa/giả/phát lại thì bỏ.
       const want = await signSignal(this.cfg.key, tid, s)
       if (typeof s.sig !== 'string' || !safeEqual(s.sig, want)) {
@@ -214,6 +314,7 @@ export class Gateway {
       }
       const sym = this.symbolMap[(s.symbol ?? '').toUpperCase()] ?? s.symbol ?? ''
       const age = Math.max(0, data.now - s.received_at)
+      delivered++
       if (s.kind === 'entry') {
         lines.push(['S', s.id, s.side, clean(sym), tf, fmt(s.entry), fmt(s.sl), fmt(s.tp1), fmt(s.tp2), fmt(s.tp3), age].join('|'))
       } else {
@@ -221,8 +322,76 @@ export class Gateway {
       }
     }
     // Ack do lọc sẽ lên Server ở ping kế tiếp (nhờ vậy tín hiệu bị bỏ cũng hiện trên giao diện).
-    if (skipped.length > 0) this.pendingAcks.set(tid, skipped)
-    return { status: 200, text: lines.join('\n') }
+    // GỘP với ack đang chờ (không ghi đè): một ping khác của cùng terminal có thể vừa hụt và đã cất ack của EA vào đây.
+    if (skipped.length > 0) this.keepAcks(tid, skipped)
+    // Có giao tín hiệu cho EA thì KHÔNG coi là "đã phục vụ tới phiên bản này": nếu câu trả lời không tới được EA (EA hết
+    // timeout), ping nhẹ kế tiếp vẫn hỏi lại Server và Server giao lại (chưa có ack). EA lọc trùng theo id nên không mở lệnh hai lần.
+    const prev = this.served.get(tid)
+    this.served.set(tid, { v: delivered > 0 ? (prev?.v ?? null) : vBefore, at: startMs, seen: startMs })
+    this.pruneServed(startMs)
+    return { status: 200, lines }
+  }
+
+  private pruneServed(nowMs: number): void {
+    if (this.served.size < 256) return
+    for (const [k, v] of this.served) if (nowMs - v.seen > SERVED_TTL_MS) this.served.delete(k)
+  }
+
+  /**
+   * Vòng chờ dài tới Server (/api/gw/wait): biết ngay khi có tín hiệu mới để ping nhẹ của EA hỏi Server đúng lúc, còn lại trả
+   * từ bộ nhớ. Một kết nối cho mọi terminal, không phụ thuộc số EA. Server đời cũ (404) thì thử lại mỗi 60 giây.
+   */
+  startWatch(): void {
+    if (this.watching) return
+    this.watching = true
+    void this.watchLoop()
+  }
+
+  stopWatch(): void {
+    this.watching = false
+    this.watchAbort?.abort()
+  }
+
+  /** Một lần chờ. Trả số ms nên nghỉ trước lần sau (0 = chờ tiếp ngay). Tách riêng để test. */
+  async waitOnce(holdMs = WAIT_HOLD_MS): Promise<number> {
+    const ac = new AbortController()
+    this.watchAbort = ac
+    const timer = setTimeout(() => ac.abort(), holdMs + 5000)
+    try {
+      const res = await this.fetchFn(`${this.cfg.serverUrl}/api/gw/wait`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${this.cfg.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ v: this.version ?? '', ms: holdMs }),
+        signal: ac.signal,
+      })
+      if (res.status === 404) {
+        if (this.waitMode !== 'off') this.log.info('Server chưa hỗ trợ EA hỏi nhanh (/api/gw/wait): ping nhẹ của EA hỏi Server tối đa 1 lần/giây')
+        this.waitMode = 'off'
+        this.version = null
+        return 60_000
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = (await res.json()) as { v?: unknown }
+      if (typeof data.v !== 'string' || data.v === '') throw new Error('bad_reply')
+      this.version = data.v
+      this.waitMode = 'on'
+      return 0
+    } catch {
+      // Mất liên lạc với Server: quay về nhịp dự phòng (ping nhẹ hỏi Server tối đa 1 lần/giây) cho tới khi chờ lại được.
+      this.version = null
+      this.waitMode = 'unknown'
+      return 2000
+    } finally {
+      clearTimeout(timer)
+      if (this.watchAbort === ac) this.watchAbort = null
+    }
+  }
+
+  private async watchLoop(): Promise<void> {
+    while (this.watching) {
+      const pause = await this.waitOnce()
+      if (pause > 0 && this.watching) await new Promise((r) => setTimeout(r, pause).unref?.())
+    }
   }
 
   /** Nhận cấu hình sống từ Server; dữ liệu sai dạng thì bỏ qua (giữ cấu hình cũ), thiếu/null thì quay về gateway.env. */
@@ -302,6 +471,7 @@ export class Gateway {
   }
 
   stop(): void {
+    this.stopWatch()
     this.srv?.close()
     this.srv = null
     this.listeningPort = 0
@@ -327,9 +497,16 @@ export class Gateway {
       const host = String(req.headers.host ?? '')
       if (req.headers.origin !== undefined || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) return reply(403, 'ERR forbidden')
       if (req.method === 'GET' && req.url === '/v1/status') {
-        return reply(200, JSON.stringify({ ok: true, port: this.listeningPort, lastServerOk: this.lastServerOk, lastError: this.lastError }), 'application/json')
+        return reply(
+          200,
+          JSON.stringify({
+            ok: true, port: this.listeningPort, lastServerOk: this.lastServerOk, lastError: this.lastError,
+            fast: { mode: this.waitMode, version: this.version, cached: this.pollStats.cached, forwarded: this.pollStats.forwarded },
+          }),
+          'application/json',
+        )
       }
-      if (req.method === 'POST' && req.url === '/v1/ping') {
+      if (req.method === 'POST' && (req.url === '/v1/ping' || req.url === '/v1/poll')) {
         const chunks: Buffer[] = []
         let size = 0
         for await (const c of req) {
@@ -337,7 +514,8 @@ export class Gateway {
           if (size > 64 * 1024) return reply(413, 'ERR too_large')
           chunks.push(c as Buffer)
         }
-        const r = await this.handlePing(Buffer.concat(chunks).toString('utf8'))
+        const text = Buffer.concat(chunks).toString('utf8')
+        const r = req.url === '/v1/poll' ? await this.handlePoll(text) : await this.handlePing(text)
         return reply(r.status, r.text)
       }
       reply(404, 'not found')

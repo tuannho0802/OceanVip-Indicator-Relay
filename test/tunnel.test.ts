@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -6,12 +7,14 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cloudflaredAsset,
+  cloudflaredShaFromNotes,
   cloudflaredReleaseBase,
   ensureCloudflared,
   extractTunnelUrl,
   isLegacyWindows,
   LEGACY_WINDOWS_VERSION,
   QuickTunnel,
+  resolveCloudflared,
 } from '../src/server/tunnel'
 
 const noop = () => {}
@@ -73,31 +76,57 @@ describe('cloudflared cho Windows cũ (Server 2012 R2)', () => {
 
 describe('ensureCloudflared', () => {
   const tmpFile = () => path.join(mkdtempSync(path.join(os.tmpdir(), 'ocean-cf-')), 'cloudflared.exe')
-  const okFetch = (hits: string[]) =>
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+  const REL_URL = 'https://github.com/cloudflare/cloudflared/releases/download/2026.1.0/x'
+  // Bản + checksum đã biết (không hỏi GitHub): tệp tải về là 'NEWBIN'.
+  const release = (body = 'NEWBIN') => async () => ({ version: '2026.1.0', url: REL_URL, sha256: sha(body) })
+  const okFetch = (hits: string[], body = 'NEWBIN') =>
     (async (url: string) => {
       hits.push(url)
-      return new Response('NEWBIN')
+      return new Response(body)
     }) as unknown as typeof fetch
 
-  it('chưa có tệp thì tải đúng địa chỉ theo bản đã chọn, rồi kiểm chạy được', async () => {
+  it('chưa có tệp thì hỏi GitHub đúng bản (Windows cũ: bản ghim), tải đúng tag và kiểm SHA-256 rồi mới kiểm chạy được', async () => {
     const file = tmpFile()
     const hits: string[] = []
-    await ensureCloudflared(file, okFetch(hits), 'cloudflared-windows-amd64.exe', {
-      base: cloudflaredReleaseBase(true),
+    const asset = 'cloudflared-windows-amd64.exe'
+    const dl = `https://github.com/cloudflare/cloudflared/releases/download/${LEGACY_WINDOWS_VERSION}/${asset}`
+    const fetchFn = (async (url: string) => {
+      hits.push(url)
+      if (url.startsWith('https://api.github.com/'))
+        return Response.json({
+          tag_name: LEGACY_WINDOWS_VERSION,
+          body: `SHA256 Checksums:\n\`\`\`\ncloudflared-linux-amd64: ${'a'.repeat(64)}\n${asset}: ${sha('NEWBIN')}\n\`\`\``,
+          assets: [{ name: asset, browser_download_url: dl, digest: null }],
+        })
+      return new Response('NEWBIN')
+    }) as unknown as typeof fetch
+    await ensureCloudflared(file, fetchFn, asset, {
+      release: (a) => resolveCloudflared(a, true, fetchFn),
       verify: () => true,
     })
-    expect(hits).toEqual([
-      `https://github.com/cloudflare/cloudflared/releases/download/${LEGACY_WINDOWS_VERSION}/cloudflared-windows-amd64.exe`,
-    ])
+    expect(hits).toEqual([`https://api.github.com/repos/cloudflare/cloudflared/releases/tags/${LEGACY_WINDOWS_VERSION}`, dl])
     expect(readFileSync(file, 'utf8')).toBe('NEWBIN')
     expect(existsSync(`${file}.part`)).toBe(false)
+  })
+
+  it('SHA-256 không khớp thì bỏ tệp tải về, không chạy', async () => {
+    const file = tmpFile()
+    const hits: string[] = []
+    let verified = 0
+    await expect(
+      ensureCloudflared(file, okFetch(hits, 'EVILBIN'), 'x', { release: release('NEWBIN'), verify: () => (verified++, true) }),
+    ).rejects.toThrow(/SHA-256 không khớp/)
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(`${file}.part`)).toBe(false)
+    expect(verified).toBe(0)
   })
 
   it('tệp đã có và chạy được thì dùng luôn, không tải', async () => {
     const file = tmpFile()
     writeFileSync(file, 'OLD')
     const hits: string[] = []
-    await ensureCloudflared(file, okFetch(hits), 'x', { verify: () => true })
+    await ensureCloudflared(file, okFetch(hits), 'x', { release: release(), verify: () => true })
     expect(hits).toEqual([])
     expect(readFileSync(file, 'utf8')).toBe('OLD')
   })
@@ -108,7 +137,7 @@ describe('ensureCloudflared', () => {
     const hits: string[] = []
     // Lần kiểm đầu (tệp cũ) hỏng, lần sau (tệp mới tải) chạy được.
     const results = [false, true]
-    await ensureCloudflared(file, okFetch(hits), 'x', { verify: () => results.shift() ?? true })
+    await ensureCloudflared(file, okFetch(hits), 'x', { release: release(), verify: () => results.shift() ?? true })
     expect(hits).toHaveLength(1)
     expect(readFileSync(file, 'utf8')).toBe('NEWBIN')
   })
@@ -118,7 +147,7 @@ describe('ensureCloudflared', () => {
     writeFileSync(file, 'MINE')
     const hits: string[] = []
     await expect(
-      ensureCloudflared(file, okFetch(hits), 'x', { verify: () => false, managed: false }),
+      ensureCloudflared(file, okFetch(hits), 'x', { release: release(), verify: () => false, managed: false }),
     ).rejects.toThrow(/OCEAN_CLOUDFLARED/)
     expect(hits).toEqual([])
     expect(readFileSync(file, 'utf8')).toBe('MINE')
@@ -128,11 +157,11 @@ describe('ensureCloudflared', () => {
     const file = tmpFile()
     const hits: string[] = []
     await expect(
-      ensureCloudflared(file, okFetch(hits), 'x', { verify: () => false }),
+      ensureCloudflared(file, okFetch(hits), 'x', { release: release(), verify: () => false }),
     ).rejects.toThrow(/không chạy được/)
     expect(hits).toHaveLength(1)
     await expect(
-      ensureCloudflared(file, okFetch(hits), 'x', { verify: () => false }),
+      ensureCloudflared(file, okFetch(hits), 'x', { release: release(), verify: () => false }),
     ).rejects.toThrow(/không chạy được/)
     expect(hits).toHaveLength(1)
   })
@@ -140,11 +169,41 @@ describe('ensureCloudflared', () => {
   it('tải lỗi HTTP thì báo lỗi và không để lại tệp dở', async () => {
     const file = tmpFile()
     const bad = (async () => new Response('x', { status: 404 })) as unknown as typeof fetch
-    await expect(ensureCloudflared(file, bad, 'x', { verify: () => true })).rejects.toThrow(
+    await expect(ensureCloudflared(file, bad, 'x', { release: release(), verify: () => true })).rejects.toThrow(
       /HTTP 404/,
     )
     expect(existsSync(file)).toBe(false)
     expect(existsSync(`${file}.part`)).toBe(false)
+  })
+})
+
+describe('resolveCloudflared (checksum cloudflared)', () => {
+  const asset = 'cloudflared-windows-amd64.exe'
+  const H1 = '1'.repeat(64)
+  const H2 = '2'.repeat(64)
+  const api = (rel: Record<string, unknown>, status = 200) =>
+    (async () => (status === 200 ? Response.json(rel) : new Response('{}', { status }))) as unknown as typeof fetch
+  const dl = (tag: string) => `https://github.com/cloudflare/cloudflared/releases/download/${tag}/${asset}`
+
+  it('bản mới nhất: ưu tiên digest GitHub, tải ghim theo tag', async () => {
+    const r = await resolveCloudflared(asset, false, api({ tag_name: '2026.2.1', body: '', assets: [{ name: asset, browser_download_url: dl('2026.2.1'), digest: `sha256:${H1}` }] }))
+    expect(r).toEqual({ version: '2026.2.1', url: dl('2026.2.1'), sha256: H1 })
+  })
+  it('không có digest thì đọc mục SHA256 Checksums trong ghi chú phát hành', async () => {
+    const r = await resolveCloudflared(asset, false, api({ tag_name: '2026.2.1', body: `x\r\nSHA256 Checksums:\r\n${asset}: ${H2.toUpperCase()}\r\n`, assets: [{ name: asset, browser_download_url: dl('2026.2.1') }] }))
+    expect(r.sha256).toBe(H2)
+  })
+  it('digest và ghi chú khác nhau, hoặc không có checksum: từ chối', async () => {
+    await expect(resolveCloudflared(asset, false, api({ tag_name: '2026.2.1', body: `${asset}: ${H2}`, assets: [{ name: asset, browser_download_url: dl('2026.2.1'), digest: `sha256:${H1}` }] }))).rejects.toThrow(/không thống nhất/)
+    await expect(resolveCloudflared(asset, false, api({ tag_name: '2026.2.1', body: 'no sums', assets: [{ name: asset, browser_download_url: dl('2026.2.1') }] }))).rejects.toThrow(/không có checksum/)
+  })
+  it('địa chỉ tải lạ (không phải kho cloudflare/cloudflared) hoặc GitHub giới hạn: từ chối', async () => {
+    await expect(resolveCloudflared(asset, false, api({ tag_name: '2026.2.1', body: `${asset}: ${H1}`, assets: [{ name: asset, browser_download_url: 'https://evil.example/x.exe' }] }))).rejects.toThrow(/không có tệp/)
+    await expect(resolveCloudflared(asset, false, api({}, 403))).rejects.toThrow(/giới hạn/)
+  })
+  it('đọc checksum không lẫn tệp có tên dài hơn (fips, .deb)', () => {
+    const body = `cloudflared-fips-linux-amd64: ${H1}\ncloudflared-linux-amd64.deb: ${H1}\ncloudflared-linux-amd64: ${H2}`
+    expect(cloudflaredShaFromNotes(body, 'cloudflared-linux-amd64')).toBe(H2)
   })
 })
 

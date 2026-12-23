@@ -1,6 +1,8 @@
 import { SERVER_ID_RE, deriveServerKey, encodeConnectCode } from '../../src/shared/connect'
 import { COOKIE, SESSION_SEC, burnPassword, hashPassword, passwordProblem, randomToken, readCookie, sessionCookie, sha256Hex, tempPassword, verifyPassword } from './auth'
 import { ONLINE_SEC, hookTargets, normalizeOrigin, probeServer, readDiags, storeAndDeliver } from './deliver'
+import { latencyByServer, signalHops } from './latency'
+import { skewLevel } from '../../src/shared/latency'
 import { dropServerEa, dropUserEa, eaRoute } from './ea'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
@@ -69,9 +71,9 @@ const slug = (s: string): string =>
 const hex4 = (): string => [...crypto.getRandomValues(new Uint8Array(2))].map((b) => b.toString(16).padStart(2, '0')).join('')
 const status = (seen: number, now: number): 'never' | 'online' | 'stale' => (seen === 0 ? 'never' : now - seen <= ONLINE_SEC ? 'online' : 'stale')
 
-async function readBody(req: Request): Promise<Record<string, unknown> | null> {
+async function readBody(req: Request, max = 8192): Promise<Record<string, unknown> | null> {
   const t = await req.text()
-  if (t.length > 8192) return null
+  if (t.length > max) return null
   if (t.trim() === '') return {}
   try {
     const v: unknown = JSON.parse(t)
@@ -135,6 +137,8 @@ async function overview(env: Env, u: UserRow, workerUrl: string, now: number): P
   const servers = (await (admin ? sSt : sSt.bind(u.id)).all<ServerRow>()).results
   const diags = await readDiags(env)
   const hooks = (await (admin ? hSt : hSt.bind(u.id)).all<HookRow>()).results
+  // Độ trễ 24 giờ theo VPS (trung vị/p95): Worker nhận → VPS nhận, VPS → EA nhận, VPS → EA báo vào lệnh. D1 chưa áp 0009 thì bỏ trống.
+  const lat = await latencyByServer(env, servers.map((s) => s.id), now)
   const mine = (o: number | null) => o === u.id
   const body: Record<string, unknown> = {
     now,
@@ -160,6 +164,12 @@ async function overview(env: Env, u: UserRow, workerUrl: string, now: number): P
         const d = diags.get(s.id || '')
         return d ? { ago: Math.max(0, now - d.at), ok: d.ok, tries: d.tries, status: d.status, error: d.error, ms: d.ms } : null
       })(),
+      // Lệch giờ VPS so với Worker đo ở lần đẩy thành công gần nhất (ms, dương = VPS nhanh hơn). level: ok | warn (≥30s) | alert (≥120s).
+      clock: (() => {
+        const d = diags.get(s.id || '')
+        return d && typeof d.skew_ms === 'number' ? { skew_ms: d.skew_ms, level: skewLevel(d.skew_ms), ago: d.skew_at ? Math.max(0, now - d.skew_at) : null } : null
+      })(),
+      latency: lat.get(s.id) ?? null,
     })),
     hooks: hooks.map((h) => ({
       id: h.id,
@@ -296,7 +306,7 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
   if (head === 'ea') return eaRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req), { now, fetchFn: deps.fetchFn })
 
   // ---- Bot + nhóm Telegram theo VPS (telegram.ts) ----
-  if (head === 'tg') return tgRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req), { now, fetchFn: deps.fetchFn, ctx })
+  if (head === 'tg') return tgRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req, 64 * 1024), { now, fetchFn: deps.fetchFn, ctx })
 
   // ---- Dọn tín hiệu: cấu hình tự dọn (chỉ Admin đổi) và xóa thủ công (Admin: của mọi người; User: của mình) ----
   if (head === 'signals' && parts[2] === 'retention') {
@@ -342,9 +352,10 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
       ' ORDER BY s.id DESC LIMIT 30'
     const st = env.DB.prepare(sql)
     const rows = (await (admin ? st : st.bind(u.id)).all<{ id: number; created: number; raw: string; owner: number | null; owner_name: string | null; total: number; pushed: number }>()).results
+    const hops = await signalHops(env, rows.map((r) => r.id))
     return json(200, {
       now,
-      signals: rows.map((r) => ({ id: r.id, age: Math.max(0, now - r.created), owner_name: r.owner_name, servers: r.total, delivered: r.pushed, raw: r.raw.slice(0, 400) })),
+      signals: rows.map((r) => ({ id: r.id, age: Math.max(0, now - r.created), owner_name: r.owner_name, servers: r.total, delivered: r.pushed, raw: r.raw.slice(0, 400), hops: hops.get(r.id) ?? [] })),
     })
   }
 

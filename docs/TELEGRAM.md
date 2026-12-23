@@ -65,6 +65,11 @@ Hợp đồng dữ liệu chi tiết cho phần đẩy tín hiệu: `routes()` (
 `tgCall()` trong `src/shared/telegram.ts` để gọi Bot API; gặp `migrate_to_chat_id` khi gửi thì gọi `migrateChat()` / `tgMigrateChat()`.
 Ánh xạ tin nhắn nên khóa theo ID bản ghi nhóm (`c_…`), không theo chat ID (chat ID có thể đổi).
 
+## Cảnh báo hệ thống
+
+Cùng bot và nhóm ở đây dùng để báo khi VPS/terminal mất liên lạc, Algo Trading bị tắt hoặc gửi tín hiệu sang Telegram bị lỗi: chọn nhóm nhận ở phần
+**Cảnh báo hệ thống** (cả bản cài lẫn Worker). Cấu hình đi cùng bản đồng bộ (`TgDoc.health`). Chi tiết: docs/HEALTH-ALERTS.md.
+
 ## Giới hạn
 
 - Tối đa 50 bot và 200 nhóm mỗi VPS. Kiểm tra một nhóm tốn tối đa 5 request Telegram (Worker gói Free cho 50 subrequest mỗi lần gọi).

@@ -1,5 +1,6 @@
 import { SERVER_ID_RE } from '../../src/shared/connect'
 import { PARAM_KEYS, REMOTE_PARAMS, parseValuesJson, sanitizePatch } from '../../src/shared/params'
+import { DAILY_STOP_KEY } from '../../src/shared/risk'
 import { LOGIN_RE, MAX_ACCOUNTS, sanitizeAccountReports } from '../../src/shared/switch'
 import { type SymbolList, formatSymbolList, parseSymbolList, parseSymbolsJson } from '../../src/shared/symbols'
 import { pushParams, pushSwitch } from './deliver'
@@ -64,9 +65,11 @@ async function overview(env: Env, actor: Actor, now: number): Promise<Response> 
     users = (await env.DB.prepare("SELECT id, username FROM users WHERE role = 'user' ORDER BY username").all<{ id: number; username: string }>()).results
   }
 
-  type PRow = { server: string; login: string; rev: number; applied_rev: number; ea_rev: number; vals: string; symbols: string | null; vps_symbols: string | null }
+  type PRow = { server: string; login: string; rev: number; applied_rev: number; ea_rev: number; vals: string; symbols: string | null; vps_symbols: string | null; dstop: number }
   const prm = new Map<string, PRow>()
-  for (const r of (await env.DB.prepare('SELECT server, login, rev, applied_rev, ea_rev, vals, symbols, vps_symbols FROM account_params WHERE rev > 0 OR symbols IS NOT NULL OR vps_symbols IS NOT NULL LIMIT 2000').all<PRow>()).results) prm.set(`${r.server}/${r.login}`, r)
+  // dstop: EA báo đang ngừng vào lệnh vì lỗ trong ngày (cờ DailyStop trong setup, xem src/shared/risk.ts). instr thay cho json_extract cho nhẹ.
+  const DS = `'%"${DAILY_STOP_KEY}":"1"%'`
+  for (const r of (await env.DB.prepare(`SELECT server, login, rev, applied_rev, ea_rev, vals, symbols, vps_symbols, (setup LIKE ${DS}) AS dstop FROM account_params WHERE rev > 0 OR symbols IS NOT NULL OR vps_symbols IS NOT NULL OR setup LIKE ${DS} LIMIT 2000`).all<PRow>()).results) prm.set(`${r.server}/${r.login}`, r)
 
   const out = servers.map((s) => {
     const mine = s.owner === actor.id
@@ -87,6 +90,7 @@ async function overview(env: Env, actor: Actor, now: number): Promise<Response> 
             params: pr && pr.rev > 0 ? { overrides: Object.keys(parseValuesJson(pr.vals)).length, vps_applied: pr.applied_rev >= pr.rev, ea_applied: pr.ea_rev >= pr.rev } : null,
             // Lọc symbol đang có hiệu lực: Worker đặt thì theo Worker, không thì theo bản cài trên VPS, không ai đặt = ALL.
             symbols: symbolsView(pr?.symbols, pr?.vps_symbols),
+            daily_stop: pr?.dstop === 1,
           }
         }),
       ...(admin ? { access: [...(access.get(s.id)?.values() ?? [])] } : {}),
@@ -164,6 +168,14 @@ const paramsBody = (r: ParamsRow | null, now: number) => ({
       return Object.fromEntries(PARAM_KEYS.filter((k) => typeof o[k] === 'string').map((k) => [k, o[k] as string]))
     } catch {
       return {}
+    }
+  })(),
+  // EA báo đang ngừng vào lệnh vì lỗ trong ngày chạm giới hạn (cờ DailyStop trong setup; EA đời cũ không báo = false).
+  daily_stop: ((): boolean => {
+    try {
+      return (JSON.parse(r?.setup ?? '{}') as Record<string, unknown>)[DAILY_STOP_KEY] === '1'
+    } catch {
+      return false
     }
   })(),
 })

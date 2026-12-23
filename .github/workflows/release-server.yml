@@ -72,7 +72,7 @@ jobs:
       - name: Kiểm tra gói có node.exe
         shell: pwsh
         run: |
-          foreach ($f in 'node.exe', 'dist\server.mjs', 'dist\gateway.mjs', 'web\index.html', 'web\setup.js', 'scripts\install-server.ps1', 'scripts\install-gateway.ps1', 'ea\OceanRelay.mq5') {
+          foreach ($f in 'node.exe', 'dist\server.mjs', 'dist\gateway.mjs', 'web\index.html', 'web\setup.js', 'scripts\install-server.ps1', 'scripts\install-gateway.ps1', 'scripts\update-apply.ps1', 'ea\OceanRelay.mq5') {
             if (-not (Test-Path "release\ocean-relay\$f")) { throw "Goi thieu $f" }
           }
 
@@ -114,6 +114,12 @@ jobs:
             if ($remote.StatusCode -ne 403) { throw "Yeu cau qua tunnel phai bi chan (403), nhung nhan $($remote.StatusCode)" }
             if (Test-Path (Join-Path $dir 'settings.json')) { throw 'Ma sai da lam ghi settings.json' }
             Write-Host 'OK: trang Cai dat (chi may cuc bo, tu choi ma sai)'
+
+            # Tu cap nhat: bao dung phien ban dang chay; goi chay tay (khong co run-server.cmd) thi khong tu cai.
+            $upd = Invoke-RestMethod http://127.0.0.1:18090/api/update
+            if ($upd.current -ne '${{ steps.ver.outputs.version }}') { throw "GET /api/update bao sai phien ban: $($upd.current)" }
+            if ($upd.canInstall -ne $false) { throw 'Goi chay tay khong duoc tu cai ban moi' }
+            Write-Host 'OK: muc Cap nhat phan mem'
           } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 
       - name: Build bộ cài (Inno Setup) và bản portable

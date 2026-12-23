@@ -15,7 +15,7 @@ TradingView gửi body này với `Content-Type: text/plain` (khi nội dung kh�
 |---|---|---|
 | indicator | `OCEAN VIP by Duong` | Chỉ lưu để hiển thị |
 | hướng | `BUY ENTRY` / `SELL ENTRY` | Không phân biệt hoa thường |
-| symbol | `XAUUSD` | Viết hoa; chỉ nhận `A-Z a-z 0-9 . _ # @ + -` (tối đa 32). Gateway đổi sang tên ở broker bằng `-SymbolMap XAUUSD=XAUUSDm` |
+| symbol | `XAUUSD` | Có tiền tố sàn/broker của TradingView (`OANDA:XAUUSD`, `FX:EURUSD`) thì chỉ lấy phần sau dấu `:` cuối; viết hoa, bỏ khoảng trắng; chỉ nhận `A-Z a-z 0-9 . _ # @ + -` (tối đa 32). Gateway đổi sang tên ở broker bằng `-SymbolMap XAUUSD=XAUUSDm` |
 | khung | `M3` | Gateway chỉ giao các khung trong `-Tfs` (mặc định `M3,M5,M15,H1`) |
 | `Entry:` | `4094.540` | Số thập phân dùng dấu chấm |
 | `SL:` | `4088.700` | BUY: dưới Entry. SELL: trên Entry |
@@ -32,6 +32,8 @@ Ràng buộc kiểm tra (sai thì tín hiệu thành `unknown`, **không giao ch
 `<indicator> | <BUY|SELL> | <closeStatus> | <symbol> | <khung> | Entry: x | SL: x | TP: x`
 
 Ví dụ giả định: `OCEAN VIP by Duong | SELL | TP1 HIT | XAUUSD | M3 | Entry: 4118.000 | SL: 4118.000 | TP: 4111.624`.
+Chữ trạng thái THẬT đã thấy (ảnh nhóm Telegram 23/12/2026, lệnh SELL XAUUSD M3 Entry 3603.680): `TP 30% PROTECTED` (kèm Entry, SL) và `TP1 40%` (kèm Entry).
+`TP2 80%`, `TP3 100%` suy theo nhãn của tin vào lệnh; chữ của Stop Loss chưa thấy. Telegram nhận ra các loại này bằng từ khóa sửa được ([TELEGRAM-TEMPLATES.md](TELEGRAM-TEMPLATES.md)).
 Server lưu và hiển thị (`kind=update`), EA mới chỉ ghi nhận, **chưa tự đóng lệnh hay dời SL**, vì chưa biết các giá trị `closeStatus` thật. Khi bắt được mẫu thật, thêm vào đây và vào `test/parse.test.ts`.
 
 ## Khuôn lạ

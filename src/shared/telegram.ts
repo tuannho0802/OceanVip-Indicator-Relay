@@ -10,6 +10,9 @@
  * (một VPS), nên không thể có hai bản ghi cùng một nhóm với hai bot khác nhau.
  */
 
+import { type HealthCfg, pickHealth, sanitizeHealthCfg } from './health'
+import { type TgFormat, type TgTemplates, mergeTgFormat, sameTemplates, sanitizeTemplates, sanitizeTgFormat } from './tg-format'
+
 export const TG_API = 'https://api.telegram.org'
 /** Token BotFather: `<id bot>:<chuỗi bí mật>` (phần bí mật hiện là 35 ký tự; để rộng cho thay đổi sau này). */
 export const TOKEN_RE = /^(\d{5,16}):[A-Za-z0-9_-]{30,64}$/
@@ -22,8 +25,15 @@ export const TG_TOMBSTONE_SEC = 30 * 86400
 export const TG_TIMEOUT_MS = 10_000
 
 export type TgBotDoc = { id: string; name: string; token: string; updated: number; deleted?: true }
-export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true }
-export type TgDoc = { v: 1; bots: TgBotDoc[]; chats: TgChatDoc[] }
+/**
+ * `tpl`: mẫu tin riêng của nhóm theo loại thông báo (src/shared/tg-format.ts). Vắng = bên gửi là bản cũ chưa biết mẫu (giữ mẫu bên kia khi gộp);
+ * `{}` = nhóm dùng định dạng mặc định cho mọi loại.
+ */
+/** `need_entry: false` = nhóm nhận cả tin cập nhật không có tin Entry làm mốc (vắng = bật kiểm tra mốc, mặc định). */
+export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false }
+/** `fmt`: từ khóa nhận diện loại thông báo + múi giờ của cả phạm vi (VPS). Vắng = mặc định / bên gửi là bản cũ. */
+/** `health`: cấu hình cảnh báo sức khỏe hệ thống (src/shared/health.ts), đi cùng bản đồng bộ để sửa ở VPS hay Worker đều được. Bản cũ không có. */
+export type TgDoc = { v: 1; bots: TgBotDoc[]; chats: TgChatDoc[]; health?: HealthCfg; fmt?: TgFormat }
 
 export type TgCheckItem = { key: string; ok: boolean | null; text: string }
 export type TgCheck = {
@@ -40,16 +50,17 @@ export type TgCheck = {
   migrated_to?: string
 }
 
-export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean }; bot: { id: string; name: string; token: string } }
+export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
 
 export const emptyTgDoc = (): TgDoc => ({ v: 1, bots: [], chats: [] })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** Tên hiển thị: bỏ ký tự điều khiển, cắt 60 ký tự. Rỗng = null. */
+/** Tên hiển thị: chuẩn NFC, bỏ ký tự điều khiển, cắt 60 ký tự (theo ký tự, không cắt đôi biểu tượng). Rỗng = null. */
 export function cleanTgName(v: unknown): string | null {
   if (typeof v !== 'string') return null
-  const t = v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, TG_NAME_MAX)
+  // NFC: chữ Việt gõ dạng dấu tách rời (NFD, hay gặp khi dán từ macOS/một số bộ gõ) thành dạng dựng sẵn, hiện đúng trên mọi phông.
+  const t = [...v.normalize('NFC').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, TG_NAME_MAX).join('')
   return t === '' ? null : t
 }
 
@@ -137,9 +148,14 @@ export function sanitizeTgDoc(input: unknown): TgDoc {
     const chatId = normalizeChatId(c.chat_id)
     if (!name || !chatId) continue
     const bot = typeof c.bot === 'string' && TG_ID_RE.test(c.bot) && c.bot.startsWith('b_') ? c.bot : null
-    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated })
+    const tpl = sanitizeTemplates(c.tpl)
+    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}) })
     seen.add(c.id)
   }
+  const health = sanitizeHealthCfg(input.health)
+  if (health) out.health = health
+  const fmt = sanitizeTgFormat(input.fmt)
+  if (fmt) out.fmt = fmt
   return out
 }
 
@@ -178,7 +194,7 @@ export function normalizeTgDoc(doc: TgDoc, now: number): TgDoc {
     chats = chats.map((c) => (drop.has(c.id) ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: Math.max(now, c.updated), deleted: true as const } : c))
   }
   const byId = <T extends { id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-  return { v: 1, bots: [...bots].sort(byId), chats: [...chats].sort(byId) }
+  return { v: 1, bots: [...bots].sort(byId), chats: [...chats].sort(byId), ...(doc.health ? { health: doc.health } : {}), ...(doc.fmt ? { fmt: doc.fmt } : {}) }
 }
 
 /** Gộp hai bản theo từng bản ghi (ID): bản `updated` lớn hơn thắng; hòa thì `primary` (Worker) thắng. */
@@ -192,8 +208,22 @@ export function mergeTgDocs(primary: TgDoc, other: TgDoc, now: number): TgDoc {
     }
     return [...m.values()]
   }
-  return normalizeTgDoc({ v: 1, bots: pick(primary.bots, other.bots), chats: pick(primary.chats, other.chats) }, now)
+  // Bản ghi thắng đến từ bản cũ chưa biết mẫu tin (không có `tpl`): giữ mẫu của bên kia, để cập nhật lệch phiên bản không xóa mẫu.
+  const pc = new Map(primary.chats.map((c) => [c.id, c]))
+  const oc = new Map(other.chats.map((c) => [c.id, c]))
+  const chats = pick(primary.chats, other.chats).map((c) => {
+    if (c.deleted || c.tpl !== undefined) return c
+    const alt = pc.get(c.id) === c ? oc.get(c.id) : pc.get(c.id)
+    return alt && !alt.deleted && alt.tpl !== undefined ? { ...c, tpl: alt.tpl } : c
+  })
+  // Cấu hình cảnh báo: bản mới hơn thắng; bản cài đời cũ không gửi `health` thì giữ bản đang có (không bị xóa mất).
+  const health = pickHealth(primary.health, other.health)
+  const fmt = mergeTgFormat(primary.fmt, other.fmt)
+  return normalizeTgDoc({ v: 1, bots: pick(primary.bots, other.bots), chats, ...(health ? { health } : {}), ...(fmt ? { fmt } : {}) }, now)
 }
+
+/** Mẫu tin của chat có khác nhau không (để biết lần sửa có làm đổi gì). */
+export const sameChatTemplates = (a: TgChatDoc, b: TgChatDoc): boolean => sameTemplates(a.tpl, b.tpl)
 
 /** Hai bản có giống hệt nhau không (để biết lần gộp có làm đổi gì không, khỏi tăng rev vô ích). */
 export const sameTgDoc = (a: TgDoc, b: TgDoc, now: number): boolean => JSON.stringify(normalizeTgDoc(a, now)) === JSON.stringify(normalizeTgDoc(b, now))
@@ -206,7 +236,11 @@ export function tgRoutesOf(doc: TgDoc): TgRoute[] {
     if (c.deleted || !c.enabled || c.bot === null) continue
     const b = bots.get(c.bot)
     if (!b) continue
-    out.push({ chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev }, bot: { id: b.id, name: b.name, token: b.token } })
+    out.push({
+      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}) },
+      bot: { id: b.id, name: b.name, token: b.token },
+      ...(doc.fmt ? { fmt: doc.fmt } : {}),
+    })
   }
   return out
 }

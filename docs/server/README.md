@@ -6,7 +6,8 @@ Node 22.13+, SQLite (`node:sqlite`), không phụ thuộc thư viện ngoài. Đ
 |---|---|
 | `main.ts` | Điểm vào: nạp cấu hình, logger, tạo app, bật `WorkerSync` và `QuickTunnel`, bật cron dọn tín hiệu (`retention.ts`), lệnh `info`. Lỗi cấu hình ghi vào log tệp rồi thoát mã 2 |
 | `config.ts` | `loadConfig(env, settings)` kiểm tra mọi biến `OCEAN_*` rồi áp `settings.json` lên trên (khóa dài/ký tự, Worker URL đi cùng SYNC_KEY, URL dạng `https://host`). Ném `ConfigError` với thông báo rõ |
-| `app.ts` | HTTP: webhook trực tiếp, `/api/ingest`, `/api/gw/ping`, `/api/gw/config`, `/api/state|info|health`, `POST /api/signals/purge` (nút xóa log, chỉ từ chính VPS), tệp tĩnh. Chống dò khóa, che tài khoản, header bảo mật. `createApp(cfg, deps)` nhận `clock` để test |
+| `gw-wait.ts` | `GwVersion`: phiên bản "có gì mới cho EA" trong bộ nhớ (tăng khi có tín hiệu mới, công tắc, input từ xa) và hàng chờ của `/api/gw/wait` (long-poll, ≤ 25 giây, ≤ 32 yêu cầu) |
+| `app.ts` | HTTP: webhook trực tiếp, `/api/ingest`, `/api/gw/ping`, `/api/gw/wait`, `/api/gw/config`, `/api/state|info|health`, `POST /api/signals/purge` (nút xóa log, chỉ từ chính VPS), tệp tĩnh. Chống dò khóa, che tài khoản, header bảo mật. `createApp(cfg, deps)` nhận `clock` để test |
 | `retention.ts` | Cron dọn tín hiệu đã xong (tương ứng `worker/src/retention.ts`): mỗi ngày một lần vào giờ `OCEAN_RETENTION_HOUR` (mặc định 03:00 giờ VPS), xóa tín hiệu cũ hơn `retentionDays` (mặc định 7, 0 = tắt), dọn bù nếu VPS tắt đúng giờ đó; `purgeNow` dùng chung cho nút xóa thủ công; giữ tín hiệu còn hạn giao cho EA |
 | `db.ts` | `Store` trên SQLite, migration theo `PRAGMA user_version` (v1 bảng gốc, v2 `wid`/`src`/`meta`, v3 `terminals.setup`/`orders`). Con trỏ terminal, giao/ack, chống trùng |
 | `settings.ts` | Đọc/ghi nguyên tử `settings.json`, kiểm tra dữ liệu người dùng nhập (tiếng Việt, rõ lỗi), gộp vào env |

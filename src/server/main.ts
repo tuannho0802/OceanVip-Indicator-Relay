@@ -1,8 +1,10 @@
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { loadEnvIfPresent } from '../shared/env'
 loadEnvIfPresent('server.env')
 import { createApp } from './app'
 import { APP_VERSION, ConfigError, defaultDataDir, ensureDataDir, loadConfig, type ServerConfig } from './config'
+import { HealthMonitor } from './health'
 import { createLogger } from './log'
 import { RetentionJob } from './retention'
 import { Runtime } from './runtime'
@@ -10,6 +12,7 @@ import { SetupController } from './setup'
 import { readSettings, settingsPath } from './settings'
 import { TelegramPush } from './telegram-push'
 import { localTgResolver } from './telegram-routes'
+import { DEFAULT_UPDATE_REPO, Updater } from './updater'
 
 const fatal = (msg: string): never => {
   // Chạy nền không có cửa sổ: ghi cả vào tệp log để check-server.ps1 và người vận hành thấy lý do.
@@ -68,11 +71,29 @@ process.on('unhandledRejection', (e) => log.error(`unhandledRejection: ${String(
 
 let runtime: Runtime | null = null
 let tgPush: TelegramPush | null = null
+// Lúc (giây) tín hiệu mới nhất về TỚI Server (tín hiệu kéo bù mang giờ nhận cũ nên tính cả lúc lưu): trình cập nhật chờ rảnh theo mốc này.
+let lastIngestSec = 0
+let lastSignalAt: () => number | null = () => null
+
+// Tự cập nhật bộ cài: thư mục cài = thư mục chứa dist\server.mjs (bộ cài đặt run-server.cmd ở đó).
+const updater = new Updater({
+  dataDir: cfg.dataDir,
+  currentVersion: APP_VERSION,
+  log,
+  port: cfg.port,
+  repo: (process.env.OCEAN_UPDATE_REPO ?? '').trim() || DEFAULT_UPDATE_REPO,
+  installDir: path.dirname(path.dirname(fileURLToPath(import.meta.url))),
+  disabled: process.env.OCEAN_UPDATE === '0',
+  lastSignalAt: () => lastSignalAt(),
+})
 
 const app = createApp(cfg, {
   log,
   // Tín hiệu mới: đẩy sang Telegram (đường chính) song song với việc giao cho EA.
-  onSignal: (id) => tgPush?.enqueue(id),
+  onSignal: (id) => {
+    lastIngestSec = Math.floor(Date.now() / 1000)
+    tgPush?.enqueue(id)
+  },
   tunnelUrl: () => runtime?.tunnel?.url() ?? null,
   tunnelStatus: () => runtime?.tunnel?.status() ?? null,
   workerStatus: () => ({ lastPollOk: runtime?.sync?.lastPollOk ?? 0, lastError: runtime?.sync?.lastError ?? '', pulled: runtime?.sync?.pulled ?? 0 }),
@@ -80,9 +101,12 @@ const app = createApp(cfg, {
   onNewAccount: () => runtime?.sync?.notifyAccounts(),
   onSwitched: () => runtime?.sync?.notifyAccounts(),
   onParamsChanged: () => runtime?.sync?.notifyAccounts(),
+  update: updater,
   setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols() }),
 })
-runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d) })
+runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d),
+  // Lệch giờ đo ở mỗi lần kéo bù + số đo EA gửi kèm /api/ack (không tốn request Worker riêng).
+  onSkew: (ms) => app.latency.noteSkew(ms, 'pull'), latReport: () => app.latency.takeReport() })
 // Đẩy Telegram: nhóm/bot lấy từ phần quản lý (`app.telegram`); Worker là nơi giữ chỗ để VPS và Worker không cùng gửi một tin.
 tgPush = new TelegramPush({
   db: app.store.db,
@@ -91,6 +115,24 @@ tgPush = new TelegramPush({
   worker: () => (cfg.workerUrl && cfg.syncKey ? { url: cfg.workerUrl, key: cfg.syncKey, serverId: cfg.serverId } : null),
 })
 tgPush.start()
+// Cảnh báo sức khỏe qua Telegram (terminal mất liên lạc, Algo Trading tắt, gửi Telegram lỗi khi VPS chạy một mình). Nhóm nhận do người dùng chọn.
+const health = new HealthMonitor({
+  db: app.store.db,
+  terminals: () => app.store.terminals(),
+  flags: app.eaFlags,
+  tg: app.telegram,
+  log,
+  title: () => `Ocean Relay · ${cfg.serverId || 'VPS'}`,
+  standalone: () => !cfg.workerUrl,
+})
+app.telegram.healthStatus = () => health.status()
+health.start()
+lastSignalAt = () => {
+  const r = app.store.recentSignals(1)[0]?.received_at ?? 0
+  const t = Math.max(r, lastIngestSec)
+  return t > 0 ? t : null
+}
+updater.start()
 
 app.server.on('error', (e: NodeJS.ErrnoException) => {
   fatal(e.code === 'EADDRINUSE' ? `Cổng ${cfg.port} đang bị chương trình khác chiếm (đổi OCEAN_PORT hoặc tắt chương trình đó)` : `Server lỗi: ${e.message}`)
@@ -108,7 +150,9 @@ retention.start()
 
 const shutdown = () => {
   retention.stop()
+  updater.stop()
   tgPush?.stop()
+  health.stop()
   runtime?.stop()
   app.close()
   process.exit(0)

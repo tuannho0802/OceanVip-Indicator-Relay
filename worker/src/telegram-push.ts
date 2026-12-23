@@ -2,6 +2,8 @@ import {
   TG_CRON_GRACE_SEC,
   TG_DEDUPE_SEC,
   TG_DELIVERIES_KEEP_SEC,
+  TG_ENTRY_RECHECK_SEC,
+  TG_NO_ENTRY,
   TG_FAST_GRACE_SEC,
   TG_LEASE_SEC,
   TG_MAX_AGE_SEC,
@@ -10,7 +12,6 @@ import {
   type TgOutcome,
   type TgRoute,
   backoffSec,
-  buildMessage,
   prepareSignal,
   sanitizeTgItems,
   sendPayload,
@@ -18,6 +19,7 @@ import {
   tgEligible,
   tgSend,
 } from '../../src/shared/telegram-push'
+import { formatSignal } from '../../src/shared/tg-format'
 import type { Env } from './handler'
 import { json } from './http'
 
@@ -58,6 +60,8 @@ type DRow = {
   next_at: number
   message_id: number | null
   created: number
+  /** 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry của cùng lệnh (công tắc của nhóm lúc nhận alert). */
+  anchor: number
 }
 
 /** `grp` của Worker = `<servers.id>:<mã chat của phần quản lý>` để tra lại đúng nhóm (token, công tắc trả lời) lúc gửi. */
@@ -98,9 +102,9 @@ export async function planTelegram(env: Env, r: TgResolver, sid: number, raw: st
         if (dup) continue
       }
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, holder, lease_until, tries, next_at, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, 0, ?, ?)",
+        "INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, holder, lease_until, tries, next_at, created, updated, anchor) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, 0, ?, ?, ?)",
       )
-        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, now, now)
+        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, now, now, prep.parsed.kind === 'update' && rt.needEntry !== false ? 1 : 0)
         .run()
       n++
     }
@@ -108,18 +112,49 @@ export async function planTelegram(env: Env, r: TgResolver, sid: number, raw: st
   return n
 }
 
-/** message_id của tin vào lệnh cùng vị thế đã gửi trước đó ở chat này (để trả lời), hoặc null. */
-export async function replyTarget(env: Env, chat: string, sid: number, pkey: string | null, pbase: string | null): Promise<number | null> {
+/** Mọi chat ID nhóm này từng dùng (nhóm lên siêu nhóm thì đổi chat ID nhưng tin Entry cũ vẫn là mốc). */
+async function groupChats(env: Env, chat: string, grp: string | null): Promise<string[]> {
+  const out = new Set<string>([chat])
+  if (grp) for (const r of (await env.DB.prepare('SELECT DISTINCT chat FROM tg_deliveries WHERE grp = ? LIMIT 20').bind(grp).all<{ chat: string }>()).results) out.add(r.chat)
+  return [...out]
+}
+
+/** message_id của tin vào lệnh cùng vị thế đã gửi trước đó ở chat (nhóm) này (để trả lời), hoặc null. */
+export async function replyTarget(env: Env, chat: string, sid: number, pkey: string | null, pbase: string | null, grp: string | null = null): Promise<number | null> {
+  const chats = await groupChats(env, chat, grp)
+  const q = chats.map(() => '?').join(',')
   if (pkey) {
-    const a = await env.DB.prepare('SELECT message_id FROM tg_messages WHERE chat = ? AND pkey = ? AND sid < ? ORDER BY sid DESC LIMIT 1').bind(chat, pkey, sid).first<{ message_id: number }>()
+    const a = await env.DB.prepare(`SELECT message_id FROM tg_messages WHERE chat IN (${q}) AND pkey = ? AND sid < ? ORDER BY sid DESC LIMIT 1`).bind(...chats, pkey, sid).first<{ message_id: number }>()
     if (a) return a.message_id
   }
   if (pbase) {
-    const b = await env.DB.prepare('SELECT message_id FROM tg_messages WHERE chat = ? AND pbase = ? AND sid < ? ORDER BY sid DESC LIMIT 1').bind(chat, pbase, sid).first<{ message_id: number }>()
+    const b = await env.DB.prepare(`SELECT message_id FROM tg_messages WHERE chat IN (${q}) AND pbase = ? AND sid < ? ORDER BY sid DESC LIMIT 1`).bind(...chats, pbase, sid).first<{ message_id: number }>()
     if (b) return b.message_id
   }
   return null
 }
+
+/**
+ * Mốc Entry của một tin cập nhật: `ok` (có tin Entry đã gửi, kèm message_id; hoặc nhóm không yêu cầu mốc), `wait` (tin Entry của cùng lệnh
+ * còn đang chờ gửi), `none` (không có / Entry đã hỏng hẳn: bỏ tin cập nhật).
+ */
+export async function entryAnchor(env: Env, row: Pick<DRow, 'sid' | 'chat' | 'grp' | 'kind' | 'pkey' | 'pbase' | 'anchor'>): Promise<{ state: 'ok'; reply: number | null } | { state: 'wait' } | { state: 'none' }> {
+  if (row.kind !== 'update') return { state: 'ok', reply: null }
+  const reply = await replyTarget(env, row.chat, row.sid, row.pkey, row.pbase, row.grp)
+  if (reply !== null || !row.anchor) return { state: 'ok', reply }
+  if (!row.pkey && !row.pbase) return { state: 'none' }
+  const chats = await groupChats(env, row.chat, row.grp)
+  const q = chats.map(() => '?').join(',')
+  const pending = await env.DB.prepare(
+    `SELECT 1 AS x FROM tg_deliveries WHERE chat IN (${q}) AND kind = 'entry' AND state = 'pending' AND sid < ? AND ${row.pkey ? 'pkey = ?' : 'pbase = ?'} LIMIT 1`,
+  )
+    .bind(...chats, row.sid, (row.pkey ?? row.pbase) as string)
+    .first()
+  return pending ? { state: 'wait' } : { state: 'none' }
+}
+
+const skipNoEntry = (env: Env, row: Pick<DRow, 'sid' | 'chat'>, now: number) =>
+  env.DB.prepare("UPDATE tg_deliveries SET state = 'skipped', error = ?, holder = NULL, lease_until = 0, updated = ? WHERE sid = ? AND chat = ? AND state = 'pending'").bind(TG_NO_ENTRY, now, row.sid, row.chat).run()
 
 /** Có tin cũ hơn ở cùng chat còn đang chờ gửi (chưa quá TG_ORDER_WAIT_SEC) không: có thì tin này đợi để nhóm nhận đúng thứ tự (và tin cập nhật có tin gốc để trả lời). */
 async function olderPending(env: Env, chat: string, sid: number, now: number): Promise<boolean> {
@@ -135,28 +170,111 @@ async function recordSent(env: Env, sid: number, chat: string, by: string, messa
   }
 }
 
-/** Nhóm đã lên siêu nhóm: đổi chat_id trong các bảng của đường đẩy (lượt giao + bản đồ trả lời) để tin sau vẫn trả lời được tin cũ. */
+/** Khóa bảng kv ghi "chat cũ đã lên siêu nhóm thành chat mới" (không cần migration). */
+const moveKey = (chat: string): string => `tgmove:${chat}`
+
+/**
+ * Nhóm đã lên siêu nhóm: đổi chat_id trong các bảng của đường đẩy (lượt giao + bản đồ trả lời) để tin sau vẫn trả lời được tin cũ,
+ * và ghi lại bí danh chat cũ → chat mới: VPS vẫn giữ chỗ/báo kết quả theo khóa CŨ cho các tín hiệu đang chờ (tg_outbox của VPS
+ * không đổi khóa). Thiếu bí danh thì Worker trả `unknown`, VPS tự gửi một mình trong khi Worker cũng gửi lượt đã chuyển sang chat mới = TRÙNG.
+ */
 async function moveChat(env: Env, oldChat: string, newChat: string): Promise<void> {
   await env.DB.prepare('UPDATE OR IGNORE tg_deliveries SET chat = ? WHERE chat = ?').bind(newChat, oldChat).run()
   await env.DB.prepare('UPDATE OR IGNORE tg_messages SET chat = ? WHERE chat = ?').bind(newChat, oldChat).run()
+  try {
+    await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(moveKey(oldChat), newChat).run()
+  } catch {
+    /* thiếu bí danh chỉ làm VPS gửi một mình như trước, không được làm hỏng việc gửi */
+  }
+}
+
+/** Lượt giao của (tín hiệu, chat); không có thì theo bí danh chat cũ → chat mới (nhóm đã lên siêu nhóm, tối đa 3 bước). */
+async function findRow(env: Env, sid: number, chat: string): Promise<DRow | null> {
+  let c = chat
+  for (let hop = 0; hop < 4; hop++) {
+    const row = await env.DB.prepare('SELECT * FROM tg_deliveries WHERE sid = ? AND chat = ?').bind(sid, c).first<DRow>()
+    if (row) return row
+    const next = await env.DB.prepare('SELECT v FROM kv WHERE k = ?').bind(moveKey(c)).first<{ v: string }>()
+    if (!next || next.v === c || next.v === chat) return null
+    c = next.v
+  }
+  return null
 }
 
 /** Kiểm VPS này có phải là VPS đích của tín hiệu không (chỉ VPS đích mới được giữ chỗ/báo kết quả cho tín hiệu đó). */
 const isTarget = async (env: Env, sid: number, server: string): Promise<boolean> =>
   (await env.DB.prepare('SELECT 1 AS x FROM deliveries WHERE sid = ? AND server = ?').bind(sid, server).first()) !== null
 
-/** `POST /api/tg/claim` (VPS giữ chỗ trước khi gửi). */
-export async function claimForVps(env: Env, server: string, body: unknown, now: number): Promise<Response> {
+/**
+ * Webhook lập lượt giao Telegram trong waitUntil, SAU khi đã bắt đầu đẩy về VPS (đường nóng). VPS nhanh có thể xin giữ chỗ trước khi lượt kịp ghi.
+ * Khi đó (tín hiệu còn trẻ hơn chừng này giây) claim tự lập lượt cho tín hiệu đó rồi xét lại, thay vì trả 'unknown' (VPS sẽ gửi một mình,
+ * mất đường dự phòng). planTelegram an toàn khi chạy hai lần (INSERT OR IGNORE theo (sid, chat)).
+ */
+export const TG_PLAN_ON_CLAIM_SEC = 60
+
+async function planOnClaim(env: Env, r: TgResolver, sid: number, now: number): Promise<void> {
+  const sig = await env.DB.prepare('SELECT raw, created FROM signals WHERE id = ?').bind(sid).first<{ raw: string; created: number }>()
+  if (!sig || now - sig.created > TG_PLAN_ON_CLAIM_SEC) return
+  const targets = (await env.DB.prepare('SELECT server FROM deliveries WHERE sid = ?').bind(sid).all<{ server: string }>()).results.map((x) => x.server)
+  await planTelegram(env, r, sid, sig.raw, targets, sig.created)
+}
+
+/**
+ * Lưới an toàn cho đường nóng: webhook lập lượt Telegram trong waitUntil; nếu lần đó lỗi (D1 chập chờn, waitUntil bị cắt) mà VPS cũng
+ * không xin giữ chỗ (VPS sập), tín hiệu sẽ không bao giờ có lượt giao = mất tin Telegram. Cron mỗi phút lập lượt cho các tín hiệu còn trẻ
+ * hơn TG_PLAN_ON_CLAIM_SEC mà chưa có lượt nào. Cùng giới hạn tuổi với planOnClaim: VPS nhận 'unknown' (tự gửi một mình) chỉ khi tín hiệu đã
+ * quá tuổi này hoặc Worker không có nhóm nào cho nó, nên Cron không bao giờ lập lượt cho tín hiệu VPS đã tự gửi (không gửi trùng).
+ * Tín hiệu không có nhóm nào thì lập lại vô hại (INSERT OR IGNORE, không ghi gì). Trả số tín hiệu đã lập thêm được lượt.
+ */
+export async function planMissed(env: Env, r: TgResolver, now: number, max = 20): Promise<number> {
+  let n = 0
+  try {
+    const rows = (
+      await env.DB.prepare(
+        'SELECT s.id, s.raw, s.created FROM signals s WHERE s.id > (SELECT COALESCE(MAX(id), 0) FROM signals) - 200 AND s.created >= ? AND NOT EXISTS (SELECT 1 FROM tg_deliveries d WHERE d.sid = s.id) ORDER BY s.id LIMIT ?',
+      )
+        .bind(now - TG_PLAN_ON_CLAIM_SEC, max)
+        .all<{ id: number; raw: string; created: number }>()
+    ).results
+    for (const sig of rows) {
+      const targets = (await env.DB.prepare('SELECT server FROM deliveries WHERE sid = ?').bind(sig.id).all<{ server: string }>()).results.map((x) => x.server)
+      if (targets.length === 0) continue
+      try {
+        if ((await planTelegram(env, r, sig.id, sig.raw, targets, sig.created)) > 0) n++
+      } catch {
+        /* lỗi một tín hiệu không chặn các tín hiệu khác */
+      }
+    }
+  } catch {
+    /* bảng chưa có (chưa chạy migration): bỏ qua */
+  }
+  return n
+}
+
+/** `POST /api/tg/claim` (VPS giữ chỗ trước khi gửi). `r` = nguồn nhóm để tự lập lượt khi VPS tới trước (xem TG_PLAN_ON_CLAIM_SEC). */
+export async function claimForVps(env: Env, server: string, body: unknown, now: number, r?: TgResolver): Promise<Response> {
   const items = sanitizeTgItems((body as { items?: unknown } | null)?.items)
   const holder = `vps:${server}`
   const results: Record<string, unknown>[] = []
+  const planned = new Set<number>()
   for (const it of items) {
     const base = { wid: it.wid, chat: it.chat }
     if (!(await isTarget(env, it.wid, server))) {
       results.push({ ...base, grant: false, state: 'unknown' })
       continue
     }
-    const row = await env.DB.prepare('SELECT * FROM tg_deliveries WHERE sid = ? AND chat = ?').bind(it.wid, it.chat).first<DRow>()
+    // Thứ tự giữ nguyên (xem WORKFLOW-SPEC.md): tìm dòng theo chat VPS gửi, kể cả theo bí danh khi nhóm lên siêu nhóm, TRƯỚC;
+    // chỉ khi không thấy mới lập lượt tại chỗ, rồi tìm lại cũng qua bí danh (tránh lập dòng thứ hai cho nhóm đã đổi chat id = gửi trùng).
+    let row = await findRow(env, it.wid, it.chat)
+    if (!row && r && !planned.has(it.wid)) {
+      planned.add(it.wid)
+      try {
+        await planOnClaim(env, r, it.wid, now)
+      } catch {
+        /* lập lượt lỗi: xử lý như Worker không biết chat này */
+      }
+      row = await findRow(env, it.wid, it.chat)
+    }
     if (!row) {
       // Worker không biết chat này cho tín hiệu này (nhóm chỉ có ở VPS / chưa đồng bộ): VPS tự gửi một mình, không có dự phòng.
       results.push({ ...base, grant: false, state: 'unknown' })
@@ -170,17 +288,26 @@ export async function claimForVps(env: Env, server: string, body: unknown, now: 
       results.push({ ...base, grant: false, state: 'wait', retry_at: Math.max(row.next_at, now + 2) })
       continue
     }
+    const anchor = await entryAnchor(env, row)
+    if (anchor.state === 'wait') {
+      results.push({ ...base, grant: false, state: 'wait', retry_at: now + TG_ENTRY_RECHECK_SEC })
+      continue
+    }
+    if (anchor.state === 'none') {
+      await skipNoEntry(env, row, now)
+      results.push({ ...base, grant: false, state: 'skipped', reason: TG_NO_ENTRY })
+      continue
+    }
     const got = await env.DB.prepare(
       "UPDATE tg_deliveries SET holder = ?, lease_until = ?, updated = ? WHERE sid = ? AND chat = ? AND state = 'pending' AND (holder IS NULL OR holder = ? OR lease_until < ?) RETURNING sid",
     )
-      .bind(holder, now + TG_LEASE_SEC, now, it.wid, it.chat, holder, now)
+      .bind(holder, now + TG_LEASE_SEC, now, it.wid, row.chat, holder, now)
       .first<{ sid: number }>()
     if (!got) {
       results.push({ ...base, grant: false, state: 'held' })
       continue
     }
-    const reply = row.kind === 'update' ? await replyTarget(env, row.chat, row.sid, row.pkey, row.pbase) : null
-    results.push({ ...base, grant: true, lease_until: now + TG_LEASE_SEC, reply_to: reply })
+    results.push({ ...base, grant: true, lease_until: now + TG_LEASE_SEC, reply_to: anchor.reply })
   }
   return json(200, { now, results })
 }
@@ -192,7 +319,7 @@ export async function doneFromVps(env: Env, server: string, body: unknown, now: 
   const dup: number[] = []
   for (const it of items) {
     if (!(await isTarget(env, it.wid, server))) continue
-    let row = await env.DB.prepare('SELECT * FROM tg_deliveries WHERE sid = ? AND chat = ?').bind(it.wid, it.chat).first<DRow>()
+    let row = await findRow(env, it.wid, it.chat)
     if (!row && it.ok && it.message_id) {
       // Chat Worker chưa biết (VPS gửi một mình): vẫn ghi lại để tin cập nhật sau này (kể cả do Worker gửi) trả lời được.
       const sig = await env.DB.prepare('SELECT raw FROM signals WHERE id = ?').bind(it.wid).first<{ raw: string }>()
@@ -220,6 +347,10 @@ export async function doneFromVps(env: Env, server: string, body: unknown, now: 
       // VPS không còn nhóm này (vừa tắt/xóa ở VPS, chưa đồng bộ): nhả chỗ, Worker tự quyết theo cấu hình của nó sau thời gian ân hạn.
       await env.DB.prepare('UPDATE tg_deliveries SET holder = NULL, lease_until = 0, updated = ? WHERE sid = ? AND chat = ?').bind(now, row.sid, row.chat).run()
       saved++
+    } else if (it.ok === false && it.error === TG_NO_ENTRY && row.state === 'pending' && mine) {
+      // VPS bỏ tin cập nhật vì nhóm chưa có tin Entry làm mốc (nhóm chỉ có ở VPS / công tắc của VPS).
+      await skipNoEntry(env, row, now)
+      saved++
     } else if (it.ok === false && row.state === 'pending' && mine) {
       await env.DB.prepare("UPDATE tg_deliveries SET state = 'failed', error = ?, holder = NULL, updated = ? WHERE sid = ? AND chat = ?").bind(`vps: ${it.error ?? 'failed'}`, now, row.sid, row.chat).run()
       saved++
@@ -242,13 +373,25 @@ async function sendOne(env: Env, r: TgResolver, fetchFn: typeof fetch, row: DRow
     await env.DB.prepare("UPDATE tg_deliveries SET state = 'skipped', error = 'no_route', holder = NULL, updated = ? WHERE sid = ? AND chat = ? AND holder = ?").bind(now, row.sid, row.chat, holder).run()
     return 'done'
   }
+  const anchor = await entryAnchor(env, row)
+  if (anchor.state === 'wait') {
+    // Tin Entry của lệnh này còn đang chờ gửi: nhả chỗ, xem lại sau (không gửi tin cập nhật trước tin Entry).
+    await env.DB.prepare("UPDATE tg_deliveries SET holder = NULL, lease_until = 0, next_at = ?, error = 'wait_entry', updated = ? WHERE sid = ? AND chat = ? AND holder = ?")
+      .bind(now + TG_ENTRY_RECHECK_SEC, now, row.sid, row.chat, holder)
+      .run()
+    return 'later'
+  }
+  if (anchor.state === 'none') {
+    await skipNoEntry(env, row, now)
+    return 'done'
+  }
   const prep = prepareSignal(row.raw)
-  const text = buildMessage(row.raw, prep.parsed, Math.max(0, now - row.s_created))
+  const text = formatSignal(row.raw, prep.parsed, Math.max(0, now - row.s_created), route, row.s_created)
   if (text === null) {
     await env.DB.prepare("UPDATE tg_deliveries SET state = 'skipped', error = 'unparsed', holder = NULL, updated = ? WHERE sid = ? AND chat = ? AND holder = ?").bind(now, row.sid, row.chat, holder).run()
     return 'done'
   }
-  const replyTo = route.reply && row.kind === 'update' ? await replyTarget(env, row.chat, row.sid, row.pkey, row.pbase) : null
+  const replyTo = route.reply && row.kind === 'update' ? anchor.reply : null
   let chat = row.chat
   let out: TgOutcome = await tgSend(fetchFn, route.token, sendPayload({ chat, thread: route.thread }, text, replyTo))
   if (out.kind === 'migrate') {

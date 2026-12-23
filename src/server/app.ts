@@ -8,11 +8,15 @@ import { type ParamsItem, paramsLine, sanitizeParamsItem } from '../shared/param
 import { LOGIN_RE, type AccountReport, type SwitchItem, sanitizeSwitchItem } from '../shared/switch'
 import { type EffectiveSymbols, effectiveSymbols, formatSymbolList, localSymbolsFor, symbolAllowed } from '../shared/symbols'
 import { APP_VERSION, type ServerConfig } from './config'
+import type { Updater } from './updater'
 import { type PurgeSpec, type SignalRow, Store } from './db'
 import { type Logger, nullLogger } from './log'
+import { LatencyBook } from './latency'
 import { FailLimiter } from './ratelimit'
 import { MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
+import { GW_WAIT_MAX_MS, GwVersion } from './gw-wait'
 import type { SetupController } from './setup'
+import type { EaFlags } from './health'
 import { TgService } from './telegram'
 import type { TunnelStatus } from './tunnel'
 import type { IngestResult, WorkerItem } from './worker-sync'
@@ -94,6 +98,8 @@ const MIMES: Record<string, string> = {
 
 export type AppDeps = {
   clock?: () => number
+  /** Đồng hồ ms cho số đo độ trễ (mặc định Date.now; test thay được). */
+  msClock?: () => number
   log?: Logger
   /** Địa chỉ Quick Tunnel hiện tại (hoặc null). */
   tunnelUrl?: () => string | null
@@ -113,13 +119,15 @@ export type AppDeps = {
   telegramFetch?: typeof fetch
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
+  /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
+  update?: Pick<Updater, 'http'>
 }
 
 export type App = {
   server: Server
   store: Store
   /** Đưa một tín hiệu do Worker chuyển (đường push hoặc kéo bù) vào Server. */
-  ingestFromWorker: (item: WorkerItem) => IngestResult
+  ingestFromWorker: (item: WorkerItem, via?: 'push' | 'pull') => IngestResult
   /** Áp các lệnh bật/tắt tài khoản MT do Worker gửi (kéo bù). Trả true nếu có thay đổi. */
   applySwitches: (items: SwitchItem[]) => boolean
   /** Danh sách tài khoản MT + công tắc đang áp dụng, để báo lên Worker. */
@@ -128,6 +136,12 @@ export type App = {
   applyParams: (items: ParamsItem[]) => boolean
   /** Bot + nhóm Telegram (lưu, gán, kiểm tra, đồng bộ với Worker). */
   telegram: TgService
+  /** Phiên bản "có gì mới cho EA" mà Gateway chờ qua /api/gw/wait (EA hỏi nhanh). */
+  gwVersion: GwVersion
+  /** EA báo trong mỗi ping: Algo Trading bật/tắt, terminal còn kết nối sàn không (bộ theo dõi sức khỏe đọc, xem health.ts). */
+  eaFlags: EaFlags
+  /** Đo độ trễ từng chặng + lệch giờ với Worker (latency.ts). */
+  latency: LatencyBook
   close: () => void
 }
 
@@ -158,17 +172,30 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   /** Gateway báo về qua /api/gw/config: lúc báo, cổng đang nghe thật (0 = chưa nghe được) và lỗi nếu có. Chỉ để trang Cài đặt hiển thị. */
   const gwLink = { at: 0, port: 0, error: '' }
   const telegram = new TgService(store.db, { cfg, clock, log, fetchFn: deps.telegramFetch })
+  /** Báo Gateway (đang chờ /api/gw/wait) rằng câu trả lời /api/gw/ping có thể đã đổi: EA hỏi nhanh sẽ lấy ngay. */
+  const gwVersion = new GwVersion()
+  const eaFlags: EaFlags = new Map()
+  const msNow = deps.msClock ?? (() => Date.now())
+  const latency = new LatencyBook(store.db, msNow, log)
 
   /** Một đường duy nhất để một body alert thành một dòng tín hiệu, dù đến từ webhook trực tiếp hay từ Worker. */
-  const ingest = (raw: string, now: number, ext?: { wid: number; receivedAt: number }) => {
+  const ingest = (raw: string, now: number, ext?: { wid: number; receivedAt: number; via?: 'push' | 'pull'; wt?: number | null }) => {
     const parsed = parseAlert(raw)
     const key = parsed.kind === 'unknown' ? null : dedupeKey(parsed)
-    const r = store.insertSignal(parsed, raw, key, now, cfg.dedupeSec, ext)
+    const r = store.insertSignal(parsed, raw, key, now, cfg.dedupeSec, ext ? { wid: ext.wid, receivedAt: ext.receivedAt } : undefined)
+    if (!('duplicateOf' in r)) {
+      try {
+        latency.received(r.id, ext ? (ext.via ?? 'pull') : 'hook', ext?.wid ?? null, ext?.wt ?? null)
+      } catch (e) {
+        log.warn(`độ trễ: ${String(e).slice(0, 120)}`)
+      }
+    }
     const via = ext ? `worker wid=${ext.wid}` : 'webhook'
     if ('duplicateOf' in r) log.info(`${via}: trùng tín hiệu #${r.duplicateOf}`)
     else if (parsed.kind === 'unknown') log.warn(`${via}: không đọc được body (${parsed.reason}) -> lưu #${r.id}`)
     else log.info(`${via}: nhận ${parsed.kind} #${r.id} ${parsed.symbol} ${parsed.tf}`)
     if (!('duplicateOf' in r) && parsed.kind !== 'unknown') {
+      gwVersion.bump()
       try {
         deps.onSignal?.(r.id)
       } catch (e) {
@@ -178,10 +205,10 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     return { r, parsed }
   }
 
-  const ingestFromWorker = (item: WorkerItem): IngestResult => {
+  const ingestFromWorker = (item: WorkerItem, via: 'push' | 'pull' = 'pull'): IngestResult => {
     const now = clock()
     // Tuổi do Worker tính (giờ của Worker) nên không phụ thuộc đồng hồ VPS lệch hay không.
-    const { r } = ingest(item.raw, now, { wid: item.wid, receivedAt: Math.max(0, now - Math.floor(item.age)) })
+    const { r } = ingest(item.raw, now, { wid: item.wid, receivedAt: Math.max(0, now - Math.floor(item.age)), via, wt: item.wt ?? null })
     return 'duplicateOf' in r ? 'dup' : 'new'
   }
 
@@ -192,6 +219,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       if (cfg.accounts.length > 0 && !cfg.accounts.includes(it.login)) continue
       if (store.applySwitch(it, now)) {
         changed = true
+        gwVersion.bump()
         log.info(`công tắc từ xa: tài khoản ${it.login} -> ${it.enabled ? 'BẬT' : 'TẮT'} (rev ${it.rev})`)
       }
     }
@@ -208,6 +236,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       if (cfg.accounts.length > 0 && !cfg.accounts.includes(it.login)) continue
       if (store.applyParams(it, now)) {
         changed = true
+        gwVersion.bump()
         log.info(`input EA từ xa: tài khoản ${it.login} nhận ${Object.keys(it.values).length} giá trị ghi đè (rev ${it.rev})`)
       }
     }
@@ -266,8 +295,16 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       }
       if (!Number.isInteger(b.wid) || (b.wid as number) <= 0 || typeof b.raw !== 'string' || b.raw.length > MAX_BODY) return json(res, 400, { error: 'bad_item' })
       const age = typeof b.age === 'number' && Number.isFinite(b.age) ? Math.max(0, b.age) : 0
-      const r = ingestFromWorker({ wid: b.wid as number, age, raw: b.raw })
-      return json(res, 200, { ok: true, duplicate: r === 'dup' })
+      const wt = typeof b.wt === 'number' && Number.isFinite(b.wt) && b.wt > 0 ? b.wt : null
+      const r = ingestFromWorker({ wid: b.wid as number, age, raw: b.raw, wt }, 'push')
+      // now_ms: Worker ước lượng lệch giờ (không tốn request nào thêm). lat: số đo EA của các tín hiệu trước, Worker lưu để hiện trên trang quản lý.
+      let lat: unknown[] = []
+      try {
+        lat = latency.takeReport()
+      } catch (e) {
+        log.warn(`độ trễ: ${String(e).slice(0, 120)}`)
+      }
+      return json(res, 200, { ok: true, duplicate: r === 'dup', now_ms: msNow(), ...(lat.length > 0 ? { lat } : {}) })
     }
 
     // 2b) Worker đo độ trễ: cùng chữ ký như /api/ingest nhưng KHÔNG tạo tín hiệu. Trả giờ Server để Worker biết VPS có lệch giờ (bad_time) không.
@@ -284,7 +321,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       const sig = String(req.headers['x-ocean-sig'] ?? '')
       if (!Number.isInteger(ts) || Math.abs(now - ts) > SKEW_SEC) return reject(401, 'bad_time', 'ping')
       if (!safeEqual(sig, await signBody(cfg.syncKey, ts, body))) return reject(401, 'bad_sig', 'ping')
-      return json(res, 200, { ok: true, now, skew: now - ts })
+      return json(res, 200, { ok: true, now, now_ms: msNow(), skew: now - ts })
     }
 
     // 2c) Worker bật/tắt một tài khoản MT: cùng chữ ký như /api/ingest, thân JSON {login, enabled, rev, at}.
@@ -396,9 +433,22 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         setup: setupJson,
         orders: Array.isArray(b.orders) ? JSON.stringify(sanitizeOrders(b.orders)) : undefined,
       })
+      // Cảnh báo sức khỏe: EA đời mới báo Algo Trading và kết nối sàn (Gateway chuyển `algo`/`conn`); EA cũ không báo thì không có cờ.
+      if (typeof b.algo === 'boolean' || typeof b.conn === 'boolean') {
+        eaFlags.set(tid, { algo: typeof b.algo === 'boolean' ? b.algo : undefined, conn: typeof b.conn === 'boolean' ? b.conn : undefined, at: now })
+        if (eaFlags.size > 500) eaFlags.delete(eaFlags.keys().next().value as string)
+      }
       if (Array.isArray(b.acks)) {
         for (const a of b.acks.slice(0, 50) as { id?: unknown; result?: unknown }[]) {
-          if (typeof a.id === 'number' && Number.isInteger(a.id)) store.ack(tid, a.id, String(a.result ?? 'ok'), now)
+          if (typeof a.id === 'number' && Number.isInteger(a.id)) {
+            const result = String(a.result ?? 'ok')
+            store.ack(tid, a.id, result, now)
+            try {
+              latency.acked(tid, a.id, result)
+            } catch {
+              /* số đo không được làm hỏng nhịp ping */
+            }
+          }
         }
       }
       if (newAccount && loginStr) deps.onNewAccount?.(loginStr)
@@ -441,6 +491,11 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         if (extra.length > 0) log.info(`bù lệnh: giao lại ${extra.length} tín hiệu còn dở cho ${tid} (#${extra.map((x) => x.id).join(', #')})`)
         rows.push(...extra)
       }
+      try {
+        latency.picked(tid, rows.map((r) => r.id))
+      } catch {
+        /* số đo không được làm hỏng nhịp ping */
+      }
       const signals = await Promise.all(
         rows.map(async (s) => {
           const wire: WireSignal = {
@@ -456,6 +511,27 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       // `params` chỉ có khi EA mới báo `prev` (EA đời cũ không báo thì không gửi) và Server có bộ ghi đè mới hơn.
       const params = pr !== undefined && b.prev !== undefined && pr.rev > prev ? paramsLine(pr.rev, store.paramValues(t.login)) : undefined
       return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap } })
+    }
+
+    // 3a) Gateway chờ "có gì mới cho EA không" (long-poll): trả ngay nếu phiên bản khác `v` Gateway đang biết, không thì giữ
+    // tối đa `ms` (<= 25 giây) và trả khi có tín hiệu mới / công tắc / input từ xa. Không đụng SQLite. Gateway đời cũ không gọi.
+    if (p === '/api/gw/wait' && req.method === 'POST') {
+      if (throttled()) return json(res, 429, { error: 'too_many_attempts' })
+      if (!(await sameSecret(bearer(req), cfg.eaKey))) return reject(401, 'bad_key', 'gateway')
+      let b: Record<string, unknown>
+      try {
+        b = JSON.parse(await readBody(req, 1024)) as Record<string, unknown>
+      } catch {
+        return json(res, 400, { error: 'bad_json' })
+      }
+      const seen = typeof b.v === 'string' ? b.v.slice(0, 40) : ''
+      const ms = typeof b.ms === 'number' && Number.isFinite(b.ms) ? Math.max(0, Math.min(GW_WAIT_MAX_MS, Math.floor(b.ms))) : 0
+      const w = gwVersion.wait(seen, ms)
+      // Gateway bỏ chờ (timeout phía nó, tắt, đổi cổng): thả waiter ngay để không giữ mồ côi.
+      res.on('close', w.cancel)
+      const v = await w.promise
+      if (res.destroyed || res.writableEnded) return
+      return json(res, 200, { v })
     }
 
     // 3b) Gateway hỏi cấu hình (cổng Gateway, khung giờ, ánh xạ symbol) và báo cổng đang nghe thật + lỗi. Nhờ vậy đổi cổng trên
@@ -480,8 +556,16 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     if (p === '/api/state' && req.method === 'GET') {
       const signals = store.recentSignals(50)
       const del = store.deliveriesFor(signals.map((s) => s.id))
+      const hops = latency.view(signals.map((s) => s.id))
+      const latSum = latency.summary()
+      const termLat = new Map(latSum.terms.map((x) => [x.tid, x]))
       // Thứ tự cố định (xem store.terminals); key = khóa ổn định để giao diện giữ thẻ, trạng thái mở/gọn và vị trí cuộn.
       const terminals = store.terminals().map((t) => ({
+        // Độ trễ 24 giờ của riêng terminal này (trung vị/p95, ms): Server giao → EA nhận, và → EA báo vào lệnh.
+        lat: (() => {
+          const x = termLat.get(t.tid)
+          return x ? { n: x.n, ea: x.ea, fill: x.fill } : null
+        })(),
         key: `t${t.rid}`,
         tid: maskTid(t.tid),
         login: maskLogin(t.login), server: t.server, balance: t.balance, equity: t.equity,
@@ -516,8 +600,14 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         deliveries: del
           .filter((d) => d.signal_id === s.id)
           .map((d) => ({ tid: maskTid(d.tid), result: d.result, at: d.at })),
+        // Độ trễ từng chặng (ms): Worker → VPS (≈, đã trừ lệch giờ), VPS → EA nhận, VPS → EA báo vào lệnh.
+        lat: hops.get(s.id) ?? null,
       })
-      return json(res, 200, { now, maxAgeSec: cfg.maxAgeSec, signals: signals.map(view), terminals })
+      return json(res, 200, {
+        now, maxAgeSec: cfg.maxAgeSec, signals: signals.map(view), terminals,
+        latency: { ...latSum, terms: latSum.terms.map((t) => ({ ...t, tid: maskTid(t.tid) })) },
+        clock: latency.clock(),
+      })
     }
 
     // Trang Cài đặt: chỉ từ chính VPS (xem isLocalAdmin). POST còn phải kèm header x-ocean-setup (trình duyệt buộc preflight
@@ -538,6 +628,9 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       }
       return json(res, 405, { error: 'method_not_allowed' })
     }
+
+    // Tự cập nhật: trạng thái, Kiểm tra ngay, Cập nhật ngay, chu kỳ kiểm (chỉ từ chính VPS). Xem updater.ts.
+    if (deps.update && (await deps.update.http(req, res, p, { json, readBody, local: isLocalAdmin(req) }))) return
 
     // Telegram: trang Cài đặt (chỉ từ chính VPS) và Worker báo đổi cấu hình (/api/tg/notify, ký HMAC). Xem telegram.ts.
     if (await telegram.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
@@ -624,5 +717,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       else res.end()
     })
   })
-  return { server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, close: () => { telegram.stop(); server.close(); store.db.close() } }
+  return {
+    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, gwVersion, eaFlags, latency,
+    close: () => { telegram.stop(); gwVersion.close(); server.close(); store.db.close() },
+  }
 }

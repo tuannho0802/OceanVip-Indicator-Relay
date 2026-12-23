@@ -1,11 +1,13 @@
 import { SERVER_ID_RE } from '../../src/shared/connect'
 import { sameSecret } from '../../src/shared/hmac'
 import { appRoute, ensureAdmin } from './app'
-import { FAST_POLL_SEC, broadcastTargets, hookTargets, lockedAmong, normalizeOrigin, pollHint, serverKey, storeAndDeliver } from './deliver'
+import { FAST_POLL_SEC, type HookHit, type Target, broadcastTargetList, hookLookup, lockedAmong, normalizeOrigin, notMigrated, pollHint, saveLat, serverKey, storeAndDeliver } from './deliver'
 import { pendingParams, pendingSwitches, reportAccounts } from './ea'
+import { sanitizeLatItems } from '../../src/shared/latency'
 import { json } from './http'
 import { tgPullRev, tgSyncRoute } from './telegram'
 import { type TgResolver, claimForVps, doneFromVps } from './telegram-push'
+import { defaultTgResolver } from './telegram-routes'
 import { appPage, helpPage } from './ui'
 
 /**
@@ -32,6 +34,11 @@ export interface D1Stmt {
 }
 export interface D1Like {
   prepare(sql: string): D1Stmt
+  /**
+   * Nhiều câu lệnh trong MỘT lượt đi về D1, chạy như một transaction (lỗi một câu thì cả lô bị hủy). Có trên D1 thật;
+   * bản giả nào không có thì `runBatch` (deliver.ts) chạy tuần tự.
+   */
+  batch?<T = unknown>(stmts: D1Stmt[]): Promise<{ results: T[] }[]>
 }
 export type Env = {
   DB: D1Like
@@ -104,7 +111,7 @@ export async function handle(req: Request, env: Env, ctx: Ctx, deps: Deps = {}):
   } catch (e) {
     const msg = String((e as Error)?.message ?? e)
     // Quên chạy migration sau khi cập nhật mã: báo thẳng cách sửa thay vì "internal error" khó hiểu.
-    if (/no such (table|column)/i.test(msg)) {
+    if (/no such (table|column)|has no column named/i.test(msg)) {
       return json(500, { error: 'db_not_migrated', message: 'D1 chưa được cập nhật bảng mới. Admin vào GitHub → Actions → Deploy Worker → Run workflow: workflow tự áp migration (không cần gõ lệnh).' })
     }
     return json(500, { error: 'internal', message: 'Lỗi nội bộ của Worker (xem Observability trên Cloudflare)' })
@@ -118,14 +125,14 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
   const p = url.pathname
 
   // 1) Webhook của TradingView. Lưu trước, trả lời ngay (TradingView chỉ chờ ~3 giây và không gửi lại), đẩy về VPS sau.
+  //    Đường nóng chỉ còn 2 lượt hỏi D1 trước khi bắt đầu đẩy: (1) tra khóa + danh sách VPS đích + địa chỉ tunnel, (2) một batch lưu.
   if (p === '/webhook' && req.method === 'POST') {
+    const recvMs = Date.now()
     const key = url.searchParams.get('key') ?? ''
     const legacy = Boolean(env.WEBHOOK_KEY) && (await sameSecret(key, env.WEBHOOK_KEY ?? ''))
-    let hook: { id: number; owner: number; server: string | null; locked: number; owner_locked: number } | null = null
+    let hook: HookHit | null = null
     if (!legacy) {
-      if (key.length >= 16 && key.length <= 128) {
-        hook = await env.DB.prepare('SELECT h.id, h.owner, h.server, h.locked, u.locked AS owner_locked FROM hooks h JOIN users u ON u.id = h.owner WHERE h.key = ?').bind(key).first()
-      }
+      if (key.length >= 16 && key.length <= 128) hook = await hookLookup(env, key)
       if (!hook) return json(401, { error: 'bad_key', message: 'Khóa trong Webhook URL sai hoặc đã bị xoay/xóa. Lấy lại URL ở trang quản lý.' })
       if (hook.owner_locked === 1) return json(403, { error: 'user_locked', message: 'Tài khoản đang bị Admin khóa' })
       if (hook.locked === 1) return json(403, { error: 'hook_locked', message: 'Webhook này đang bị Admin khóa' })
@@ -134,23 +141,22 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
     if (raw === null) return json(413, { error: 'too_large' })
     if (raw.trim() === '') return json(400, { error: 'empty', message: 'Nội dung alert trống: kiểm tra ô Message của alert trên TradingView' })
 
-    let targets: string[]
+    let targets: Target[]
     if (hook) {
-      targets = await hookTargets(env, hook)
+      targets = hook.targets
     } else {
       const toRaw = url.searchParams.get('to')
       if (toRaw !== null && toRaw.trim() !== '') {
-        targets = [...new Set(toRaw.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))]
-        if (targets.length > 20 || targets.some((t) => !SERVER_ID_RE.test(t))) return json(400, { error: 'bad_to' })
-        const locked = await lockedAmong(env, targets)
-        targets = targets.filter((t) => !locked.has(t))
+        const ids = [...new Set(toRaw.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))]
+        if (ids.length > 20 || ids.some((t) => !SERVER_ID_RE.test(t))) return json(400, { error: 'bad_to' })
+        const locked = await lockedAmong(env, ids)
+        targets = ids.filter((t) => !locked.has(t)).map((id) => ({ id }))
       } else {
-        targets = await broadcastTargets(env)
+        targets = await broadcastTargetList(env)
       }
     }
-    const id = await storeAndDeliver(env, ctx, fetchFn, { raw, owner: hook?.owner ?? null, hook: hook?.id ?? null, targets, now, retryMs: deps.retryMs, tg: deps.tg, tgWaitMs: deps.tgWaitMs })
+    const id = await storeAndDeliver(env, ctx, fetchFn, { raw, owner: hook?.owner ?? null, hook: hook?.id ?? null, targets, now, recvMs, touchHook: hook !== null, retryMs: deps.retryMs, tg: deps.tg, tgWaitMs: deps.tgWaitMs })
     if (id === null) return json(500, { error: 'store_failed' })
-    if (hook) ctx.waitUntil(env.DB.prepare('UPDATE hooks SET last_used = ?, hits = hits + 1 WHERE id = ?').bind(now, hook.id).run())
     // Dọn tín hiệu cũ do Cron Trigger mỗi ngày làm (retention.ts), theo số ngày Admin chọn ở tab Tín hiệu.
     return json(200, { ok: true, id, servers: targets.length, ...(targets.length === 0 ? { warning: 'no_active_server', message: 'Đã nhận alert nhưng chưa có VPS nào đang hoạt động để giao' } : {}) })
   }
@@ -186,18 +192,31 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
       const poll = (await pollHint(env, server, url, now)) ?? (switches.some((x) => now - x.at < 900) || params.some((x) => now - x.at < 900) ? FAST_POLL_SEC : null)
       // Rev cấu hình Telegram của VPS này (VPS so với bản đang giữ, cũ hơn thì tải lại: telegram.ts).
       const tgRev = await tgPullRev(env, server)
-      return json(200, { now, tunnel: url, ...(tgRev !== null ? { tg_rev: tgRev } : {}), ...(poll !== null ? { poll } : {}), ...(switches.length > 0 ? { switches } : {}), ...(params.length > 0 ? { params } : {}), items: rows.map((r) => ({ wid: r.id, age: Math.max(0, now - r.created), raw: r.raw })) })
+      // now_ms: VPS dùng để ước lượng lệch giờ (giờ Worker − giờ VPS) ở mỗi lần kéo bù, cảnh báo trước khi chạm ngưỡng 300 giây.
+      return json(200, { now, now_ms: Date.now(), tunnel: url, ...(tgRev !== null ? { tg_rev: tgRev } : {}), ...(poll !== null ? { poll } : {}), ...(switches.length > 0 ? { switches } : {}), ...(params.length > 0 ? { params } : {}), items: rows.map((r) => ({ wid: r.id, age: Math.max(0, now - r.created), raw: r.raw })) })
     }
 
     if (p === '/api/ack' && req.method === 'POST') {
-      let ids: unknown
+      let b: { ids?: unknown; lat?: unknown }
       try {
-        ids = ((await req.json()) as { ids?: unknown }).ids
+        b = (await req.json()) as { ids?: unknown; lat?: unknown }
       } catch {
         return json(400, { error: 'bad_json' })
       }
-      const list = Array.isArray(ids) ? ids.filter((x): x is number => Number.isInteger(x) && x > 0).slice(0, 100) : []
-      for (const id of list) await env.DB.prepare('UPDATE deliveries SET pushed = 1 WHERE sid = ? AND server = ?').bind(id, server).run()
+      const ids = b?.ids
+      const list = Array.isArray(ids) ? [...new Set(ids.filter((x): x is number => Number.isInteger(x) && x > 0))].slice(0, 100) : []
+      if (list.length > 0) {
+        // Một câu cho cả danh sách (trước đây mỗi id một câu). Ghi giờ xác nhận (ms, giờ Worker) cho những dòng chưa giao.
+        const idsJson = JSON.stringify(list)
+        try {
+          await env.DB.prepare("UPDATE deliveries SET pushed = 1, at_ms = COALESCE(at_ms, ?), via = COALESCE(via, 'pull') WHERE server = ? AND pushed = 0 AND sid IN (SELECT value FROM json_each(?))").bind(Date.now(), server, idsJson).run()
+        } catch (e) {
+          if (!notMigrated(e)) throw e
+          await env.DB.prepare('UPDATE deliveries SET pushed = 1 WHERE server = ? AND sid IN (SELECT value FROM json_each(?))').bind(server, idsJson).run()
+        }
+      }
+      // VPS gửi kèm số đo EA của các tín hiệu trước (không tốn request riêng).
+      await saveLat(env, server, sanitizeLatItems(b?.lat))
       return json(200, { ok: true, acked: list.length })
     }
 
@@ -226,7 +245,7 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
       } catch {
         return json(400, { error: 'bad_json' })
       }
-      return p === '/api/tgpush/claim' ? claimForVps(env, server, b, now) : doneFromVps(env, server, b, now)
+      return p === '/api/tgpush/claim' ? claimForVps(env, server, b, now, deps.tg ?? defaultTgResolver) : doneFromVps(env, server, b, now)
     }
 
     if (p === '/api/tunnel' && req.method === 'POST') {

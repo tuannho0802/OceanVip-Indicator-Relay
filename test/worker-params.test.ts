@@ -257,3 +257,30 @@ describe('xóa VPS dọn luôn bộ ghi đè', () => {
         expect(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM account_params WHERE server = ?').get(VPS)).toEqual({ n: 0 })
     })
 })
+describe('Quản lý vốn: EA báo đang ngừng vì lỗ trong ngày', () => {
+    it('cờ DailyStop từ VPS hiện ở danh sách tài khoản và form input; số tiền lỗ không lên Worker', async () => {
+        const acc = async () => ((await j(await get('/api/ea', admin))).servers[0].accounts as any[]).find((a) => a.login === '6128952')
+        expect((await acc()).daily_stop).toBe(false)
+        await vpsReports([{ login: '6128952', setup: { InpRiskPercent: '1.00', InpDailyLossPct: '2.00', DailyStop: '1', DailyLoss: '210.00' } as Record<string, string> }])
+        expect((await acc()).daily_stop).toBe(true)
+        expect((await acc()).params).toBeNull() // chưa ghi đè gì: chỉ có trạng thái
+        const d = await j(await get(P('6128952'), admin))
+        expect(d.daily_stop).toBe(true)
+        expect(d.current).toEqual({ InpRiskPercent: '1.00', InpDailyLossPct: '2.00' })
+        const saved = env.DB.raw.prepare("SELECT setup FROM account_params WHERE login = '6128952'").get() as { setup: string }
+        expect(saved.setup).not.toContain('"DailyLoss"')
+        // Sang ngày mới: EA báo 0 → hết cờ
+        await vpsReports([{ login: '6128952', setup: { InpRiskPercent: '1.00', InpDailyLossPct: '2.00', DailyStop: '0' } }])
+        expect((await acc()).daily_stop).toBe(false)
+        expect((await j(await get(P('6128952'), admin))).daily_stop).toBe(false)
+    })
+
+    it('đặt % rủi ro và giới hạn lỗ từ Worker: đẩy xuống VPS đúng khóa', async () => {
+        const r = await putParams(admin, '6128952', { InpRiskPercent: 1, InpRiskBase: 1, InpDailyLossMoney: 500, InpDayStartHour: 7, InpDailyLossCloseAll: true })
+        expect(r.status).toBe(200)
+        const body = JSON.parse(pushes.at(-1)?.body ?? '{}')
+        const it0 = (body.items ?? body.params ?? [body])[0] ?? body
+        expect(JSON.stringify(it0)).toContain('"InpRiskPercent":1')
+        expect(JSON.stringify(it0)).toContain('"InpDailyLossCloseAll":1')
+    })
+})

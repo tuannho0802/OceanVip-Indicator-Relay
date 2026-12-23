@@ -19,6 +19,8 @@ Không có đăng nhập; giao diện công khai, chỉ đọc. Bảo mật nằ
 | [VPS-TEST.md](VPS-TEST.md) | Kiểm thử thủ công bộ cài, Quick Tunnel, giao diện trên VPS |
 | [TELEGRAM.md](TELEGRAM.md) | Bot + nhóm Telegram: lưu token/chat ID, gán bot, nút Kiểm tra, đồng bộ VPS ⇄ Worker |
 | [TELEGRAM-PUSH.md](TELEGRAM-PUSH.md) | Đẩy tín hiệu sang Telegram: VPS chính, Worker dự phòng, chống trùng, trả lời tin cũ |
+| [WORKFLOW-SPEC.md](WORKFLOW-SPEC.md) | Đặc tả luồng tín hiệu: các mốc thời gian, đúng-một-lần, lệch giờ, dọn dữ liệu, Telegram hai đường, nâng cấp schema |
+| [TELEGRAM-TEMPLATES.md](TELEGRAM-TEMPLATES.md) | Mẫu tin riêng từng nhóm theo loại thông báo (Entry, 30%, TP1–3, SL), từ khóa nhận diện, tin Entry làm mốc, tiếng Việt |
 
 ## Tài liệu theo thư mục
 | Thư mục | Tài liệu |

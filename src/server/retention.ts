@@ -1,5 +1,6 @@
 import type { Store, PurgeResult, PurgeSpec } from './db'
 import type { Logger } from './log'
+import { MAX_MAKEUP_SEC } from '../shared/makeup'
 import { nullLogger } from './log'
 
 /**
@@ -33,9 +34,16 @@ export function lastRetention(store: Store): RetentionLast | null {
   }
 }
 
+/**
+ * Tín hiệu mới hơn chừng này (giây) không bao giờ bị xóa: EA còn có thể nhận nó (maxAgeSec) hoặc đang BÙ LỆNH cho nó
+ * (cửa sổ bù lệnh của EA tối đa MAX_MAKEUP_SEC). Trước đây chỉ giữ maxAgeSec + 60 giây nên "Xóa tất cả đã xong" xóa luôn tín hiệu
+ * EA đang bù dở (mất cả bản ghi giao nhận, EA không bù được chân còn thiếu).
+ */
+export const protectSec = (cfg: Pick<RetentionCfg, 'maxAgeSec'>): number => Math.max(cfg.maxAgeSec, MAX_MAKEUP_SEC) + FRESH_EXTRA_SEC
+
 /** Xóa theo yêu cầu (dùng chung cho cron và nút thủ công) và ghi nhớ lần dọn gần nhất. */
 export function purgeNow(store: Store, cfg: RetentionCfg, spec: PurgeSpec, now: number, auto: boolean): PurgeResult {
-  const r = store.purgeSignals(spec, now, cfg.maxAgeSec + FRESH_EXTRA_SEC)
+  const r = store.purgeSignals(spec, now, protectSec(cfg))
   store.setMeta(META_LAST, JSON.stringify({ at: now, deleted: r.deleted, auto } satisfies RetentionLast))
   return r
 }

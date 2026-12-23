@@ -10,12 +10,16 @@
   const TYPE={private:'chat riêng',group:'nhóm',supergroup:'supergroup',channel:'kênh'};
   let data=null,loading=false,busy=false,lastLoad=0;
   const editing={};
+  // Bản nháp mẫu tin đang gõ (chưa lưu), khóa "<chat>|<loại>": giữ lại khi danh sách vẽ lại.
+  const drafts={};
+  const nfc=s=>typeof s==='string'&&s.normalize?s.normalize('NFC'):s;
 
   function msg(kind,text){const m=$('tgMsg');m.textContent=text;m.className='msg sm'+(text?' '+kind:'')}
   const visible=()=>!$('setupView').hidden;
 
   async function api(method,path,body){
-    const r=await fetch(path,method==='GET'?{cache:'no-store'}:{method,headers:HDR,body:JSON.stringify(body||{})});
+    // Chữ Việt gõ trên Windows có thể ở dạng dấu tách rời (NFD): chuẩn về NFC trước khi gửi (Server cũng chuẩn lại lần nữa).
+    const r=await fetch(path,method==='GET'?{cache:'no-store'}:{method,headers:HDR,body:JSON.stringify(body||{},(k,v)=>nfc(v))});
     const d=await r.json().catch(()=>({ok:false,error:'Máy chủ trả dữ liệu không đọc được.'}));
     if(!r.ok||d.ok===false)throw new Error(d.error||('Lỗi '+r.status));
     return d;
@@ -108,10 +112,12 @@
     sel.addEventListener('change',()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{bot:sel.value||null}),sel.value?'Đã gán bot cho nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa.':'Đã bỏ gán bot: nhóm này ngừng nhận tín hiệu.'));
     const tog=(label,key,title)=>{const l=el('label','tg-inl');const i=el('input');i.type='checkbox';i.checked=!!c[key];i.dataset.k=key;i.title=title;
       i.addEventListener('change',()=>{const b={};b[key]=i.checked;act(()=>api('PATCH','/api/tg/chats/'+c.id,b))});l.append(i,document.createTextNode(' '+label));return l};
-    ctl.append(sel,tog('Nhận tín hiệu','enabled','Tắt = tạm không đẩy tín hiệu vào nhóm này'),tog('Trả lời tin cũ','reply_prev','Khi lệnh chạm SL/TP, bot trả lời vào đúng tin tín hiệu trước đó'),el('span','tg-sp'));
+    ctl.append(sel,tog('Nhận tín hiệu','enabled','Tắt = tạm không đẩy tín hiệu vào nhóm này'),tog('Trả lời tin cũ','reply_prev','Khi lệnh chạm SL/TP, bot trả lời vào đúng tin tín hiệu trước đó'),
+      tog('Cần tin Entry làm mốc','need_entry','Bật = tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó (không gửi tin lẻ không có Entry)'),el('span','tg-sp'));
     const ck=btn('Kiểm tra','primary',()=>act(async()=>{const r=await api('POST','/api/tg/chats/'+c.id+'/check');if(r.migrated)msg('ok','Nhóm đã đổi chat ID, đã tự cập nhật.');return r}));
     if(!c.bot){ck.disabled=true;ck.title='Gán bot trước'}
-    ctl.append(ck,btn('Sửa','ghost',()=>{editing['c'+c.id]=!editing['c'+c.id];render()}),btn('Xóa','ghost danger',()=>{
+    const nTpl=Object.keys(c.tpl||{}).length;
+    ctl.append(ck,btn('Mẫu tin'+(nTpl?' ('+nTpl+')':''),'ghost',()=>{editing['t'+c.id]=!editing['t'+c.id];if(!editing['t'+c.id])delete editing['t'+c.id];render()}),btn('Sửa','ghost',()=>{editing['c'+c.id]=!editing['c'+c.id];render()}),btn('Xóa','ghost danger',()=>{
       if(!window.confirm('Xóa nhóm "'+c.name+'" khỏi danh sách? Bot vẫn ở trong nhóm trên Telegram, chỉ là không đẩy tín hiệu vào đó nữa.'))return;
       act(()=>api('DELETE','/api/tg/chats/'+c.id),'Đã xóa nhóm khỏi danh sách.');
     }));
@@ -123,9 +129,79 @@
       f.append(n,id,btn('Lưu','primary',async()=>{if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{name:n.value,chat_id:id.value}),'Đã lưu nhóm.'))delete editing['c'+c.id],render()}),btn('Hủy','ghost',()=>{delete editing['c'+c.id];render()}));
       row.append(f);
     }
+    if(editing['t'+c.id])row.append(tplEditor(c));
     if(!c.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(c.check));
     return row;
+  }
+
+  // ---------- Mẫu tin theo loại thông báo (src/shared/tg-format.ts) ----------
+  // Bản xem trước dựng từ các đoạn chữ Server trả về (textContent), giống cách Telegram hiện HTML đơn giản.
+  function runsView(r){
+    const box=el('div','tg-prev');
+    for(const x of r.runs||[]){const sp=el('span',(x.st||[]).map(c=>'st-'+c).join(' '),x.text);box.append(sp)}
+    return box;
+  }
+  function previewInto(slot,body){
+    slot.replaceChildren(el('div','hint','Đang dựng bản xem trước…'));
+    api('POST','/api/tg/preview',body).then(r=>{
+      const KL={};for(const k of data.fmt_meta.kinds)KL[k.key]=k.label;
+      const head=el('div','hint',(r.kind?'Nhận là: '+KL[r.kind]:'Không khớp từ khóa nào')+' · '+(r.used==='template'?'dùng mẫu này':'định dạng mặc định')+' · '+r.length+'/4096 ký tự');
+      slot.replaceChildren(head,runsView(r));
+      for(const w of r.warn||[])slot.append(el('div','tg-sum warn',w));
+    }).catch(e=>slot.replaceChildren(el('div','tg-sum bad',e.message)));
+  }
+  function tplEditor(c){
+    const meta=data.fmt_meta;
+    const box=el('div','tg-tpl');
+    box.append(el('div','hint','Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.'));
+    const ph=el('details','tg-ph');ph.append(el('summary','','Các chỗ trống dùng được'));
+    const ul=el('ul','tg-res');for(const p of meta.placeholders)ul.append(el('li','','{'+p.key+'}: '+p.text));ph.append(ul);box.append(ph);
+    for(const k of meta.kinds){
+      const own=c.tpl&&typeof c.tpl[k.key]==='string';
+      const dk=c.id+'|'+k.key;
+      const blk=el('div','tg-kind');blk.dataset.kind=k.key;
+      const top=el('div','tg-top');
+      top.append(el('span','tg-name',k.label),el('span','tg-badge '+(own?'own':'def'),own?'Mẫu riêng':'Mặc định'),el('span','tg-sp'));
+      const ta=el('textarea','tg-ta');ta.rows=6;ta.maxLength=meta.template_max;ta.spellcheck=false;ta.setAttribute('aria-label','Mẫu '+k.label+' của nhóm '+c.name);
+      ta.value=drafts[dk]!==undefined?drafts[dk]:(own?c.tpl[k.key]:k.default_template);
+      ta.addEventListener('input',()=>{drafts[dk]=ta.value});
+      const slot=el('div','tg-prev-slot');
+      top.append(btn('Xem trước','ghost',()=>previewInto(slot,{kind:k.key,template:ta.value})));
+      top.append(btn('Lưu','primary',async()=>{const b={};b[k.key]=ta.value;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã lưu mẫu "'+k.label+'".'))delete drafts[dk],render()}));
+      const rs=btn('Về mặc định','ghost',async()=>{if(!window.confirm('Bỏ mẫu riêng "'+k.label+'" của nhóm này, dùng lại định dạng mặc định?'))return;const b={};b[k.key]=null;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã về định dạng mặc định.'))delete drafts[dk],render()});
+      if(!own)rs.disabled=true;
+      top.append(rs);
+      blk.append(top,ta,slot);
+      box.append(blk);
+    }
+    return box;
+  }
+
+  // Từ khóa nhận diện loại thông báo (chung cho cả VPS) + thử một alert.
+  function fmtCard(){
+    const meta=data.fmt_meta,f=data.fmt;
+    const box=el('div','tg-fmt');
+    box.append(el('div','hint','Mỗi tin của indicator được nhận ra loại (Entry, 30%, TP1, TP2, TP3, Stop Loss) bằng từ khóa: không phân biệt hoa thường, gõ có dấu hay không dấu đều được, bỏ qua các trường giá (Entry: …, SL: …). Nhiều từ khóa cách nhau bằng dấu phẩy. Khớp nhiều loại thì ưu tiên: '+meta.priority.map(k=>meta.kinds.find(x=>x.key===k).label).join(' > ')+'. Không khớp loại nào thì tin vẫn gửi theo định dạng mặc định.'));
+    const inputs={};
+    for(const k of meta.kinds){
+      const row=el('label','tg-kw');row.append(el('span','tg-kw-l',k.label));
+      const i=el('input');i.type='text';i.spellcheck=false;i.maxLength=800;i.value=(f.keywords[k.key]||[]).join(', ');i.setAttribute('aria-label','Từ khóa '+k.label);i.placeholder=k.default_keywords.join(', ');
+      inputs[k.key]=i;row.append(i);box.append(row);
+    }
+    const tzRow=el('label','tg-kw');tzRow.append(el('span','tg-kw-l','Giờ của {time}'));
+    const tz=el('select');tz.setAttribute('aria-label','Múi giờ của {time}');
+    for(let h=-12;h<=14;h++){const o=el('option','','UTC'+(h>=0?'+':'')+h+(h===7?' (Việt Nam)':''));o.value=String(h*60);if(h*60===f.tz)o.selected=true;tz.append(o)}
+    tzRow.append(tz);box.append(tzRow);
+    const bar=el('div','tg-top');
+    bar.append(btn('Lưu từ khóa','primary',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;act(()=>api('PATCH','/api/tg/format',{keywords:kw,tz:Number(tz.value)}),'Đã lưu từ khóa.')}));
+    bar.append(btn('Về từ khóa mặc định','ghost',()=>{if(window.confirm('Dùng lại từ khóa mặc định cho mọi loại?'))act(()=>api('PATCH','/api/tg/format',{reset:true}),'Đã về từ khóa mặc định.')}));
+    box.append(bar);
+    const t=el('textarea','tg-ta');t.rows=2;t.spellcheck=false;t.placeholder='Dán một alert để thử, ví dụ: OCEAN VIP by Duong | SELL | TP 30% PROTECTED | XAUUSD | M3 | Entry: 3603.680 | SL: 3612.245';t.setAttribute('aria-label','Alert để thử nhận diện');t.id='tgTryAlert';
+    const slot=el('div','tg-prev-slot');
+    const tb=el('div','tg-top');tb.append(btn('Thử nhận diện','ghost',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;previewInto(slot,{sample:t.value,keywords:kw})}));
+    box.append(t,tb,slot);
+    return box;
   }
 
   function render(){
@@ -139,6 +215,7 @@
     if(data.chats.length===0)cl.append(el('div','tg-empty','Chưa có nhóm/kênh nào.'));
     for(const c of data.chats)cl.append(chatRow(c));
     $('tgChats').replaceChildren(cl);
+    if($('tgFmt')&&data.fmt_meta&&!$('tgFmt').contains(document.activeElement))$('tgFmt').replaceChildren(fmtCard());
     const keep=$('tgChatBot').value;
     botOptions($('tgChatBot'),keep||(data.bots.length===1?data.bots[0].id:''));
   }
@@ -151,7 +228,7 @@
   });
   $('tgChatForm').addEventListener('submit',async e=>{
     e.preventDefault();
-    const body={name:$('tgChatName').value,chat_id:$('tgChatId').value,bot:$('tgChatBot').value||null,reply_prev:$('tgChatReply').checked};
+    const body={name:$('tgChatName').value,chat_id:$('tgChatId').value,bot:$('tgChatBot').value||null,reply_prev:$('tgChatReply').checked,need_entry:$('tgChatNeedEntry')?$('tgChatNeedEntry').checked:true};
     if(await act(()=>api('POST','/api/tg/chats',body),body.bot?'Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa.':'Đã thêm nhóm (chưa gán bot).')){$('tgChatName').value='';$('tgChatId').value=''}
   });
 

@@ -1,4 +1,5 @@
 import { type Parsed, dedupeKey, parseAlert, riskReward } from './parse'
+import type { TgFormat, TgTemplates } from './tg-format'
 
 /**
  * Đẩy tín hiệu sang Telegram: phần dùng chung cho Server (VPS, đường chính) và Worker (đường dự phòng).
@@ -26,7 +27,17 @@ export type TgRoute = {
   reply: boolean
   /** Chỉ nhận các symbol này ([] = mọi symbol). */
   symbols: string[]
+  /** Tin cập nhật (30%, TP, SL) chỉ gửi khi nhóm đã có tin Entry của cùng lệnh làm mốc. Vắng = bật (mặc định). */
+  needEntry?: boolean
+  /** Mẫu tin riêng của nhóm + từ khóa nhận diện (src/shared/tg-format.ts). Vắng = định dạng mặc định. */
+  tpl?: TgTemplates
+  fmt?: TgFormat
 }
+
+/** Tin cập nhật đang chờ tin Entry còn đang gửi dở (hẹn thử lại / chờ Telegram) của cùng lệnh: xem lại sau chừng này (giây). */
+export const TG_ENTRY_RECHECK_SEC = 5
+/** Lý do bỏ tin cập nhật vì nhóm chưa có tin Entry làm mốc (ghi vào cột error, hiện trên giao diện/log). */
+export const TG_NO_ENTRY = 'no_entry'
 
 /** Hợp đồng giữ chỗ của một bên gửi (giây). Bên giữ chỗ gia hạn mỗi lần thử gửi; chết giữa chừng thì bên kia nhận lại sau chừng này. */
 export const TG_LEASE_SEC = 60
@@ -166,7 +177,8 @@ export async function tgSend(fetchFn: typeof fetch, token: string, body: Record<
   try {
     res = await fetchFn(`${TG_API}/bot${token}/sendMessage`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // charset nói rõ để chữ Việt (UTF-8) không bị hiểu sai ở proxy giữa đường.
+      headers: { 'content-type': 'application/json; charset=utf-8' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     })

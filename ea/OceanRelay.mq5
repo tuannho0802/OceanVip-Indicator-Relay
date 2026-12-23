@@ -12,8 +12,14 @@
 //| hieu den tre/EA khong phan hoi) thi DAT BU lenh cho (Limit/Stop) |
 //| tai Entry cua Signal, tu huy sau N giay (InpMakeupExpirySec).    |
 //| EA bao Setup (input) va lenh cho len Server de hien tren giao dien|
+//| v0.8.0: HOI NHANH: ngoai ping day du moi InpPingSec giay, EA hoi |
+//| Gateway "co gi moi" moi InpFastPollMs (250 ms) bang goi tin nhe  |
+//| (/v1/poll, chi login + ack). Gateway cu khong co /v1/poll thi EA |
+//| tu quay ve nhip cu. Viec moi giay (BE, loc gio...) giu nhip 1s.  |
 //| v0.6.1: them InpSLToTP1AfterTP2 (mac dinh TAT): TP2 chot lai thi|
 //| SL lenh TP3 con lai doi ve gia TP1.                              |
+//| v0.8.0: QUAN LY VON (mac dinh TAT): lot theo % rui ro tu khoang  |
+//| SL (InpRiskPercent) + gioi han lo trong ngay (InpDailyLoss...).  |
 //| BreakEven (tuy chon, mac dinh TAT): khi lenh TP1 (hoac TP2) chot |
 //| lai thi doi SL cac lenh con lai ve gan gia vao N don vi.         |
 //| EA chi noi chuyen voi Gateway/Server tren VPS (khong goi Worker).|
@@ -30,11 +36,13 @@
 
 #include <Trade\Trade.mqh>
 
-#define EA_VER "0.6.1"
+#define EA_VER "0.8.0"
 
 input string InpGateway = "http://127.0.0.1:47860";  // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int    InpPingSec = 2;                         // Nhip ping (giay, toi thieu 1)
 input int    InpTimeoutMs = 1500;                    // Timeout WebRequest (ms)
+input int    InpFastPollMs = 250;                    // Hoi nhanh tin hieu moi (ms, 50-1000; 0 = tat, chi ping moi InpPingSec giay nhu cu)
+input int    InpFastTimeoutMs = 500;                 // Timeout hoi nhanh (ms): Gateway cham hon thi bo lan nay, khong treo EA
 input string InpTerminalId = "";                     // De trong = login@server
 input bool   InpAutoSymbol = true;                   // Ten symbol khong khop thi tim ten gan nhat o san (XAUUSD -> XAUUSDm, XAUUSD.a ...)
 
@@ -77,6 +85,16 @@ input group "=== DOI SL VE TP1 KHI DAT TP2 (mac dinh TAT) ===" input bool InpSLT
 input group "=== BU LENH (mac dinh TAT) ==="
 input bool   InpMakeupEnable    = false;             // BAT/TAT bu lenh: chan TP1/2/3 con thieu thi dat Limit/Stop tai Entry (chi hoat dong khi InpAllowTrading = true)
 input int    InpMakeupExpirySec = 300;               // N: bu cho tin hieu khong qua N giay tuoi (ke ca da qua InpMaxAgeSec); lenh cho tu huy sau N giay ke tu luc tin hieu phat ra (30..1800)
+
+input group "=== QUAN LY VON: LOT THEO % RUI RO + GIOI HAN LO TRONG NGAY (mac dinh TAT) ==="
+input double InpRiskPercent       = 0.0;            // % rui ro MOI TIN HIEU (tong cac chan TP1/2/3 neu cung cham SL), 0..20. 0 = TAT: dung lot co dinh InpLotPerOrder nhu cu
+input int    InpRiskBase          = 0;              // Tinh % theo: 0 = Balance, 1 = Equity
+input bool   InpRiskUseMinLot     = false;          // Lot tinh ra nho hon lot toi thieu cua san: true = van vao lot toi thieu (rui ro that LON hon %), false = bo tin hieu (ack risk_lot_small)
+input int    InpRiskFallback      = 0;              // Khong tinh duoc lot theo rui ro (san khong bao gia tri tick...): 0 = dung lot co dinh InpLotPerOrder, 1 = bo tin hieu (ack risk_calc)
+input double InpDailyLossPct      = 0.0;            // Lo toi da trong ngay: % balance DAU NGAY (lo da dong + dang chay, TOAN tai khoan). 0 = TAT
+input double InpDailyLossMoney    = 0.0;            // Lo toi da trong ngay: so tien theo TIEN TAI KHOAN (tai khoan cent nhap theo cent: 1000 = 10 USD). 0 = TAT. Bat ca 2 thi nguong nho hon thang
+input int    InpDayStartHour      = 0;              // Gio bat dau ngay giao dich (GIO SAN, 0..23). Cham gioi han thi ngung vao lenh toi moc nay hom sau
+input bool   InpDailyLossCloseAll = false;          // Cham gioi han: true = dong het vi the cua EA (magic nay). Lenh cho (bu lenh) cua EA luon bi huy
 
 input group "===== LỌC GIỜ NGỪNG VÀO LỆNH (PAUSE TIME FILTER) =====" input bool InpUsePauseFilter = true; // Bật/Tắt lọc giờ ngừng vào lệnh (Tắt = bỏ qua toàn bộ Khung 1/2 bên dưới; chỉ chặn VÀO THÊM lệnh, KHÔNG đóng lệnh đang mở)
 input ENUM_TIME_SOURCE InpFilterTimeSource = TIME_SOURCE_LOCAL;                                           // Nguồn giờ dùng cho Khung giờ ngừng + giờ tin nhập tay (Mặc định = Giờ VPS tức giờ Local của máy tính)
@@ -157,6 +175,20 @@ bool rv_InpNewsCPI;
 bool rv_InpNewsFed;
 bool rv_InpNewsNFP;
 bool rv_InpNewsAllHigh;
+double rv_InpRiskPercent;
+int rv_InpRiskBase;
+bool rv_InpRiskUseMinLot;
+int rv_InpRiskFallback;
+double rv_InpDailyLossPct;
+double rv_InpDailyLossMoney;
+int rv_InpDayStartHour;
+bool rv_InpDailyLossCloseAll;
+// Trang thai gioi han lo trong ngay (cap nhat moi giay trong EntryBlocked -> DailyLossEval).
+double g_dlLoss = 0;      // dang lo trong ngay (>= 0)
+double g_dlLimit = 0;     // gioi han dang ap (0 = khong bat)
+bool   g_dlStop = false;  // true = da cham gioi han: ngung vao lenh moi toi het ngay
+ulong  g_dlNextMs = 0;
+ulong  g_dlCleanMs = 0;
 int g_paramsRev = 0; // rev bo ghi de dang ap (0 = chua ap: dung input cua EA)
 
 //+------------------------------------------------------------------+
@@ -337,16 +369,21 @@ string NewsBlockText() {
     return ManualNewsBlockText();
 }
 
-// Tra ve "" = duoc vao lenh | "time_block" | "news_block". g_blockWhy = ly do. Print khi trang thai doi.
+// Tra ve "" = duoc vao lenh | "daily_stop" | "time_block" | "news_block". g_blockWhy = ly do. Print khi trang thai doi.
 string EntryBlocked() {
     string code = "";
-    g_blockWhy = PauseBlockText();
+    g_blockWhy = DailyStopText(); // QUAN LY VON: lo trong ngay cham gioi han (uu tien truoc loc gio/tin)
     if (g_blockWhy != "")
-        code = "time_block";
+        code = "daily_stop";
     else {
-        g_blockWhy = NewsBlockText();
+        g_blockWhy = PauseBlockText();
         if (g_blockWhy != "")
-            code = "news_block";
+            code = "time_block";
+        else {
+            g_blockWhy = NewsBlockText();
+            if (g_blockWhy != "")
+                code = "news_block";
+        }
     }
     string st = code + "|" + g_blockWhy;
     if (st != g_blockLast) {
@@ -378,6 +415,12 @@ ulong    g_seen[64];             // id tin hieu da xu ly (tranh log lap khi Gate
 int      g_seenN = 0;
 ulong    g_nextPingMs = 0;
 int      g_fail = 0;
+// Hoi nhanh (v0.8.0): nhip timer mili giay, viec moi giay chay theo g_nextSecMs.
+bool     g_fastOn = false;       // timer mili giay da bat
+ulong    g_nextSecMs = 0;        // lan chay viec moi giay ke tiep
+ulong    g_nextFastMs = 0;       // lan hoi nhanh ke tiep
+int      g_fastFail = 0;         // so lan hoi nhanh loi lien tiep (gian nhip)
+ulong    g_fastOffUntil = 0;     // Gateway cu (404): tam tat hoi nhanh toi luc nay
 string   g_last = "chua co tin hieu";
 CTrade   g_trade;
 
@@ -455,6 +498,14 @@ void RvReset()
    rv_InpNewsFed = InpNewsFed;
    rv_InpNewsNFP = InpNewsNFP;
    rv_InpNewsAllHigh = InpNewsAllHigh;
+   rv_InpRiskPercent = InpRiskPercent;
+   rv_InpRiskBase = InpRiskBase;
+   rv_InpRiskUseMinLot = InpRiskUseMinLot;
+   rv_InpRiskFallback = InpRiskFallback;
+   rv_InpDailyLossPct = InpDailyLossPct;
+   rv_InpDailyLossMoney = InpDailyLossMoney;
+   rv_InpDayStartHour = InpDayStartHour;
+   rv_InpDailyLossCloseAll = InpDailyLossCloseAll;
   }
 double RvD(string v, double lo, double hi) { double x = StringToDouble(v); if(x < lo) x = lo; if(x > hi) x = hi; return x; }
 int    RvI(string v, int lo, int hi) { int x = (int)StringToInteger(v); if(x < lo) x = lo; if(x > hi) x = hi; return x; }
@@ -502,6 +553,14 @@ bool RvSet(string k, string v)
    else if(k == "InpNewsFed") rv_InpNewsFed = RvB(v);
    else if(k == "InpNewsNFP") rv_InpNewsNFP = RvB(v);
    else if(k == "InpNewsAllHigh") rv_InpNewsAllHigh = RvB(v);
+   else if(k == "InpRiskPercent") rv_InpRiskPercent = RvD(v, 0, 20);
+   else if(k == "InpRiskBase") rv_InpRiskBase = RvI(v, 0, 1);
+   else if(k == "InpRiskUseMinLot") rv_InpRiskUseMinLot = RvB(v);
+   else if(k == "InpRiskFallback") rv_InpRiskFallback = RvI(v, 0, 1);
+   else if(k == "InpDailyLossPct") rv_InpDailyLossPct = RvD(v, 0, 100);
+   else if(k == "InpDailyLossMoney") rv_InpDailyLossMoney = RvD(v, 0, 100000000);
+   else if(k == "InpDayStartHour") rv_InpDayStartHour = RvI(v, 0, 23);
+   else if(k == "InpDailyLossCloseAll") rv_InpDailyLossCloseAll = RvB(v);
    else return false;
    return true;
   }
@@ -535,7 +594,17 @@ int OnInit()
   {
    RvReset();
    if(MQLInfoInteger(MQL_TESTER)) { Print("OceanRelay: khong chay trong Strategy Tester."); return INIT_FAILED; }
-   if(!EventSetTimer(1)) { Print("OceanRelay: EventSetTimer that bai"); return INIT_FAILED; }
+   // Hoi nhanh: timer mili giay (MT5 phat toi da ~1 lan/10-16 ms; su kien Timer khong don hang doi). Loi thi quay ve timer 1 giay.
+   g_fastOn = false;
+   if(InpFastPollMs > 0)
+     {
+      g_fastOn = EventSetMillisecondTimer((int)MathMax(50, MathMin(1000, InpFastPollMs)));
+      if(!g_fastOn) Print("OceanRelay: EventSetMillisecondTimer that bai, dung nhip 1 giay");
+     }
+   if(!g_fastOn && !EventSetTimer(1)) { Print("OceanRelay: EventSetTimer that bai"); return INIT_FAILED; }
+   g_nextSecMs = 0;
+   g_fastFail = 0;
+   g_fastOffUntil = 0;
    // Tre ngau nhien 0-2 giay truoc ping dau de nhieu EA khong ban cung luc.
    g_nextPingMs = GetTickCount64() + (ulong)(MathRand() % 2000);
    g_trade.SetExpertMagicNumber(InpMagic);
@@ -555,14 +624,24 @@ void OnDeinit(const int reason) { EventKillTimer(); Comment(""); }
 
 void OnTimer()
   {
-    EntryBlocked();    // moi giay: cap nhat trang thai loc gio/tin (log khi doi, lam moi lich tin)
-    ProcessRetries();  // moi giay: thu lai cac chan lenh chua mo duoc (mat ket noi may chu giao dich...)
-    CleanupPending();  // moi giay: huy lenh bu qua han (lop du phong ngoai han cua san)
-    ManageBreakEven(); // moi giay, doc lap voi nhip ping Gateway
-    ManageSlToTP1();   // moi giay: TP2 chot -> doi SL lenh TP3 ve TP1 (neu bat InpSLToTP1AfterTP2)
     ulong now = GetTickCount64();
+    // Timer co the chay moi 250 ms (hoi nhanh): viec moi giay van giu nhip 1 giay.
+    if (now >= g_nextSecMs)
+      {
+        g_nextSecMs = now + 1000;
+        EntryBlocked();    // moi giay: cap nhat trang thai loc gio/tin (log khi doi, lam moi lich tin)
+        ProcessRetries();  // moi giay: thu lai cac chan lenh chua mo duoc (mat ket noi may chu giao dich...)
+        CleanupPending();  // moi giay: huy lenh bu qua han (lop du phong ngoai han cua san)
+        ManageBreakEven(); // moi giay, doc lap voi nhip ping Gateway
+        ManageSlToTP1();   // moi giay: TP2 chot -> doi SL lenh TP3 ve TP1 (neu bat InpSLToTP1AfterTP2)
+        now = GetTickCount64();
+      }
     if (now < g_nextPingMs)
+      {
+        if (g_fastOn && g_fail == 0 && now >= g_fastOffUntil && now >= g_nextFastMs)
+            FastPoll();
         return;
+      }
     int gap = MathMax(1, InpPingSec) * 1000;
     // Gateway hong: giãn nhip toi da 15 giay de khong spam.
     if (g_fail > 0)
@@ -608,6 +687,9 @@ void Ping()
    body += "fm=" + DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_FREE), 2) + "\n";
    body += "ver=" + EA_VER + "\n";
    body += "prev=" + IntegerToString(g_paramsRev) + "\n";
+   // Canh bao suc khoe (Telegram): Algo Trading tat (chi bao khi EA dang duoc phep vao lenh) va mat ket noi may chu san.
+   body += "algo=" + ((!InpAllowTrading || (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED))) ? "1" : "0") + "\n";
+   body += "conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "\n";
    body += "pos=" + BuildPositions() + "\n";
    body += "ord=" + BuildOrders() + "\n";
    if(g_pingN % 10 == 0) body += "cfg=" + BuildCfg() + "\n";
@@ -635,6 +717,53 @@ void Ping()
    if(StringLen(g_acks) > 0 && StringGetCharacter(g_acks, 0) == ',') g_acks = StringSubstr(g_acks, 1);
    HandleResponse(CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8));
    UpdateComment(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Hoi nhanh (v0.8.0): goi tin nhe /v1/poll, chi login/server/tid + |
+//| ack. Gateway tra "OK\nF|0" (khong co gi moi, tra tu bo nho) hoac |
+//| "OK\nF|1" + cac dong tin hieu nhu /v1/ping. Vi tri, lenh cho, so |
+//| du van di bang ping day du moi InpPingSec giay.                  |
+//+------------------------------------------------------------------+
+void FastPoll()
+  {
+   string body = "";
+   body += "login=" + (string)AccountInfoInteger(ACCOUNT_LOGIN) + "\n";
+   body += "server=" + AccountInfoString(ACCOUNT_SERVER) + "\n";
+   if(InpTerminalId != "") body += "tid=" + InpTerminalId + "\n";
+   body += "acks=" + g_acks + "\n";
+   string sentAcks = g_acks;
+
+   char data[], result[];
+   string rh;
+   int n = StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
+   if(n > 0) ArrayResize(data, n - 1); // bo ky tu NUL cuoi
+   ResetLastError();
+   int code = WebRequest("POST", InpGateway + "/v1/poll", "Content-Type: text/plain\r\n", InpFastTimeoutMs, data, result, rh);
+   ulong now = GetTickCount64();
+   if(code == 404)
+     {
+      // Gateway doi cu chua co /v1/poll: dung nhip ping cu, 5 phut sau thu lai (Gateway co the vua duoc cap nhat).
+      if(g_fastOffUntil == 0) Print("OceanRelay: Gateway chua ho tro hoi nhanh (/v1/poll), dung nhip ping ", MathMax(1, InpPingSec), " giay");
+      g_fastOffUntil = now + 300000;
+      return;
+     }
+   if(code != 200)
+     {
+      // Loi/het thoi gian: gian nhip hoi nhanh (toi da 5 giay); ping day du van chay va bao loi nhu cu.
+      g_fastFail++;
+      g_nextFastMs = now + (ulong)MathMin(5000, (int)MathMax(50, InpFastPollMs) * (1 << (int)MathMin(g_fastFail, 5)));
+      return;
+     }
+   if(g_fastFail >= 3 || g_fastOffUntil > 0) Print("OceanRelay: hoi nhanh hoat dong (moi ", MathMax(50, MathMin(1000, InpFastPollMs)), " ms)");
+   g_fastFail = 0;
+   g_fastOffUntil = 0;
+   g_nextFastMs = 0;
+   if(sentAcks != "" && StringFind(g_acks, sentAcks) == 0) g_acks = StringSubstr(g_acks, StringLen(sentAcks));
+   if(StringLen(g_acks) > 0 && StringGetCharacter(g_acks, 0) == ',') g_acks = StringSubstr(g_acks, 1);
+   string text = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
+   // "F|1" = Gateway vua hoi Server: noi dung day du nhu /v1/ping (ke ca trang thai tat tu xa R|0). "F|0" = khong co gi moi.
+   if(StringFind(text, "OK\nF|1") == 0) { HandleResponse(text); UpdateComment(true); }
   }
 
 //+------------------------------------------------------------------+
@@ -1341,7 +1470,9 @@ string MakeupRedeliver(ulong id, string side, string symbol, double entry, doubl
    RetryJob j;
    j.id = id; j.buy = buy; j.symbol = sym; j.entry = entry; j.sl = sl; j.tp1 = tp1; j.tp2 = tp2; j.tp3 = tp3;
    j.n = rv_InpTP3Only ? 1 : 3;
-   j.lot = NormVol(sym, rv_InpTP3Only ? rv_InpLotPerOrder * 3 : rv_InpLotPerOrder);
+   string lw = "";
+   j.lot = LegLot(sym, buy, entry, sl, j.n, lw); // QUAN LY VON: tinh lai theo von hien tai
+   if(j.lot <= 0) return lw;
    j.seq = seq; j.seqDay = day; j.marked = true;
    j.doneMask = 0; j.dropMask = 0; j.pendMask = 0; j.tries = 0; j.lastRc = 0; j.why = "";
    j.deadlineMs = 0; j.nextMs = 0;
@@ -1456,7 +1587,204 @@ string BuildCfg()
    s += CfgKv("InpNewsFed", B01(rv_InpNewsFed));
    s += CfgKv("InpNewsNFP", B01(rv_InpNewsNFP));
    s += CfgKv("InpNewsAllHigh", B01(rv_InpNewsAllHigh));
+   s += CfgKv("InpRiskPercent", DoubleToString(rv_InpRiskPercent, 2));
+   s += CfgKv("InpRiskBase", IntegerToString(rv_InpRiskBase));
+   s += CfgKv("InpRiskUseMinLot", B01(rv_InpRiskUseMinLot));
+   s += CfgKv("InpRiskFallback", IntegerToString(rv_InpRiskFallback));
+   s += CfgKv("InpDailyLossPct", DoubleToString(rv_InpDailyLossPct, 2));
+   s += CfgKv("InpDailyLossMoney", DoubleToString(rv_InpDailyLossMoney, 2));
+   s += CfgKv("InpDayStartHour", IntegerToString(rv_InpDayStartHour));
+   s += CfgKv("InpDailyLossCloseAll", B01(rv_InpDailyLossCloseAll));
+   s += CfgKv("DailyLoss", DoubleToString(g_dlLoss, 2));   // trang thai (khong phai input): dang lo trong ngay
+   s += CfgKv("DailyLimit", DoubleToString(g_dlLimit, 2)); // gioi han dang ap (0 = khong bat)
+   s += CfgKv("DailyStop", B01(g_dlStop));                 // 1 = dang ngung vao lenh vi lo trong ngay
    return s;
+  }
+
+//+------------------------------------------------------------------+
+//| QUAN LY VON (v0.8.0, mac dinh TAT)                               |
+//| 1) LOT THEO % RUI RO (InpRiskPercent > 0):                       |
+//|    lot MOI CHAN = (Balance|Equity x %) / (lo cua 1 lot khi cham  |
+//|    SL) / so chan (3, hoac 1 neu InpTP3Only), lam tron XUONG theo |
+//|    buoc lot cua san, kep lot toi da. Lo/lot: OrderCalcProfit (san|
+//|    tu quy doi tien), du phong = khoang SL / tick size x tick     |
+//|    value (loss). Gia vao = phia XA SL hon giua Entry va gia hien |
+//|    tai. Tai khoan cent (XAUUSDc...): balance va gia tri tick cung |
+//|    tinh theo cent nen lot tu dung. Khong tinh commission.        |
+//|    InpMaxTotalLots van ap nhu cu.                                |
+//| 2) GIOI HAN LO TRONG NGAY (TOAN tai khoan, gio san):             |
+//|    lo = -(lai/lo da dong tu dau ngay + lai/lo dang chay). Cham   |
+//|    gioi han thi NGUNG vao lenh moi (tin hieu, thu lai, bu lenh:  |
+//|    ack daily_stop) toi moc InpDayStartHour hom sau, huy lenh cho |
+//|    cua EA, va dong vi the cua EA neu InpDailyLossCloseAll. Chot  |
+//|    luu o Global Variable nen khoi dong lai van giu. Nang gioi han|
+//|    cao hon muc luc cham (hoac tat ca 2 nguong) thi bo chot.      |
+//| Ban tham chieu bang TypeScript + vi du so: src/shared/risk.ts,   |
+//| docs/ea/RISK.md.                                                 |
+//+------------------------------------------------------------------+
+int VolDigits(double st) { if(st >= 1) return 0; if(st >= 0.1) return 1; if(st >= 0.01) return 2; return 3; }
+
+// Lo (tien tai khoan, > 0) cua 1 lot khi gia chay tu `open` toi `sl`. 0 = khong tinh duoc.
+double LossPerLot(string sym, bool buy, double open, double sl)
+  {
+   if(open <= 0 || sl <= 0 || MathAbs(open - sl) <= 0) return 0;
+   double p = 0;
+   if(OrderCalcProfit(buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, sym, 1.0, open, sl, p) && p < 0) return -p;
+   double ts = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   double tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tv <= 0) tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   if(ts <= 0 || tv <= 0) return 0;
+   return MathAbs(open - sl) / ts * tv;
+  }
+
+// Lot MOI CHAN cua tin hieu. InpRiskPercent = 0: lot co dinh y nhu cu. Tra 0 = bo tin hieu, why = ma ack (risk_lot_small | risk_calc).
+double LegLot(string sym, bool buy, double entry, double sl, int n, string &why)
+  {
+   why = "";
+   double fixedLot = NormVol(sym, rv_InpTP3Only ? rv_InpLotPerOrder * 3 : rv_InpLotPerOrder);
+   if(rv_InpRiskPercent <= 0) return fixedLot;
+   if(n < 1) n = 1;
+   double base = (rv_InpRiskBase == 1) ? AccountInfoDouble(ACCOUNT_EQUITY) : AccountInfoDouble(ACCOUNT_BALANCE);
+   double money = base * rv_InpRiskPercent / 100.0;
+   double px = buy ? SymbolInfoDouble(sym, SYMBOL_ASK) : SymbolInfoDouble(sym, SYMBOL_BID);
+   double open = (px > 0) ? (buy ? MathMax(entry, px) : MathMin(entry, px)) : entry;
+   double lpl = LossPerLot(sym, buy, open, sl);
+   if(money <= 0 || lpl <= 0)
+     {
+      if(rv_InpRiskFallback == 1) { why = "risk_calc"; Print("OceanRelay: khong tinh duoc lot theo rui ro cho ", sym, " -> bo tin hieu (InpRiskFallback=1)"); return 0; }
+      Print("OceanRelay: khong tinh duoc lot theo rui ro cho ", sym, " -> dung lot co dinh ", DoubleToString(fixedLot, 2));
+      return fixedLot;
+     }
+   double mn = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN), mx = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX), st = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   if(st <= 0) st = 0.01;
+   double raw = money / lpl / n;
+   double lot = MathFloor(raw / st + 1e-9) * st;
+   if(mx > 0 && lot > mx) lot = mx;
+   lot = NormalizeDouble(lot, VolDigits(st));
+   if(lot <= 0 || lot < mn - 1e-9)
+     {
+      if(!rv_InpRiskUseMinLot)
+        {
+         why = "risk_lot_small";
+         Print("OceanRelay: lot theo rui ro ", DoubleToString(raw, 4), "/chan < lot toi thieu ", DoubleToString(mn, 2), " cua ", sym, " -> bo tin hieu (InpRiskUseMinLot=false)");
+         return 0;
+        }
+      lot = NormalizeDouble(mn, VolDigits(st));
+     }
+   Print("OceanRelay: lot theo rui ro ", DoubleToString(rv_InpRiskPercent, 2), "% ", rv_InpRiskBase == 1 ? "Equity" : "Balance", " = ", DoubleToString(money, 2),
+         " | lo/lot ", DoubleToString(lpl, 2), " | ", n, " chan x ", DoubleToString(lot, VolDigits(st)), " lot (rui ro that ", DoubleToString(lot * n * lpl, 2), ")");
+   return lot;
+  }
+
+datetime DlDayStart(datetime now)
+  {
+   long h = (long)MathMax(0, MathMin(23, rv_InpDayStartHour)) * 3600;
+   return (datetime)((((long)now - h) / 86400) * 86400 + h);
+  }
+string DlGv()  { return "OCEANDLS_" + LoginStr(); } // = ngay (yyyymmdd cua moc dau ngay) da cham gioi han
+string DlGvL() { return "OCEANDLL_" + LoginStr(); } // = gioi han luc cham
+
+// Moi giay (goi tu EntryBlocked): tinh lo trong ngay, chot khi cham gioi han, bao Server khi trang thai doi.
+void DailyLossEval()
+  {
+   ulong t = GetTickCount64();
+   if(t < g_dlNextMs) return;
+   g_dlNextMs = t + 1000;
+   bool was = g_dlStop;
+   if(rv_InpDailyLossPct <= 0 && rv_InpDailyLossMoney <= 0)
+     {
+      g_dlStop = false; g_dlLoss = 0; g_dlLimit = 0;
+      if(was) { g_pingN = 0; Print("OceanRelay: da tat gioi han lo trong ngay -> duoc vao lenh tro lai"); }
+      return;
+     }
+   datetime now = TimeTradeServer();
+   datetime ds = DlDayStart(now);
+   int today = DayOf(ds);
+   double closed = 0;
+   if(HistorySelect(ds, now + 60))
+     {
+      for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0) continue;
+         long ty = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(ty != DEAL_TYPE_BUY && ty != DEAL_TYPE_SELL) continue; // bo nap/rut, credit, bonus...
+         if((datetime)HistoryDealGetInteger(d, DEAL_TIME) < ds) continue;
+         closed += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
+        }
+     }
+   double fl = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PositionSelectByTicket(tk)) continue;
+      fl += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+     }
+   double startBal = AccountInfoDouble(ACCOUNT_BALANCE) - closed;
+   double pnl = closed + fl;
+   g_dlLoss = (pnl < 0) ? -pnl : 0;
+   double lim = 0;
+   if(rv_InpDailyLossPct > 0 && startBal > 0) lim = startBal * rv_InpDailyLossPct / 100.0;
+   if(rv_InpDailyLossMoney > 0 && (lim == 0 || rv_InpDailyLossMoney < lim)) lim = rv_InpDailyLossMoney;
+   g_dlLimit = lim;
+   bool latched = lim > 0 && GlobalVariableCheck(DlGv()) && (int)GlobalVariableGet(DlGv()) == today
+                  && GlobalVariableCheck(DlGvL()) && lim <= GlobalVariableGet(DlGvL()) + 1e-9;
+   if(!latched && lim > 0 && g_dlLoss >= lim - 1e-9)
+     {
+      GlobalVariableSet(DlGv(), (double)today);
+      GlobalVariableSet(DlGvL(), lim);
+      latched = true;
+      Print("OceanRelay: CHAM GIOI HAN LO TRONG NGAY: lo ", DoubleToString(g_dlLoss, 2), " >= ", DoubleToString(lim, 2),
+            " -> NGUNG VAO LENH MOI toi ", IntegerToString(rv_InpDayStartHour), ":00 gio san ngay mai", rv_InpDailyLossCloseAll ? ", dong het vi the cua EA" : "");
+     }
+   g_dlStop = latched;
+   if(g_dlStop != was)
+     {
+      g_pingN = 0; // bao Server/Worker ngay o nhip ping ke tiep (cfg= co DailyStop)
+      if(!g_dlStop) Print("OceanRelay: het ngung vi lo trong ngay (sang ngay moi hoac da doi gioi han) -> duoc vao lenh tro lai");
+     }
+   if(g_dlStop) DailyStopCleanup();
+  }
+
+// Dang ngung vi lo trong ngay: huy lenh cho cua EA (se thanh lenh moi khi khop) va dong vi the cua EA neu bat. Toi da 5 giay/lan.
+void DailyStopCleanup()
+  {
+   ulong t = GetTickCount64();
+   if(t < g_dlCleanMs) return;
+   g_dlCleanMs = t + 5000;
+   if(!InpAllowTrading || !TerminalInfoInteger(TERMINAL_CONNECTED)) return;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = OrderGetTicket(i);
+      if(tk == 0 || OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if(!IsPendingType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE))) continue;
+      if(g_trade.OrderDelete(tk)) { GlobalVariableDel(PxGv(tk)); Print("OceanRelay: huy lenh cho ", tk, " (ngung vi lo trong ngay)"); }
+      else Print("OceanRelay: KHONG huy duoc lenh cho ", tk, " retcode=", g_trade.ResultRetcode());
+     }
+   if(!rv_InpDailyLossCloseAll) return;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PositionSelectByTicket(tk) || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(g_trade.PositionClose(tk)) Print("OceanRelay: dong vi the ", tk, " (cham gioi han lo trong ngay)");
+      else Print("OceanRelay: KHONG dong duoc vi the ", tk, " retcode=", g_trade.ResultRetcode(), " -> thu lai sau 5 giay");
+     }
+  }
+
+// "" = khong ngung; khac "" = ly do (EntryBlocked tra "daily_stop").
+string DailyStopText()
+  {
+   DailyLossEval();
+   if(!g_dlStop) return "";
+   return "lo trong ngay " + DoubleToString(g_dlLoss, 2) + " >= gioi han " + DoubleToString(g_dlLimit, 2) + " (toi " + IntegerToString(rv_InpDayStartHour) + ":00 gio san)";
+  }
+
+string RiskLabel()
+  {
+   string l = rv_InpRiskPercent > 0 ? DoubleToString(rv_InpRiskPercent, 2) + "% " + (rv_InpRiskBase == 1 ? "Equity" : "Balance") : "lot co dinh " + DoubleToString(rv_InpLotPerOrder, 2);
+   string d = (rv_InpDailyLossPct <= 0 && rv_InpDailyLossMoney <= 0) ? "TAT"
+              : DoubleToString(g_dlLoss, 2) + "/" + DoubleToString(g_dlLimit, 2) + (g_dlStop ? " DA NGUNG VAO LENH" : "");
+   return "Lot: " + l + " | Lo ngay: " + d;
   }
 
 //+------------------------------------------------------------------+
@@ -1495,7 +1823,9 @@ string OnEntrySignal(ulong id, string side, string symbol, string tf, double ent
    RetryJob j;
    j.id = id; j.buy = buy; j.symbol = symbol; j.entry = entry; j.sl = sl; j.tp1 = tp1; j.tp2 = tp2; j.tp3 = tp3;
    j.n = rv_InpTP3Only ? 1 : 3;
-   j.lot = NormVol(symbol, rv_InpTP3Only ? rv_InpLotPerOrder * 3 : rv_InpLotPerOrder);
+   string lw = "";
+   j.lot = LegLot(symbol, buy, entry, sl, j.n, lw); // QUAN LY VON: lot co dinh (nhu cu) hoac theo % rui ro
+   if(j.lot <= 0) return lw;
    if(TotalExposureLots() + j.lot * j.n > rv_InpMaxTotalLots + 1e-9) { Print("OceanRelay: bo #", id, " vuot InpMaxTotalLots"); return "max_lots"; }
    j.seq = 0; j.seqDay = 0; j.marked = false; j.doneMask = 0; j.dropMask = 0; j.pendMask = 0; j.tries = 0; j.lastRc = 0; j.why = "";
    j.recv = TimeTradeServer() - (datetime)ageSec;
@@ -1940,6 +2270,7 @@ void UpdateComment(bool ok)
             "BreakEven: ", BeLabel(), "\n",
             "SL->TP1 (sau TP2): ", T1Label(), "\n",
             "Bu lenh: ", MakeupLabel(), "\n",
+            "Quan ly von: ", RiskLabel(), "\n",
             BlockLabel(), "\n",
             "Tin hieu cuoi: ", g_last);
 }

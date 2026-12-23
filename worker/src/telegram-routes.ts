@@ -13,7 +13,17 @@ export const defaultTgResolver: TgResolver = {
     const out: TgRoute[] = []
     for (const r of list) {
       if (!r?.chat || !r.bot || !TOKEN_RE.test(r.bot.token) || !CHAT_RE.test(r.chat.chat_id)) continue
-      out.push({ group: r.chat.id, chat: r.chat.chat_id, thread: null, token: r.bot.token, reply: r.chat.reply_prev !== false, symbols: [] })
+      out.push({
+        group: r.chat.id,
+        chat: r.chat.chat_id,
+        thread: null,
+        token: r.bot.token,
+        reply: r.chat.reply_prev !== false,
+        symbols: [],
+        needEntry: r.chat.need_entry !== false,
+        ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
+        ...(r.fmt ? { fmt: r.fmt } : {}),
+      })
     }
     return out
   },

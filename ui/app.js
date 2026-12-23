@@ -1,6 +1,13 @@
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 const fmt=n=>n===null||n===undefined?'–':Number(n).toLocaleString('en-US',{maximumFractionDigits:5});
+// Độ trễ: 850ms, 1.2s, 75s (khớp fmtMs ở src/shared/latency.ts).
+const ms=v=>v===null||v===undefined?'–':Math.abs(v)<1000?Math.round(v)+'ms':Math.abs(v)<10000?(v/1000).toFixed(1)+'s':Math.round(v/1000)+'s';
+const q2=q=>q&&q.n?ms(q.p50)+' / '+ms(q.p95):'–';
+function latLine(l){if(!l)return null;const p=[];
+  if(l.wv_ms!==null&&l.wv_ms!==undefined)p.push('Worker→VPS ≈'+ms(Math.max(0,l.wv_ms)));else if(l.via==='pull')p.push('VPS kéo bù');
+  if(l.ea_ms!==null)p.push('EA nhận +'+ms(l.ea_ms));if(l.fill_ms!==null)p.push('EA báo vào lệnh +'+ms(l.fill_ms));
+  return p.length?el('div','del lat','Độ trễ: '+p.join(' · ')):null}
 const ago=s=>s<60?s+'s':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';
 function lv(label,val,cls){const d=el('div',cls);d.append(el('small','',label),el('span','',fmt(val)));return d}
 function signalCard(s,now){
@@ -14,10 +21,11 @@ function signalCard(s,now){
     if(s.rr)c.append(el('div','del','R:R theo TP3 ≈ 1 : '+s.rr.toFixed(2)))}
   else if(s.kind==='update'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP',s.tp,'tp'));c.append(g)}
   else{c.append(el('div','del','Lý do: '+(s.note||'')));c.append(el('div','raw',s.raw))}
+  if(s.kind!=='unknown'){const L=latLine(s.lat);if(L)c.append(L)}
   if(s.kind!=='unknown'){const d=s.deliveries.length?'Terminal: '+s.deliveries.map(x=>x.tid+' → '+x.result).join(' · '):(s.expired?'Quá hạn, không giao cho EA':'Chưa terminal nào nhận');c.append(el('div','del',d))}
   return c}
 const ON=v=>v==='1'||v==='true';
-const SETUP_LABELS=[['InpAllowTrading','Đánh lệnh (công tắc tổng)','b'],['InpLotPerOrder','Lot mỗi lệnh'],['InpMaxTotalLots','Tổng lot tối đa'],['InpTP3Only','Chỉ 1 lệnh TP3','b'],['InpMaxAgeSec','Bỏ tín hiệu cũ hơn (s)'],['InpMaxDevPips','Sai số giá cho phép (pip)'],['InpMaxDevPoints','Sai số giá cho phép (point)'],['InpSlippagePts','Trượt giá tối đa (point)'],['InpCloseBadFill','Đóng lệnh khớp lệch','b'],['InpRetrySec','Thử lại mỗi (s)'],['InpRetryMaxSec','Thử lại tối đa (s)'],['InpMakeupEnable','Bù lệnh','b'],['InpMakeupExpirySec','Hạn bù / lệnh chờ (s)'],['InpBEEnable','BreakEven','b'],['InpBETrigger','Kích hoạt BreakEven',v=>'Sau TP'+v],['InpBEOffset','Khoảng cách BE (N)'],['InpBEUnit','Đơn vị N',v=>v==='1'?'pip':'giá'],['InpBELockProfit','BE khóa lãi','b'],['InpUsePauseFilter','Lọc giờ ngừng vào lệnh','b'],['InpUseNewsFilter','Lọc tin mạnh','b'],['InpNewsBeforeMin','Ngừng trước tin (phút)'],['InpNewsAfterMin','Ngừng sau tin (phút)'],['InpMagic','Magic'],['InpComment','Comment']];
+const SETUP_LABELS=[['InpAllowTrading','Đánh lệnh (công tắc tổng)','b'],['InpLotPerOrder','Lot mỗi lệnh'],['InpMaxTotalLots','Tổng lot tối đa'],['InpTP3Only','Chỉ 1 lệnh TP3','b'],['InpMaxAgeSec','Bỏ tín hiệu cũ hơn (s)'],['InpMaxDevPips','Sai số giá cho phép (pip)'],['InpMaxDevPoints','Sai số giá cho phép (point)'],['InpSlippagePts','Trượt giá tối đa (point)'],['InpCloseBadFill','Đóng lệnh khớp lệch','b'],['InpRetrySec','Thử lại mỗi (s)'],['InpRetryMaxSec','Thử lại tối đa (s)'],['InpMakeupEnable','Bù lệnh','b'],['InpMakeupExpirySec','Hạn bù / lệnh chờ (s)'],['InpBEEnable','BreakEven','b'],['InpBETrigger','Kích hoạt BreakEven',v=>'Sau TP'+v],['InpBEOffset','Khoảng cách BE (N)'],['InpBEUnit','Đơn vị N',v=>v==='1'?'pip':'giá'],['InpBELockProfit','BE khóa lãi','b'],['InpUsePauseFilter','Lọc giờ ngừng vào lệnh','b'],['InpUseNewsFilter','Lọc tin mạnh','b'],['InpNewsBeforeMin','Ngừng trước tin (phút)'],['InpNewsAfterMin','Ngừng sau tin (phút)'],['InpRiskPercent','% rủi ro mỗi tín hiệu',v=>Number(v)>0?v+'%':'TẮT (lot cố định)'],['InpRiskBase','Tính % rủi ro theo',v=>v==='1'?'Equity':'Balance'],['InpRiskUseMinLot','Lot quá nhỏ: vào lot tối thiểu','b'],['InpRiskFallback','Không tính được lot',v=>v==='1'?'bỏ tín hiệu':'dùng lot cố định'],['InpDailyLossPct','Lỗ tối đa trong ngày (%)',v=>Number(v)>0?v+'%':'TẮT'],['InpDailyLossMoney','Lỗ tối đa trong ngày (tiền)',v=>Number(v)>0?v:'TẮT'],['InpDayStartHour','Giờ bắt đầu ngày (giờ sàn)',v=>v+':00'],['InpDailyLossCloseAll','Chạm giới hạn: đóng hết lệnh EA','b'],['DailyLoss','Lỗ hôm nay'],['DailyLimit','Giới hạn lỗ hôm nay',v=>Number(v)>0?v:'không đặt'],['DailyStop','Ngừng vì lỗ trong ngày',v=>v==='1'?'ĐANG NGỪNG VÀO LỆNH':'không'],['InpMagic','Magic'],['InpComment','Comment']];
 const ORD_NAME={buylimit:'Buy Limit',buystop:'Buy Stop',selllimit:'Sell Limit',sellstop:'Sell Stop'};
 // --- Terminal MT5: lệnh mặc định THU GỌN, nhớ mở/gọn theo từng terminal (localStorage) ---
 const TUI_KEY='ocean.termui.v1';
@@ -36,6 +44,7 @@ function setupBlock(t,key){
   if(!S){box.append(el('div','del','EA chưa báo cấu hình (EA đời cũ): cập nhật EA lên bản mới để xem Setup và dùng bù lệnh.'));return box}
   const trading=ON(S.InpAllowTrading);
   const chips=el('div','chips');chips.append(chip('Đánh lệnh',trading),chip('BreakEven',trading&&ON(S.InpBEEnable)),chip('Bù lệnh',trading&&ON(S.InpMakeupEnable)));
+  if(S.InpRiskPercent!==undefined)chips.append(chip('Lot theo % rủi ro',Number(S.InpRiskPercent)>0),chip('Giới hạn lỗ ngày',Number(S.InpDailyLossPct)>0||Number(S.InpDailyLossMoney)>0));
   if(S.InpTP3Only!==undefined)chips.append(chip('Chỉ TP3',ON(S.InpTP3Only)));
   box.append(chips);
   const det=el('details','setup-det');det.append(el('summary','','Setup của terminal'));keepOpen(det,key,'setup');
@@ -56,12 +65,14 @@ function ordersBlock(t,key){
 function termCard(t,now){
   const key=t.key||t.tid;const c=el('div','card term'+(t.online?'':' off'));c.dataset.key=key;const r=el('div','row');r.append(el('span','dot'+(t.online?' on':'')),el('b','',t.login?('#'+t.login):t.tid),el('span','tf',t.server||''),el('span','time',t.online?'online':'mất '+ago(now-t.last_seen)));c.append(r);
   if(t.remote===false){const rc=el('div','chips');rc.append(chip('Nhận tín hiệu (bật/tắt từ xa)',false));c.append(rc)}
+  if(t.setup&&t.setup.DailyStop==='1'){const rc=el('div','chips');rc.append(el('span','chip off','ĐANG NGỪNG VÀO LỆNH: lỗ trong ngày đã chạm giới hạn (tự chạy lại khi sang ngày mới theo giờ sàn)'));c.append(rc)}
   if(t.remote_params){const rp=t.remote_params,rc=el('div','chips');rc.append(el('span','chip '+(rp.applied?'on':'off'),'Input do Worker đặt: '+rp.keys.length+' giá trị · '+(rp.applied?'EA đã áp':'chờ EA nhận')));c.append(rc);if(rp.keys.length)c.append(el('div','del','Đang ghi đè: '+rp.keys.join(', ')))}
   const m=el('div','metrics');for(const [k,v] of [['Balance',t.balance],['Equity',t.equity],['Margin',t.margin],['Free margin',t.free_margin]]){const d=el('div');d.append(el('small','',k),el('span','',fmt(v)));m.append(d)}c.append(m);
   const P=t.positions||[];if(P.length){const tb=el('table');const h=el('tr');for(const x of ['Ticket','Symbol','Loại','Lot','Giá mở','SL','TP','P/L'])h.append(el('th','',x));tb.append(h);
     for(const p of P){const tr=el('tr');tr.append(el('td','',p.ticket),el('td','',p.symbol),el('td','pos-'+p.side,p.side),el('td','',fmt(p.volume)),el('td','',fmt(p.open)),el('td','',fmt(p.sl)),el('td','',fmt(p.tp)),el('td',p.profit>=0?'pos-buy':'pos-sell',fmt(p.profit)));tb.append(tr)}c.append(fold(key,'pos',posSummary(P),tb))}
   else c.append(el('div','del','Không có lệnh đang mở'));
   c.append(ordersBlock(t,key));c.append(setupBlock(t,key));
+  if(t.lat&&(t.lat.ea.n||t.lat.fill.n))c.append(el('div','del lat','Độ trễ 24h (trung vị / p95): EA nhận '+q2(t.lat.ea)+' · EA báo vào lệnh '+q2(t.lat.fill)));
   c.append(el('div','del','EA '+(t.ea_ver||'?')));return c}
 // Cập nhật danh sách terminal TẠI CHỖ theo key ổn định: chỉ dựng lại thẻ có dữ liệu đổi, giữ thứ tự Server trả về,
 // giữ trạng thái mở/gọn và vị trí cuộn ngang của bảng (trước đây replaceChildren dựng lại toàn bộ mỗi 2 giây).
@@ -99,6 +110,15 @@ async function poll(){
       TP.textContent=t.state==='ok'?'Tunnel: thông':t.state==='down'?'Tunnel: đã rớt, đang tạo lại':'Tunnel: đang tạo…';
       TP.className='pill '+(t.state==='ok'?'ok':t.state==='down'?'bad':'')}
     else TP.hidden=true;
+    // Lệch giờ VPS ↔ Worker: cảnh báo từ 30 giây, đỏ từ 120 giây (chữ ký bị từ chối khi quá 300 giây).
+    const CK=$('clock'),ck=d.clock;
+    if(ck&&ck.level!=='ok'){const sec=Math.round(ck.skew_ms/1000);CK.hidden=false;CK.className='pill '+(ck.level==='alert'?'bad':'warn');
+      CK.textContent='Lệch giờ: VPS '+(sec>=0?'nhanh':'chậm')+' '+Math.abs(sec)+'s';
+      CK.title='Đồng hồ VPS lệch so với Worker. Quá 300 giây tín hiệu sẽ bị từ chối: đồng bộ giờ Windows (Settings → Time & language → Sync now).'}
+    else CK.hidden=true;
+    const LS=$('latSum'),ls=d.latency;
+    if(ls&&ls.n){LS.hidden=false;LS.textContent='Độ trễ 24h ('+ls.n+' tín hiệu, trung vị / p95): Worker→VPS '+q2(ls.wv)+' · VPS→EA nhận '+q2(ls.ea)+' · VPS→EA báo vào lệnh '+q2(ls.fill)}
+    else LS.hidden=true;
     const S=$('signals');S.replaceChildren(...(d.signals.length?d.signals.map(s=>signalCard(s,d.now)):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')]));
     renderTerms(d.terminals,d.now);
     if(window.onData)window.onData(info,d);

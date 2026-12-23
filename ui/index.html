@@ -15,6 +15,7 @@
   <div class="sp"></div>
   <span class="pill" id="worker" hidden></span>
   <span class="pill" id="tunnel" hidden></span>
+  <span class="pill" id="clock" hidden></span>
   <span class="pill" id="age"></span>
   <a class="btn ghost sm" id="setupBtn" href="#setup" hidden>⚙ Cài đặt</a>
 </header>
@@ -25,6 +26,7 @@
 <main id="app">
   <section>
     <h2>Tín hiệu</h2>
+    <div class="lat-sum" id="latSum" hidden></div>
     <div class="card logtools" id="logTools" hidden>
       <div class="row">
         <span class="hint" id="logInfo"></span>
@@ -131,15 +133,46 @@
         <input id="tgChatId" type="text" maxlength="64" spellcheck="false" placeholder="Chat ID: -100… hoặc @tên_kênh" aria-label="Chat ID">
         <select id="tgChatBot" aria-label="Bot của nhóm"></select>
         <label class="tg-inl"><input id="tgChatReply" type="checkbox" checked> Trả lời tin cũ</label>
+        <label class="tg-inl" title="Tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó"><input id="tgChatNeedEntry" type="checkbox" checked> Cần tin Entry làm mốc</label>
         <button class="btn primary sm" type="submit">Thêm nhóm</button>
       </form>
       <p class="hint">Lấy chat ID: thêm bot vào nhóm trước (kênh: thêm bot làm quản trị và bật quyền Đăng bài). Mở nhóm trên web.telegram.org/a, chat ID là phần sau dấu # trên thanh địa chỉ (supergroup và kênh có dạng -100…). Kênh công khai có thể nhập @tên_kênh. Ghi sai thì nút Kiểm tra sẽ báo. Nhóm thường được nâng lên supergroup thì đổi chat ID: bấm Kiểm tra là tự cập nhật.</p>
+      <h3 class="tg-h">Nhận diện loại thông báo (từ khóa)</h3>
+      <div id="tgFmt"></div>
       <div class="msg sm" id="tgMsg" role="status" aria-live="polite"></div>
+      <h3 class="tg-h">Cảnh báo hệ thống</h3>
+      <p class="hint">Bot báo vào nhóm bạn chọn khi VPS hoặc terminal mất liên lạc, Algo Trading bị tắt, hoặc gửi tín hiệu sang Telegram bị lỗi; báo thêm một tin khi đã hồi phục. Nên dùng một nhóm riêng cho quản trị. Sự cố chập chờn không báo lặp quá một lần mỗi 15 phút. Cấu hình tự đồng bộ với Worker.</p>
+      <div id="tgHealth"></div>
+      <div class="msg sm" id="hcMsg" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="updCard" hidden>
+      <h2>Cập nhật phần mềm</h2>
+      <ul class="checks" id="updStatus"></ul>
+      <label for="updHours">Tự kiểm tra bản mới trên GitHub</label>
+      <select id="updHours">
+        <option value="0">Tắt (chỉ kiểm khi bấm nút)</option>
+        <option value="1">Mỗi 1 giờ</option>
+        <option value="3">Mỗi 3 giờ</option>
+        <option value="6">Mỗi 6 giờ (mặc định)</option>
+        <option value="12">Mỗi 12 giờ</option>
+        <option value="24">Mỗi ngày</option>
+        <option value="168">Mỗi tuần</option>
+      </select>
+      <label class="tg-inl"><input id="updAuto" type="checkbox"> Tự cài khi có bản mới</label>
+      <p class="hint">Bộ cài chỉ được tải từ trang phát hành GitHub của dự án qua HTTPS và phải khớp SHA-256 trong SHA256SUMS.txt, sai là bỏ. Server cài lúc không có tín hiệu nào trong 1 phút, giữ nguyên mã kết nối, khóa, cài đặt và dữ liệu, rồi tự bật lại Server và Gateway (mất vài phút). Bản mới không chạy được thì tự quay lại bản cũ và không tự cài lại bản đó. Tắt ô "Tự cài" nếu chỉ muốn được báo rồi tự bấm Cập nhật ngay. Nhật ký: C:\ProgramData\OceanRelay\logs\update.log.</p>
+      <div class="actions">
+        <button class="btn ghost sm" id="btnUpdCheck" type="button">Kiểm tra ngay</button>
+        <button class="btn primary sm" id="btnUpdInstall" type="button" hidden>Cập nhật ngay</button>
+      </div>
+      <div class="msg sm" id="updMsg" role="status" aria-live="polite"></div>
     </section>
   </div>
 </main>
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
 <script src="/telegram.js"></script>
+<script src="/health.js"></script>
+<script src="/update.js"></script>
 </body>
 </html>

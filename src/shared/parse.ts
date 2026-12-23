@@ -57,6 +57,18 @@ const sideOf = (s: string): Side | null => {
   return null
 }
 
+/**
+ * Symbol trong alert có thể kèm tiền tố sàn/broker của TradingView (`OANDA:XAUUSD`, `FX:EURUSD`, `BINANCE:BTCUSDT` khi alert dùng
+ * `{{exchange}}:{{ticker}}`). Tiền tố không có ý nghĩa với EA: chỉ lấy phần sau dấu `:` cuối cùng, bỏ khoảng trắng, viết hoa.
+ * Làm ở đây (bộ đọc dùng chung cho Server và Worker) nên giao cho EA, lọc symbol, ánh xạ symbol, chống trùng và Telegram đều thấy symbol trần.
+ * Trước đây dấu `:` làm cả tín hiệu thành khuôn lạ (chỉ lưu, không giao).
+ */
+export function bareSymbol(field: string): string {
+  const t = field.trim()
+  const i = t.lastIndexOf(':')
+  return (i >= 0 ? t.slice(i + 1) : t).trim().toUpperCase()
+}
+
 /** Symbol/khung chỉ nhận ký tự an toàn (EA tách chuỗi bằng tìm ký tự, nên không cho ký tự lạ lọt qua). */
 const SAFE = /^[A-Za-z0-9._#@+-]{1,32}$/
 
@@ -73,7 +85,7 @@ export function parseAlert(body: string): Parsed {
   const entryMatch = /^(BUY|SELL)\s+ENTRY$/i.exec(second)
   if (entryMatch) {
     const side = sideOf(entryMatch[1] as string) as Side
-    const symbol = (fields[2] as string).toUpperCase()
+    const symbol = bareSymbol(fields[2] as string)
     const tf = (fields[3] as string).toUpperCase()
     if (!SAFE.test(symbol) || !SAFE.test(tf)) return { kind: 'unknown', reason: 'symbol/khung có ký tự lạ' }
     const v = labeled(fields.slice(4))
@@ -91,7 +103,7 @@ export function parseAlert(body: string): Parsed {
   const side = sideOf(second)
   if (side && fields.length >= 7) {
     const status = fields[2] as string
-    const symbol = (fields[3] as string).toUpperCase()
+    const symbol = bareSymbol(fields[3] as string)
     const tf = (fields[4] as string).toUpperCase()
     if (!SAFE.test(symbol) || !SAFE.test(tf)) return { kind: 'unknown', reason: 'symbol/khung có ký tự lạ' }
     const v = labeled(fields.slice(5))

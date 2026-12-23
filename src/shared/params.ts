@@ -10,6 +10,7 @@
  *  - Ghi đè là tập con: khóa không có trong bộ ghi đè thì EA dùng đúng input người dùng đặt trên EA.
  */
 
+import { DAILY_STOP_KEY } from './risk'
 import { type SymbolList, sanitizeSymbols } from './symbols'
 
 export type ParamType = 'bool' | 'int' | 'num'
@@ -36,6 +37,7 @@ export const G_BE = 'BreakEven'
 export const G_MAKEUP = 'Bù lệnh'
 export const G_TIME = 'Lọc giờ'
 export const G_NEWS = 'Lọc tin'
+export const G_RISK = 'Quản lý vốn'
 
 export const REMOTE_PARAMS: readonly ParamSpec[] = [
   n('InpLotPerOrder', 0.01, 100, G_ORDER, 'Lot mỗi lệnh'),
@@ -77,6 +79,15 @@ export const REMOTE_PARAMS: readonly ParamSpec[] = [
   b('InpNewsFed', G_NEWS, 'Tin Fed'),
   b('InpNewsNFP', G_NEWS, 'Tin NFP'),
   b('InpNewsAllHigh', G_NEWS, 'Mọi tin ảnh hưởng cao'),
+  // Lot theo % rủi ro + giới hạn lỗ trong ngày (EA MT5 0.8.0 / MT4 0.7.0). Mặc định TẮT: InpRiskPercent = 0 thì EA dùng lot cố định như cũ.
+  n('InpRiskPercent', 0, 20, G_RISK, '% rủi ro mỗi tín hiệu (0 = lot cố định)'),
+  i('InpRiskBase', 0, 1, G_RISK, 'Tính % theo', [{ value: 0, label: 'Balance' }, { value: 1, label: 'Equity' }]),
+  b('InpRiskUseMinLot', G_RISK, 'Lot tính ra quá nhỏ: vẫn vào lot tối thiểu'),
+  i('InpRiskFallback', 0, 1, G_RISK, 'Không tính được lot theo rủi ro', [{ value: 0, label: 'Dùng lot cố định' }, { value: 1, label: 'Bỏ tín hiệu' }]),
+  n('InpDailyLossPct', 0, 100, G_RISK, 'Lỗ tối đa trong ngày (% balance đầu ngày, 0 = tắt)'),
+  n('InpDailyLossMoney', 0, 100_000_000, G_RISK, 'Lỗ tối đa trong ngày (tiền tài khoản, 0 = tắt)'),
+  i('InpDayStartHour', 0, 23, G_RISK, 'Giờ bắt đầu ngày (giờ sàn)'),
+  b('InpDailyLossCloseAll', G_RISK, 'Chạm giới hạn: đóng hết lệnh của EA'),
 ]
 
 const SPEC = new Map<string, ParamSpec>(REMOTE_PARAMS.map((p) => [p.key, p]))
@@ -215,7 +226,11 @@ export function validateParamsLine(line: string): string | null {
   return line
 }
 
-/** Tập con khóa tuỳ chỉnh được từ bản setup mà EA báo (để gửi lên Worker: không lộ khóa khác). */
+/**
+ * Tập con khóa tuỳ chỉnh được từ bản setup mà EA báo (để gửi lên Worker: không lộ khóa khác), cộng một khóa trạng thái
+ * `DailyStop=0|1` (EA đang ngừng vào lệnh vì lỗ trong ngày chạm giới hạn). Chỉ chuyển cờ này, KHÔNG chuyển số tiền lỗ
+ * (đổi liên tục, sẽ làm Server báo Worker mỗi nhịp cfg và tốn request).
+ */
 export function pickSetup(setup: Record<string, string> | null | undefined): Record<string, string> {
   const out: Record<string, string> = {}
   if (!setup) return out
@@ -225,5 +240,7 @@ export function pickSetup(setup: Record<string, string> | null | undefined): Rec
     const c = checkParam(p, raw)
     if (c !== null) out[p.key] = formatParam(p, c)
   }
+  const ds = setup[DAILY_STOP_KEY]
+  if (ds === '0' || ds === '1') out[DAILY_STOP_KEY] = ds
   return out
 }

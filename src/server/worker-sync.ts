@@ -1,8 +1,10 @@
+import { type LatItem, estimateSkew } from '../shared/latency'
 import { type ParamsItem, sanitizeParamsItems } from '../shared/params'
 import { type AccountReport, type SwitchItem, sanitizeSwitchItems } from '../shared/switch'
 import type { Logger } from './log'
 
-export type WorkerItem = { wid: number; age: number; raw: string }
+/** `wt` = ms Unix (giờ Worker) lúc Worker nhận webhook; chỉ có khi Worker đẩy (Worker bản mới). */
+export type WorkerItem = { wid: number; age: number; raw: string; wt?: number | null }
 export type IngestResult = 'new' | 'dup' | 'bad'
 
 export type WorkerSyncOptions = {
@@ -23,6 +25,10 @@ export type WorkerSyncOptions = {
     accounts?: () => AccountReport[]
     /** Mỗi lần kéo bù thành công: đưa phản hồi của Worker cho phần khác (Telegram đọc `tg_rev`). */
     onPull?: (data: Record<string, unknown>) => void
+    /** Ước lượng lệch giờ (giờ VPS − giờ Worker, ms) đo ở mỗi lần kéo bù. */
+    onSkew?: (vpsMinusWorkerMs: number) => void
+    /** Số đo độ trễ phía EA chờ báo Worker: gửi kèm /api/ack (không tốn request riêng). */
+    latReport?: () => LatItem[]
     fetchFn?: typeof fetch
     clock?: () => number
     /** Chỉ để kiểm thử: các mốc thử lại báo địa chỉ (giây). */
@@ -251,6 +257,7 @@ export class WorkerSync {
 
     async pullOnce(): Promise<boolean> {
         let res: Response
+        const sentMs = Date.now()
         try {
             res = await this.f(`${this.o.workerUrl}/api/pull`, { headers: this.headers(), signal: AbortSignal.timeout(REQ_TIMEOUT_MS) })
         } catch (e) {
@@ -267,12 +274,22 @@ export class WorkerSync {
             this.o.log.warn(`worker: ${this.lastError}`)
             return false
         }
-        let data: { items?: unknown; tunnel?: unknown; poll?: unknown; switches?: unknown; params?: unknown }
+        let data: { items?: unknown; tunnel?: unknown; poll?: unknown; switches?: unknown; params?: unknown; now?: unknown; now_ms?: unknown }
         try {
-            data = (await res.json()) as { items?: unknown; tunnel?: unknown; poll?: unknown; switches?: unknown; params?: unknown }
+            data = (await res.json()) as typeof data
         } catch {
             this.lastError = 'Worker trả dữ liệu không đọc được'
             return false
+        }
+        // Lệch giờ: Worker bản mới trả now_ms (ms); Worker cũ chỉ có `now` (giây) thì vẫn ước lượng được, sai số ±1 giây (đủ để cảnh báo 30 giây).
+        const remoteMs = typeof data.now_ms === 'number' ? data.now_ms : typeof data.now === 'number' ? data.now * 1000 + 500 : null
+        const sk = estimateSkew(sentMs, Date.now(), remoteMs)
+        if (sk !== null) {
+            try {
+                this.o.onSkew?.(-sk)
+            } catch {
+                /* chỉ là số đo */
+            }
         }
         this.lastPollOk = this.now
         this.lastError = ''
@@ -316,11 +333,17 @@ export class WorkerSync {
             done.push(it.wid as number)
         }
         if (done.length > 0) {
+            let lat: LatItem[] = []
+            try {
+                lat = this.o.latReport?.() ?? []
+            } catch {
+                lat = []
+            }
             try {
                 const r = await this.f(`${this.o.workerUrl}/api/ack`, {
                     method: 'POST',
                     headers: this.headers(),
-                    body: JSON.stringify({ ids: done }),
+                    body: JSON.stringify(lat.length > 0 ? { ids: done, lat } : { ids: done }),
                     signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
                 })
                 await r.body?.cancel()

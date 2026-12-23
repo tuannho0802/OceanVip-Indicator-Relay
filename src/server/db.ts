@@ -79,7 +79,7 @@ export type ParamsRow = {
 export type PurgeSpec = { kind: 'older'; days: number } | { kind: 'all' }
 export type PurgeResult = { deleted: number; kept_fresh: number }
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `CREATE TABLE signals (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      received_at INTEGER NOT NULL,
@@ -181,9 +181,12 @@ export class Store {
       if (same) return { duplicateOf: same.id }
     }
     if (dedupe) {
+      // Cửa sổ chống trùng tính quanh GIỜ NHẬN của chính tín hiệu này (giờ Worker nhận, khi đến từ Worker), không phải giờ Server xử lý:
+      // tín hiệu kéo bù muộn (VPS sập quá dedupeSec) mà TradingView bắn hai lần vẫn chỉ thành một dòng.
+      const ref = ext ? ext.receivedAt : now
       const dup = this.db
-        .prepare('SELECT id FROM signals WHERE dedupe = ? AND received_at >= ? ORDER BY id DESC LIMIT 1')
-        .get(dedupe, now - dedupeSec) as { id: number } | undefined
+        .prepare('SELECT id FROM signals WHERE dedupe = ? AND received_at >= ? AND received_at <= ? ORDER BY id DESC LIMIT 1')
+        .get(dedupe, ref - dedupeSec, ref + dedupeSec) as { id: number } | undefined
       if (dup) return { duplicateOf: dup.id }
     }
     const q = p.kind === 'entry' ? p : null

@@ -9,8 +9,11 @@ MT4 báo `err=5200` nếu `InpGateway` có cổng (`http://127.0.0.1:47860`). D�
 - Mặc định `InpAllowTrading=false`: chỉ ping, hiển thị tín hiệu, ack `trading_off`.
 - Bật: với mỗi `S|…` mở 3 lệnh thị trường cùng SL, TP1/TP2/TP3 (hoặc 1 lệnh lot×3 với TP3 nếu `InpTP3Only`).
 
+## Quản lý vốn (MT5 0.8.0 / MT4 0.7.0, mặc định TẮT)
+Lot theo % rủi ro tính từ khoảng SL (`InpRiskPercent`, chia đều cho 3 chân, làm tròn xuống theo bước lot) và giới hạn lỗ trong ngày theo giờ sàn (`InpDailyLossPct` / `InpDailyLossMoney`, chạm thì ngừng vào lệnh mới tới hết ngày, ack `daily_stop`). Chi tiết, ví dụ có số (kể cả tài khoản cent `XAUUSDc`): [RISK.md](RISK.md).
+
 ## Thứ tự kiểm tra trước khi đặt lệnh
-Công tắc & Algo Trading → tuổi (`InpMaxAgeSec`) → symbol → thứ tự mức (SL < Entry < TP1 ≤ TP2 ≤ TP3 với lệnh mua) → tổng lot (`InpMaxTotalLots`) → **mỗi lượt vào lệnh** (xem mục dưới): kết nối máy chủ giao dịch → giá mới lệch Entry ≤ `InpMaxDevPips` → SL/TP đúng phía theo giá thật → stops level → **ghi id vào Global Variable** → gửi từng lệnh. Mỗi nhánh chặn trả mã ack riêng (xem [PROTOCOL.md](../PROTOCOL.md)).
+Công tắc & Algo Trading → **giới hạn lỗ trong ngày** → lọc giờ/tin → tuổi (`InpMaxAgeSec`) → symbol → thứ tự mức (SL < Entry < TP1 ≤ TP2 ≤ TP3 với lệnh mua) → **lot (cố định hoặc theo % rủi ro)** → tổng lot (`InpMaxTotalLots`) → **mỗi lượt vào lệnh** (xem mục dưới): kết nối máy chủ giao dịch → giá mới lệch Entry ≤ `InpMaxDevPips` → SL/TP đúng phía theo giá thật → stops level → **ghi id vào Global Variable** → gửi từng lệnh. Mỗi nhánh chặn trả mã ack riêng (xem [PROTOCOL.md](../PROTOCOL.md)).
 
 ## Bật/tắt từ xa (MT5 v0.5.0 · MT4 v0.4.0)
 Admin/chủ VPS (hoặc người được cấp quyền) tắt một tài khoản MT trên tab **Bật/tắt EA** của Worker: Server ngừng giao tín hiệu cho tài khoản đó nên EA không vào lệnh mới; EA chỉ hiện dòng `NHAN TIN HIEU: TAT TU XA` trên biểu đồ (từ dòng `R|0` của Gateway). Không cần input mới. EA đời cũ vẫn bị chặn đúng vì việc chặn nằm ở Server.
@@ -47,6 +50,8 @@ Chân TP1/TP2/TP3 còn thiếu thì đặt **lệnh chờ Limit/Stop tại Entry
 **Chống mở lặp**: trước mỗi chân kiểm vị thế đang mở, lệnh chờ và lịch sử 1 giờ theo comment; số thứ tự lệnh lưu ở Global Variable `OCEANID_<login>_<id>`; kết quả cuối không còn thiếu ghi `OCEANFIN_<login>_<id>`. Tín hiệu do EA đời cũ xử lý (không có `OCEANID_`) **không bù**, tránh nhân đôi lệnh khi nâng cấp.
 
 **Ack**: `pending:P` (P chân đã đặt chờ), `opened:D+pending:P`, `partial:(D+P)/N_<lý do>` (lý do như `no_connection`, `makeup_expired`, `max_lots`, `failed_<mã>`...). Lý do là lỗi tạm thời thì Server giao lại sau ≥ 15 giây để bù tiếp.
+
+**Hỏi nhanh** (MT5 0.8.0 / MT4 0.7.0): timer chạy theo `InpFastPollMs` (mặc định 250 ms, `EventSetMillisecondTimer`; lỗi thì quay về `EventSetTimer(1)`). Mỗi nhịp, nếu chưa tới ping đầy đủ, EA gửi `/v1/poll` (chỉ login/server/tid/ack, timeout `InpFastTimeoutMs` 500 ms). Việc mỗi giây (lọc giờ/tin, thử lại, dọn lệnh bù, BreakEven, SL→TP1) vẫn chạy 1 lần/giây theo `g_nextSecMs`. Lỗi thì giãn nhịp hỏi nhanh (tối đa 5 giây); Gateway cũ trả 404 thì tạm tắt 5 phút. `InpFastPollMs=0` = như bản cũ.
 
 **Báo lên Server**: mỗi nhịp `ord=` (lệnh chờ: ticket,symbol,type,vol,price,sl,tp,còn lại giây), mỗi 10 nhịp `cfg=` (các input như lot, sai số, bật/tắt đánh lệnh/BreakEven/bù lệnh; không gồm địa chỉ Gateway hay Terminal ID). Giao diện hiện chip bật/tắt, bảng Setup và bảng lệnh chờ của từng terminal.
 

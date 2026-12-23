@@ -4,16 +4,18 @@ import {
   TG_DELIVERIES_KEEP_SEC,
   TG_MAX_AGE_SEC,
   TG_MESSAGES_KEEP_SEC,
+  TG_ENTRY_RECHECK_SEC,
+  TG_NO_ENTRY,
   TG_ORDER_WAIT_SEC,
   type TgOutcome,
   type TgRoute,
   backoffSec,
-  buildMessage,
   positionKeys,
   sendPayload,
   symbolAllowed,
   tgSend,
 } from '../shared/telegram-push'
+import { formatSignal } from '../shared/tg-format'
 import type { Logger } from './log'
 
 /**
@@ -65,7 +67,7 @@ type OutRow = {
   raw: string | null
 }
 
-type ClaimResult = { wid: number; chat: string; grant: boolean; state?: string; message_id?: number; reply_to?: number | null; retry_at?: number }
+type ClaimResult = { wid: number; chat: string; grant: boolean; state?: string; reason?: string; message_id?: number; reply_to?: number | null; retry_at?: number }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tg_outbox (
@@ -176,16 +178,43 @@ export class TelegramPush {
     setImmediate(() => void this.tick())
   }
 
-  private replyLocal(chat: string, signalId: number, pkey: string | null, pbase: string | null): number | null {
+  /**
+   * Mọi chat ID mà nhóm này từng dùng (nhóm lên siêu nhóm thì chat ID đổi, nhưng tin Entry cũ vẫn là mốc của lệnh đang chạy).
+   * Lấy từ các lượt giao cũ cùng nhóm (`grp`) và chat thật đã nhận tin (`sent_chat`).
+   */
+  private groupChats(r: { chat: string; grp: string }): string[] {
+    const rows = this.o.db.prepare('SELECT DISTINCT chat, sent_chat FROM tg_outbox WHERE grp = ? LIMIT 20').all(r.grp) as { chat: string; sent_chat: string | null }[]
+    const out = new Set<string>([r.chat])
+    for (const x of rows) {
+      out.add(x.chat)
+      if (x.sent_chat) out.add(x.sent_chat)
+    }
+    return [...out]
+  }
+
+  private replyLocal(r: { chat: string; grp: string }, signalId: number, pkey: string | null, pbase: string | null): number | null {
+    const chats = this.groupChats(r)
+    const q = chats.map(() => '?').join(',')
     if (pkey) {
-      const a = this.o.db.prepare('SELECT message_id FROM tg_messages WHERE chat = ? AND pkey = ? AND signal_id < ? ORDER BY signal_id DESC LIMIT 1').get(chat, pkey, signalId) as { message_id: number } | undefined
+      const a = this.o.db.prepare(`SELECT message_id FROM tg_messages WHERE chat IN (${q}) AND pkey = ? AND signal_id < ? ORDER BY signal_id DESC LIMIT 1`).get(...chats, pkey, signalId) as { message_id: number } | undefined
       if (a) return a.message_id
     }
     if (pbase) {
-      const b = this.o.db.prepare('SELECT message_id FROM tg_messages WHERE chat = ? AND pbase = ? AND signal_id < ? ORDER BY signal_id DESC LIMIT 1').get(chat, pbase, signalId) as { message_id: number } | undefined
+      const b = this.o.db.prepare(`SELECT message_id FROM tg_messages WHERE chat IN (${q}) AND pbase = ? AND signal_id < ? ORDER BY signal_id DESC LIMIT 1`).get(...chats, pbase, signalId) as { message_id: number } | undefined
       if (b) return b.message_id
     }
     return null
+  }
+
+  /** Tin Entry của cùng lệnh, cùng nhóm, còn đang chờ gửi (hẹn thử lại / chờ giữ chỗ): tin cập nhật đợi nó thay vì bị bỏ. */
+  private entryPendingLocal(r: OutRow): boolean {
+    if (!r.pkey && !r.pbase) return false
+    const chats = this.groupChats(r)
+    const q = chats.map(() => '?').join(',')
+    const row = this.o.db
+      .prepare(`SELECT 1 AS x FROM tg_outbox WHERE chat IN (${q}) AND kind = 'entry' AND state = 'pending' AND signal_id < ? AND ${r.pkey ? 'pkey = ?' : 'pbase = ?'} LIMIT 1`)
+      .get(...chats, r.signal_id, (r.pkey ?? r.pbase) as string)
+    return row !== undefined
   }
 
   private remember(r: OutRow, chat: string, messageId: number, now: number): void {
@@ -320,7 +349,8 @@ export class TelegramPush {
             continue
           }
           if (c.state === 'failed' || c.state === 'skipped') {
-            this.set(r, { state: c.state, error: 'worker' }, now)
+            this.set(r, { state: c.state, error: c.reason === TG_NO_ENTRY ? TG_NO_ENTRY : 'worker' }, now)
+            if (c.reason === TG_NO_ENTRY) this.o.log.info(`telegram: bỏ tin cập nhật #${r.signal_id} ở ${r.chat}: nhóm chưa có tin Entry của lệnh này làm mốc`)
             continue
           }
           if (c.state === 'held' || c.state === 'wait') {
@@ -328,18 +358,21 @@ export class TelegramPush {
             continue
           }
           // 'unknown': Worker không giữ lượt giao cho chat này (nhóm chỉ có ở VPS): VPS tự gửi một mình rồi báo để Worker có bản đồ trả lời.
-          replyTo = this.replyLocal(r.chat, r.signal_id, r.pkey, r.pbase)
+          replyTo = this.replyLocal(r, r.signal_id, r.pkey, r.pbase)
         } else {
-          replyTo = typeof c.reply_to === 'number' ? c.reply_to : this.replyLocal(r.chat, r.signal_id, r.pkey, r.pbase)
+          // Worker giữ chỗ cho mình: Worker đã xét mốc Entry (bảng giao chung) nên VPS không xét lại.
+          replyTo = typeof c.reply_to === 'number' ? c.reply_to : this.replyLocal(r, r.signal_id, r.pkey, r.pbase)
+          await this.sendRow(r, replyTo, now, w, true)
+          continue
         }
       } else {
-        replyTo = this.replyLocal(r.chat, r.signal_id, r.pkey, r.pbase)
+        replyTo = this.replyLocal(r, r.signal_id, r.pkey, r.pbase)
       }
-      await this.sendRow(r, replyTo, now, w)
+      await this.sendRow(r, replyTo, now, w, false)
     }
   }
 
-  private async sendRow(r: OutRow, replyTo: number | null, now: number, w: WorkerLink | null): Promise<void> {
+  private async sendRow(r: OutRow, replyTo: number | null, now: number, w: WorkerLink | null, anchorChecked: boolean): Promise<void> {
     const toWorker = w !== null && r.wid !== null
     let route: TgRoute | undefined
     try {
@@ -352,8 +385,19 @@ export class TelegramPush {
       this.set(r, { state: 'skipped', error: 'no_route', report: toWorker ? JSON.stringify({ wid: r.wid, chat: r.chat, ok: false, error: 'release' }) : null }, now)
       return
     }
+    if (r.kind === 'update' && route.needEntry !== false && !anchorChecked && replyTo === null) {
+      // Nhóm chưa có tin Entry của lệnh này làm mốc: Entry còn đang gửi dở thì chờ; không có thì bỏ (không gửi tin TP/SL/30% "mồ côi").
+      if (this.entryPendingLocal(r)) {
+        this.set(r, { next_at: now + TG_ENTRY_RECHECK_SEC, error: 'wait_entry' }, now)
+        return
+      }
+      this.set(r, { state: 'skipped', error: TG_NO_ENTRY, report: toWorker ? JSON.stringify({ wid: r.wid, chat: r.chat, ok: false, error: TG_NO_ENTRY }) : null }, now)
+      this.o.log.info(`telegram: bỏ tin cập nhật #${r.signal_id} ở ${r.chat}: nhóm chưa có tin Entry của lệnh này làm mốc`)
+      if (toWorker) await this.report(w)
+      return
+    }
     const parsed = parseAlert(r.raw as string)
-    const text = buildMessage(r.raw as string, parsed, Math.max(0, now - r.created))
+    const text = formatSignal(r.raw as string, parsed, Math.max(0, now - r.created), route, r.created)
     if (text === null) {
       this.set(r, { state: 'skipped', error: 'unparsed' }, now)
       return

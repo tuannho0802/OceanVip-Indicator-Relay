@@ -1,9 +1,14 @@
 import { CHAT_RE, TOKEN_RE, type TgRoute } from '../shared/telegram-push'
+import type { TgFormat, TgTemplates } from '../shared/tg-format'
 import type { LocalTgResolver } from './telegram-push'
 
 /** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
 export type TgManagerLike = {
-  routes(): { chat: { id: string; name?: string; chat_id: string; reply_prev: boolean }; bot: { id: string; name?: string; token: string } | null }[]
+  routes(): {
+    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates }
+    bot: { id: string; name?: string; token: string } | null
+    fmt?: TgFormat
+  }[]
   migrateChat(id: string, newChatId: string): unknown
 }
 
@@ -19,7 +24,17 @@ export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgRe
       const out: TgRoute[] = []
       for (const r of m.routes()) {
         if (!r?.chat || !r.bot || !TOKEN_RE.test(r.bot.token) || !CHAT_RE.test(r.chat.chat_id)) continue
-        out.push({ group: r.chat.id, chat: r.chat.chat_id, thread: null, token: r.bot.token, reply: r.chat.reply_prev !== false, symbols: [] })
+        out.push({
+        group: r.chat.id,
+        chat: r.chat.chat_id,
+        thread: null,
+        token: r.bot.token,
+        reply: r.chat.reply_prev !== false,
+        symbols: [],
+        needEntry: r.chat.need_entry !== false,
+        ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
+        ...(r.fmt ? { fmt: r.fmt } : {}),
+      })
       }
       return out
     },

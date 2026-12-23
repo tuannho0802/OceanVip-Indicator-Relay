@@ -23,6 +23,19 @@ import {
   tgRoutesOf,
   tokenHint,
 } from '../shared/telegram'
+import { type AlertTarget, type HealthCfg, applyHealthEdit, defaultHealthCfg, sanitizeHealthCfg, sendAlertTest } from '../shared/health'
+import {
+  type TgFormat,
+  type TgTemplates,
+  applyFormatEdit,
+  applyTemplateEdit,
+  defaultTgFormat,
+  previewTemplate,
+  sameTemplates,
+  sanitizeTemplates,
+  sanitizeTgFormat,
+  tgFormatMeta,
+} from '../shared/tg-format'
 import type { ServerConfig } from './config'
 import type { Logger } from './log'
 
@@ -48,10 +61,14 @@ type ChatRow = {
   title: string | null
   check_at: number
   check_json: string | null
+  /** Mẫu tin riêng (JSON TgTemplates). NULL = chưa từng đặt (bản cũ). */
+  tpl_json: string | null
+  /** 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry của cùng lệnh. */
+  need_entry: number
 }
 
 export type TgBotView = { id: string; name: string; token_hint: string; username: string | null; bot_user_id: number | null; chats: number; check: TgCheck | null; token_ok: boolean }
-export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; chat_type: string | null; title: string | null; check: TgCheck | null }
+export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates }
 export type TgSyncView = { mode: 'worker' | 'local'; dirty: boolean; rev: number; at: number | null; error: string }
 export type TgResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
 
@@ -67,6 +84,9 @@ const SCHEMA: string[] = [
      chat_type TEXT, title TEXT, check_at INTEGER NOT NULL DEFAULT 0, check_json TEXT
    );
    CREATE UNIQUE INDEX tg_chats_chat ON tg_chats (chat_id) WHERE deleted = 0;`,
+  // 2: mẫu tin riêng của từng nhóm + công tắc "cần tin Entry làm mốc" (docs/TELEGRAM-TEMPLATES.md). Từ khóa nhận diện nằm ở meta.tg_fmt.
+  `ALTER TABLE tg_chats ADD COLUMN tpl_json TEXT;
+   ALTER TABLE tg_chats ADD COLUMN need_entry INTEGER NOT NULL DEFAULT 1;`,
 ]
 
 const SYNC_TIMEOUT_MS = 15_000
@@ -78,6 +98,15 @@ const parseCheck = (j: string | null): TgCheck | null => {
     return null
   }
 }
+const parseTpl = (j: string | null): TgTemplates | undefined => {
+  if (j === null) return undefined
+  try {
+    return sanitizeTemplates(JSON.parse(j)) ?? {}
+  } catch {
+    return {}
+  }
+}
+const withTpl = (t: TgTemplates | undefined): { tpl?: TgTemplates } => (t === undefined ? {} : { tpl: t })
 const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
 
 export type TgDeps = {
@@ -177,11 +206,82 @@ export class TgService {
         chats: chats.map((c) =>
           c.deleted
             ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true as const }
-            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated },
+            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)) },
         ),
+        ...this.healthPart(),
+        ...(this.fmtStored() ? { fmt: this.fmtStored() as TgFormat } : {}),
       },
       this.now,
     )
+  }
+
+  // ------------------------------------------------------------------ cảnh báo sức khỏe hệ thống (src/shared/health.ts, src/server/health.ts)
+
+  /** Trạng thái/kết quả của bộ theo dõi (main.ts gắn vào) để trang Cài đặt hiện các sự cố đang có. */
+  healthStatus: (() => unknown) | null = null
+
+  private healthPart(): { health?: HealthCfg } {
+    const raw = this.meta('tg_health')
+    if (!raw) return {}
+    try {
+      const h = sanitizeHealthCfg(JSON.parse(raw))
+      return h ? { health: h } : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** Cấu hình cảnh báo đang dùng (chưa ai đặt = mặc định: chưa có nhóm nào nên không gửi gì). */
+  healthCfg(): HealthCfg {
+    return this.healthPart().health ?? defaultHealthCfg()
+  }
+
+  /** Các nhóm nhận cảnh báo còn gửi được (chưa xóa, có bot còn sống). Có token: chỉ dùng phía Server. */
+  alertTargets(cfg: HealthCfg = this.healthCfg()): Map<string, AlertTarget> {
+    const out = new Map<string, AlertTarget>()
+    for (const id of cfg.chats) {
+      const c = this.chatRow(id)
+      const b = c?.bot ? this.botRow(c.bot) : undefined
+      if (c && b) out.set(id, { id, name: c.name, chat_id: c.chat_id, token: b.token })
+    }
+    return out
+  }
+
+  setHealth(body: Record<string, unknown>): TgResult {
+    const live = new Set((this.db.prepare('SELECT id FROM tg_chats WHERE deleted = 0').all() as { id: string }[]).map((r) => r.id))
+    const r = applyHealthEdit(this.healthCfg(), body, live, this.now)
+    if (!r.ok) return { ok: false, status: 400, error: r.error }
+    this.setMeta('tg_health', JSON.stringify(r.cfg))
+    this.changed()
+    return { ok: true, health: r.cfg }
+  }
+
+  private healthView(): Record<string, unknown> {
+    const cfg = this.healthCfg()
+    const targets = this.alertTargets(cfg)
+    return { ok: true, health: cfg, missing: cfg.chats.filter((id) => !targets.has(id)), status: this.healthStatus?.() ?? null }
+  }
+
+  async testHealth(): Promise<TgResult> {
+    const targets = [...this.alertTargets().values()]
+    if (targets.length === 0) return { ok: false, status: 400, error: 'Chưa chọn nhóm nhận cảnh báo nào (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.' }
+    const results = await sendAlertTest(targets, `Ocean Relay · ${this.d.cfg.serverId || 'VPS'}`, this.f, this.now)
+    return { ok: true, results }
+  }
+
+  /** Từ khóa + múi giờ đã lưu (null = chưa từng sửa: dùng mặc định). */
+  private fmtStored(): TgFormat | undefined {
+    const j = this.meta('tg_fmt')
+    if (!j) return undefined
+    try {
+      return sanitizeTgFormat(JSON.parse(j))
+    } catch {
+      return undefined
+    }
+  }
+  /** Từ khóa + múi giờ đang dùng. */
+  format(): TgFormat {
+    return this.fmtStored() ?? defaultTgFormat()
   }
 
   /** Các chat sẽ nhận tín hiệu (đang bật, có bot). Dành cho đường đẩy tín hiệu sang Telegram. */
@@ -194,7 +294,7 @@ export class TgService {
     return { mode: this.d.cfg.workerUrl ? 'worker' : 'local', dirty: this.meta('tg_dirty') === '1', rev: Number(this.meta('tg_rev') ?? '0'), at: at > 0 ? at : null, error: this.meta('tg_sync_error') ?? '' }
   }
 
-  view(): { sync: TgSyncView; bots: TgBotView[]; chats: TgChatView[]; limits: { bots: number; chats: number } } {
+  view(): { sync: TgSyncView; bots: TgBotView[]; chats: TgChatView[]; limits: { bots: number; chats: number }; fmt: TgFormat; fmt_meta: ReturnType<typeof tgFormatMeta> } {
     const bots = this.db.prepare('SELECT * FROM tg_bots WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id').all() as BotRow[]
     const chats = this.db.prepare('SELECT * FROM tg_chats WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id').all() as ChatRow[]
     const used = new Map<string, number>()
@@ -204,11 +304,13 @@ export class TgService {
       limits: { bots: MAX_TG_BOTS, chats: MAX_TG_CHATS },
       bots: bots.map((b) => ({ id: b.id, name: b.name, token_hint: tokenHint(b.token), username: b.username, bot_user_id: b.bot_user_id ?? botIdOfToken(b.token), chats: used.get(b.id) ?? 0, check: parseCheck(b.check_json), token_ok: true })),
       chats: chats.map((c) => this.chatView(c)),
+      fmt: this.format(),
+      fmt_meta: tgFormatMeta(),
     }
   }
 
   private chatView(c: ChatRow): TgChatView {
-    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json) }
+    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {} }
   }
 
   // ------------------------------------------------------------------ sửa
@@ -294,8 +396,8 @@ export class TgService {
     }
     const id = newTgId('c')
     this.db
-      .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?)')
-      .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, this.stamp(undefined))
+      .prepare("INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,'{}')")
+      .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, flag(b.need_entry) === false ? 0 : 1, this.stamp(undefined))
     this.changed()
     return { ok: true, id }
   }
@@ -319,13 +421,17 @@ export class TgService {
     }
     const rp = 'reply_prev' in b ? flag(b.reply_prev) : ex.reply_prev === 1
     const en = 'enabled' in b ? flag(b.enabled) : ex.enabled === 1
-    if (rp === null || en === null) return { ok: false, status: 400, error: 'Công tắc phải là bật/tắt.' }
-    const same = name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1)
+    const ne = 'need_entry' in b ? flag(b.need_entry) : ex.need_entry !== 0
+    if (rp === null || en === null || ne === null) return { ok: false, status: 400, error: 'Công tắc phải là bật/tắt.' }
+    const oldTpl = parseTpl(ex.tpl_json)
+    const tp = 'tpl' in b ? applyTemplateEdit(oldTpl ?? {}, b.tpl) : { ok: true as const, value: oldTpl }
+    if (!tp.ok) return { ok: false, status: 400, error: tp.error }
+    const same = name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && (!('tpl' in b) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value)))
     if (same) return { ok: true, id, changed: false }
     const resetCheck = chatId !== ex.chat_id || bot !== ex.bot
     this.db
-      .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
-      .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, this.stamp(ex.updated), id)
+      .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
+      .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), this.stamp(ex.updated), id)
     this.changed()
     return { ok: true, id, changed: true }
   }
@@ -338,6 +444,23 @@ export class TgService {
       .run(this.stamp(ex.updated), id)
     this.changed()
     return { ok: true, id }
+  }
+
+  /** Sửa từ khóa nhận diện / múi giờ của cả VPS. `{reset: true}` = về mặc định. */
+  setFormat(b: Record<string, unknown>): TgResult {
+    const cur = this.format()
+    const r = applyFormatEdit(cur, b, this.stamp(this.fmtStored()?.updated))
+    if (!r.ok) return { ok: false, status: 400, error: r.error }
+    if (this.fmtStored() && JSON.stringify({ ...r.value, updated: 0 }) === JSON.stringify({ ...cur, updated: 0 })) return { ok: true, changed: false, fmt: cur }
+    this.setMeta('tg_fmt', JSON.stringify(r.value))
+    this.changed()
+    return { ok: true, changed: true, fmt: r.value }
+  }
+
+  /** Xem trước một mẫu (không gửi gì). */
+  preview(b: Record<string, unknown>): TgResult {
+    const r = previewTemplate(b, this.format(), this.now)
+    return r.ok ? { ...r, ok: true } : { ok: false, status: 400, error: r.error }
   }
 
   /** Nhóm đã lên supergroup (Telegram trả migrate_to_chat_id): đổi chat ID, giữ nguyên mọi thứ khác. Đường gửi tin cũng gọi hàm này. */
@@ -484,6 +607,8 @@ export class TgService {
 
   /** Thay toàn bộ bằng `doc` (bản Worker đã gộp), giữ lại kết quả Kiểm tra của những bản ghi không đổi bot/token/chat ID. */
   private replaceDoc(doc: TgDoc): void {
+    // Worker đời cũ không biết `health`: không có thì giữ cấu hình cảnh báo đang có trên VPS.
+    if (doc.health) this.setMeta('tg_health', JSON.stringify(doc.health))
     const keepBots = new Set<string>()
     for (const b of doc.bots) {
       keepBots.add(b.id)
@@ -509,17 +634,23 @@ export class TgService {
         continue
       }
       if (!ex) {
-        this.db.prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?)').run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated)
+        this.db
+          .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,?)')
+          .run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.need_entry === false ? 0 : 1, c.updated, c.tpl === undefined ? null : JSON.stringify(c.tpl))
       } else {
+        // Worker bản cũ không gửi `tpl`: giữ mẫu đang có trên VPS.
+        if (c.tpl !== undefined) this.db.prepare('UPDATE tg_chats SET tpl_json = ? WHERE id = ?').run(JSON.stringify(c.tpl), c.id)
         const reset = ex.chat_id !== c.chat_id || ex.bot !== c.bot || ex.deleted === 1
         this.db
-          .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
-          .run(c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, c.id)
+          .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
+          .run(c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.need_entry === false ? 0 : 1, c.updated, c.id)
       }
     }
     // Bản ghi Worker không còn nhắc tới (tombstone đã hết hạn ở Worker): xóa hẳn.
     for (const r of this.db.prepare('SELECT id FROM tg_chats').all() as { id: string }[]) if (!keepChats.has(r.id)) this.db.prepare('DELETE FROM tg_chats WHERE id = ?').run(r.id)
     for (const r of this.db.prepare('SELECT id FROM tg_bots').all() as { id: string }[]) if (!keepBots.has(r.id)) this.db.prepare('DELETE FROM tg_bots WHERE id = ?').run(r.id)
+    // Từ khóa: Worker bản cũ không gửi `fmt` thì giữ bản trên VPS.
+    if (doc.fmt) this.setMeta('tg_fmt', JSON.stringify(doc.fmt))
   }
 
   // ------------------------------------------------------------------ HTTP
@@ -566,13 +697,27 @@ export class TgService {
     let body: Record<string, unknown> = {}
     if (m === 'POST' || m === 'PATCH') {
       try {
-        const t = await h.readBody(req, 4096)
+        // Mẫu tin tiếng Việt: tới 6 mẫu × 1500 ký tự × tối đa 4 byte UTF-8.
+        const t = await h.readBody(req, 64 * 1024)
         const v: unknown = t.trim() === '' ? {} : JSON.parse(t)
         if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('x')
         body = v as Record<string, unknown>
       } catch {
         return h.json(res, 400, { ok: false, error: 'Dữ liệu gửi lên không đọc được.' }), true
       }
+    }
+    // Cảnh báo sức khỏe hệ thống: GET/PATCH /api/tg/health, POST /api/tg/health/test (gửi một tin thử).
+    if (p === '/api/tg/health') {
+      if (m === 'GET') return h.json(res, 200, this.healthView()), true
+      if (m === 'PATCH') {
+        const r = this.setHealth(body)
+        return (r.ok ? h.json(res, 200, { ...this.healthView(), saved: true }) : send(r)), true
+      }
+      return h.json(res, 405, { error: 'method_not_allowed' }), true
+    }
+    if (p === '/api/tg/health/test') {
+      if (m !== 'POST') return h.json(res, 405, { error: 'method_not_allowed' }), true
+      return send(await this.testHealth()), true
     }
     const parts = p.split('/').filter(Boolean) // ['api','tg','bots',':id','check']
     const kind = parts[2]
@@ -585,6 +730,8 @@ export class TgService {
       this.kick(true)
       return h.json(res, 200, { ok: true, sync: this.syncView() }), true
     }
+    if (kind === 'format' && parts.length === 3 && m === 'PATCH') return send(this.setFormat(body)), true
+    if (kind === 'preview' && parts.length === 3 && m === 'POST') return send(this.preview(body)), true
     if (kind === 'bots') {
       if (id === undefined && m === 'POST') return send(this.createBot(body)), true
       if (id !== undefined && act === undefined && m === 'PATCH') return send(this.updateBot(id, body)), true

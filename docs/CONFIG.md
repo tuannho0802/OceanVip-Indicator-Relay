@@ -27,7 +27,9 @@ API (`GET/POST /api/setup`) **chỉ nhận yêu cầu từ chính VPS**: kết n
 | `OCEAN_QUICK_TUNNEL` | 0 (bộ cài ghi `1`) | `1` = tự chạy cloudflared Quick Tunnel và báo địa chỉ lên Worker |
 | `OCEAN_GW_PORT` | 47860 | Cổng Gateway Server yêu cầu Gateway nghe (1024-65535, không trùng `OCEAN_PORT`). Trang Cài đặt › Nâng cao › Cổng Gateway (lưu ở `settings.json`) thắng biến này. Chỉ khi đã đặt rõ thì Server mới ép cổng lên Gateway |
 | `OCEAN_PUBLIC_URL` | trống | Địa chỉ HTTPS công khai (tunnel có tên); tắt Quick Tunnel |
-| `OCEAN_CLOUDFLARED` | tự tải | Đường dẫn cloudflared tự chỉ định |
+| `OCEAN_CLOUDFLARED` | tự tải | Đường dẫn cloudflared tự chỉ định. Tự tải thì Server hỏi GitHub bản cloudflared, tải đúng tag đó và so SHA-256 (digest GitHub hoặc mục "SHA256 Checksums" của Cloudflare) trước khi chạy |
+| `OCEAN_UPDATE` | bật | `0` = tắt hẳn tự cập nhật bộ cài (vẫn xem được bản đang chạy). Chu kỳ kiểm và "Tự cài" chỉnh ở trang Cài đặt › Cập nhật phần mềm (lưu `update-settings.json`) |
+| `OCEAN_UPDATE_REPO` | `tuannho0802/OceanVip-Indicator-Relay` | Kho GitHub (owner/repo) lấy bản phát hành `server-vX.Y.Z`. Chỉ đổi khi dùng bản fork; kho phải công khai |
 | `OCEAN_POLL_SEC` | 300 nếu Worker đẩy được, 5 nếu chỉ kéo | Chu kỳ kéo bù (2–600). Worker tự thử đẩy lại 3 lần khi lỗi; Server còn kéo bù ngay khi báo địa chỉ tunnel mới |
 | `OCEAN_WEBHOOK_KEY` | trống (tắt) | Webhook gọi thẳng Server |
 | `OCEAN_MAX_AGE_SEC` | 120 | Quá tuổi này không giao cho EA |
@@ -52,7 +54,7 @@ API (`GET/POST /api/setup`) **chỉ nhận yêu cầu từ chính VPS**: kết n
 Secret: `WEBHOOK_KEY`, `SYNC_KEY`. Biến: `VPS_ORIGIN` (chỉ khi tunnel có tên). Binding: `DB` (D1 `ocean-relay`).
 
 ## Input của EA
-`InpGateway`, `InpPingSec`, `InpTimeoutMs`, `InpTerminalId`; đặt lệnh: `InpAllowTrading` (false), `InpLotPerOrder` (0.01), `InpMaxTotalLots` (0.30), `InpMaxAgeSec` (60), `InpMaxDevPips` (10; sai số cho phép so với Entry của Signal, đơn vị pip, 0 = không kiểm), `InpPipPoints` (0 = tự động: 10 point/pip; vàng 3 số lẻ giá ≥ 1000 thì 100 point), `InpSlippagePts` (30), `InpCloseBadFill` (false), `InpRetrySec` (1), `InpRetryMaxSec` (120), `InpTP3Only`, `InpMagic`, `InpComment`. EA 0.3.0 bỏ `InpMaxDevPoints` (thay bằng `InpMaxDevPips`; 1 pip = 10 point, vàng 2 số lẻ: 10 pip = 1.0 giá).
+`InpGateway`, `InpPingSec`, `InpTimeoutMs`, `InpFastPollMs` (250; hỏi nhanh tín hiệu mới mỗi chừng này ms, 50–1000, 0 = tắt, EA MT5 0.8.0 / MT4 0.7.0), `InpFastTimeoutMs` (500; timeout của lần hỏi nhanh), `InpTerminalId`; đặt lệnh: `InpAllowTrading` (false), `InpLotPerOrder` (0.01), `InpMaxTotalLots` (0.30), `InpMaxAgeSec` (60), `InpMaxDevPips` (10; sai số cho phép so với Entry của Signal, đơn vị pip, 0 = không kiểm), `InpPipPoints` (0 = tự động: 10 point/pip; vàng 3 số lẻ giá ≥ 1000 thì 100 point), `InpSlippagePts` (30), `InpCloseBadFill` (false), `InpRetrySec` (1), `InpRetryMaxSec` (120), `InpTP3Only`, `InpMagic`, `InpComment`. EA 0.3.0 bỏ `InpMaxDevPoints` (thay bằng `InpMaxDevPips`; 1 pip = 10 point, vàng 2 số lẻ: 10 pip = 1.0 giá).
 
 BreakEven (mặc định tắt): `InpBEEnable` (false), `InpBETrigger` (`BE_AFTER_TP1` / `BE_AFTER_TP2`), `InpBEOffset` (3.0), `InpBEUnit` (`BE_UNIT_PRICE` / `BE_UNIT_PIPS`), `InpBELockProfit` (false). Xem `docs/ea/README.md`.
 

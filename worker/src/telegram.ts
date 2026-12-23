@@ -22,7 +22,21 @@ import {
   tgRoutesOf,
   tokenHint,
 } from '../../src/shared/telegram'
+import { type HealthCfg, sanitizeHealthCfg } from '../../src/shared/health'
+import {
+  type TgFormat,
+  type TgTemplates,
+  applyFormatEdit,
+  applyTemplateEdit,
+  defaultTgFormat,
+  previewTemplate,
+  sameTemplates,
+  sanitizeTemplates,
+  sanitizeTgFormat,
+  tgFormatMeta,
+} from '../../src/shared/tg-format'
 import { serverKey, serverOrigin } from './deliver'
+import { healthView, tgHealthRoute } from './health'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
 
@@ -51,9 +65,19 @@ type ChatRow = {
   title: string | null
   check_at: number
   check_json: string | null
+  tpl_json: string | null
+  need_entry: number
 }
 
 const err = (code: number, error: string, message: string): Response => json(code, { ok: false, error, message })
+const parseTpl = (j: string | null): TgTemplates | undefined => {
+  if (j === null || j === undefined) return undefined
+  try {
+    return sanitizeTemplates(JSON.parse(j)) ?? {}
+  } catch {
+    return {}
+  }
+}
 const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
 const parseCheck = (j: string | null): TgCheck | null => {
   if (!j) return null
@@ -107,18 +131,42 @@ async function botRows(env: Env, server: string, all = false): Promise<BotRow[]>
   return (await env.DB.prepare(`SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<BotRow>()).results
 }
 async function chatRows(env: Env, server: string, all = false): Promise<ChatRow[]> {
-  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
+  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
 }
 const botRow = (env: Env, server: string, id: string) =>
   env.DB.prepare('SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<BotRow>()
 const chatRow = (env: Env, server: string, id: string) =>
-  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
+  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
+
+// Cấu hình cảnh báo sức khỏe (đi cùng bản đồng bộ Telegram): lưu ở bảng kv, khóa `hcfg:<server>` (không cần migration). Xem health.ts.
+export const healthCfgKey = (server: string): string => `hcfg:${server}`
+export async function readHealthCfg(env: Env, server: string): Promise<HealthCfg | undefined> {
+  const r = await env.DB.prepare('SELECT v FROM kv WHERE k = ?').bind(healthCfgKey(server)).first<{ v: string }>()
+  if (!r) return undefined
+  try {
+    return sanitizeHealthCfg(JSON.parse(r.v)) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+export async function writeHealthCfg(env: Env, server: string, cfg: HealthCfg): Promise<void> {
+  await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(healthCfgKey(server), JSON.stringify(cfg)).run()
+}
+
+/** Có thay đổi ngoài các đường /api/tg/... sẵn có (vd cấu hình cảnh báo): rev + 1 và báo VPS tải bản mới. */
+export async function tgChanged(env: Env, server: string, now: number, ctx: Ctx, fetchFn: typeof fetch): Promise<number> {
+  const rev = await bumpRev(env, server, now)
+  ctx.waitUntil(pushTgNotify(env, server, rev, now, fetchFn))
+  return rev
+}
 
 /** Bản đầy đủ (token đã giải mã, kèm tombstone). Bot không giải được token thì bỏ khỏi bản (VPS sẽ thiếu bot đó tới khi nhập lại token). */
 export async function readTgDoc(env: Env, server: string, now: number): Promise<TgDoc> {
   const bots = await botRows(env, server, true)
   const chats = await chatRows(env, server, true)
   const doc: TgDoc = { v: 1, bots: [], chats: [] }
+  const health = await readHealthCfg(env, server)
+  if (health) doc.health = health
   for (const b of bots) {
     if (b.deleted) doc.bots.push({ id: b.id, name: '', token: '', updated: b.updated, deleted: true })
     else {
@@ -130,14 +178,44 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
     doc.chats.push(
       c.deleted
         ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true }
-        : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated },
+        : (() => {
+            const tpl = parseTpl(c.tpl_json)
+            return {
+              id: c.id,
+              name: c.name,
+              chat_id: c.chat_id,
+              bot: c.bot,
+              reply_prev: c.reply_prev === 1,
+              enabled: c.enabled === 1,
+              updated: c.updated,
+              ...(c.need_entry === 0 ? { need_entry: false as const } : {}),
+              ...(tpl !== undefined ? { tpl } : {}),
+            }
+          })(),
     )
   }
+  const fmt = await readFormat(env, server)
+  if (fmt) doc.fmt = fmt
   return normalizeTgDoc(doc, now)
+}
+
+/** Từ khóa + múi giờ đã lưu của một VPS (undefined = chưa từng sửa: mặc định). */
+async function readFormat(env: Env, server: string): Promise<TgFormat | undefined> {
+  const r = await env.DB.prepare('SELECT fmt_json FROM tg_state WHERE server = ?').bind(server).first<{ fmt_json: string | null }>()
+  if (!r?.fmt_json) return undefined
+  try {
+    return sanitizeTgFormat(JSON.parse(r.fmt_json))
+  } catch {
+    return undefined
+  }
+}
+async function writeFormat(env: Env, server: string, fmt: TgFormat): Promise<void> {
+  await env.DB.prepare('INSERT INTO tg_state (server, rev, fmt_json) VALUES (?, 0, ?) ON CONFLICT(server) DO UPDATE SET fmt_json = excluded.fmt_json').bind(server, JSON.stringify(fmt)).run()
 }
 
 /** Ghi đè bản của một VPS bằng `doc` (đã chuẩn hóa), giữ kết quả Kiểm tra của bản ghi không đổi token/chat ID/bot. */
 async function writeTgDoc(env: Env, server: string, doc: TgDoc): Promise<void> {
+  if (doc.health) await writeHealthCfg(env, server, doc.health)
   const exBots = new Map((await botRows(env, server, true)).map((b) => [b.id, b]))
   for (const b of doc.bots) {
     const ex = exBots.get(b.id)
@@ -179,13 +257,16 @@ async function writeTgDoc(env: Env, server: string, doc: TgDoc): Promise<void> {
       continue
     }
     const reset = !ex || ex.deleted === 1 || ex.chat_id !== c.chat_id || ex.bot !== c.bot
+    // `tpl` vắng (bản gộp từ VPS cũ, không bên nào có mẫu): giữ cột cũ.
+    const tplJson = c.tpl !== undefined ? JSON.stringify(c.tpl) : (ex?.tpl_json ?? null)
     await env.DB.prepare(
-      `INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(server, id) DO UPDATE SET name = excluded.name, chat_id = excluded.chat_id, bot = excluded.bot, reply_prev = excluded.reply_prev, enabled = excluded.enabled, updated = excluded.updated, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''}`,
+      `INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, updated, tpl_json, need_entry) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server, id) DO UPDATE SET name = excluded.name, chat_id = excluded.chat_id, bot = excluded.bot, reply_prev = excluded.reply_prev, enabled = excluded.enabled, updated = excluded.updated, tpl_json = excluded.tpl_json, need_entry = excluded.need_entry, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''}`,
     )
-      .bind(server, c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated)
+      .bind(server, c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, tplJson, c.need_entry === false ? 0 : 1)
       .run()
   }
   for (const id of exChats.keys()) await env.DB.prepare('DELETE FROM tg_chats WHERE server = ? AND id = ?').bind(server, id).run()
+  if (doc.fmt) await writeFormat(env, server, doc.fmt)
 }
 
 async function tgRev(env: Env, server: string): Promise<{ rev: number; fetched_rev: number } | null> {
@@ -231,6 +312,7 @@ export async function dropServerTg(env: Env, server: string): Promise<void> {
   await env.DB.prepare('DELETE FROM tg_bots WHERE server = ?').bind(server).run()
   await env.DB.prepare('DELETE FROM tg_chats WHERE server = ?').bind(server).run()
   await env.DB.prepare('DELETE FROM tg_state WHERE server = ?').bind(server).run()
+  await env.DB.prepare('DELETE FROM kv WHERE k = ? OR k = ?').bind(healthCfgKey(server), `hstate:${server}`).run()
 }
 
 /** Các chat sẽ nhận tín hiệu của một VPS (đang bật, có bot, token giải được). Dành cho đường đẩy dự phòng từ Worker. */
@@ -331,10 +413,24 @@ async function view(env: Env, server: string): Promise<Record<string, unknown>> 
   return {
     sync: { mode: 'worker', rev: st?.rev ?? 0, fetched_rev: st?.fetched_rev ?? 0, vps_synced: (st?.fetched_rev ?? 0) >= (st?.rev ?? 0) },
     limits: { bots: MAX_TG_BOTS, chats: MAX_TG_CHATS },
+    fmt: (await readFormat(env, server)) ?? defaultTgFormat(),
+    fmt_meta: tgFormatMeta(),
     bots: out,
     chats: chats
       .sort((a, z) => a.name.localeCompare(z.name))
-      .map((c) => ({ id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json) })),
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        chat_id: c.chat_id,
+        bot: c.bot,
+        reply_prev: c.reply_prev === 1,
+        enabled: c.enabled === 1,
+        need_entry: c.need_entry !== 0,
+        chat_type: c.chat_type,
+        title: c.title,
+        check: parseCheck(c.check_json),
+        tpl: parseTpl(c.tpl_json) ?? {},
+      })),
   }
 }
 
@@ -386,8 +482,10 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
   const kind = parts[3]
   const id = parts[4]
   const act = parts[5]
+  // Cảnh báo sức khỏe hệ thống (health.ts): /api/tg/:server/health (GET, PATCH) và /health/test (POST).
+  if (kind === 'health') return tgHealthRoute(req, env, server, s.locked === 1 || s.owner_locked === 1, id, readBody, deps)
   if (parts.length > 6 || (id !== undefined && !TG_ID_RE.test(id))) return err(404, 'not_found', 'Không tìm thấy')
-  if (parts.length === 3 && m === 'GET') return json(200, { now, server: { id: s.id, name: s.name || s.id }, ...(await view(env, server)) })
+  if (parts.length === 3 && m === 'GET') return json(200, { now, server: { id: s.id, name: s.name || s.id }, ...(await view(env, server)), health: await healthView(env, server, now) })
 
   const locked = s.locked === 1 || s.owner_locked === 1
   if (locked && !(act === 'check' && m === 'POST')) return err(403, 'server_locked', 'VPS hoặc tài khoản chủ VPS đang bị Admin khóa')
@@ -406,6 +504,19 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
     body = b
   }
 
+  if (kind === 'preview' && parts.length === 4 && m === 'POST') {
+    const r = previewTemplate(body, (await readFormat(env, server)) ?? defaultTgFormat(), now)
+    return r.ok ? json(200, r) : err(400, 'bad_template', r.error)
+  }
+  if (kind === 'format' && parts.length === 4 && m === 'PATCH') {
+    const stored = await readFormat(env, server)
+    const cur = stored ?? defaultTgFormat()
+    const r = applyFormatEdit(cur, body, stamp(now, stored?.updated))
+    if (!r.ok) return err(400, 'bad_format', r.error)
+    if (stored && JSON.stringify({ ...r.value, updated: 0 }) === JSON.stringify({ ...cur, updated: 0 })) return json(200, { ok: true, changed: false, fmt: cur })
+    await writeFormat(env, server, r.value)
+    return changed({ changed: true, fmt: r.value })
+  }
   if (kind === 'bots' && id === undefined && m === 'POST') {
     const name = cleanTgName(body.name)
     const token = cleanToken(body.token)
@@ -483,8 +594,8 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       bot = body.bot
     }
     const cid = newTgId('c')
-    await env.DB.prepare('INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, stamp(now))
+    await env.DB.prepare("INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,?,'{}')")
+      .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, flag(body.need_entry) === false ? 0 : 1, stamp(now))
       .run()
     return changed({ id: cid })
   }
@@ -526,11 +637,16 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       }
       const rp = 'reply_prev' in body ? flag(body.reply_prev) : ex.reply_prev === 1
       const en = 'enabled' in body ? flag(body.enabled) : ex.enabled === 1
-      if (rp === null || en === null) return err(400, 'bad_flag', 'Công tắc phải là bật/tắt.')
-      if (name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1)) return json(200, { ok: true, id, changed: false })
+      const ne = 'need_entry' in body ? flag(body.need_entry) : ex.need_entry !== 0
+      if (rp === null || en === null || ne === null) return err(400, 'bad_flag', 'Công tắc phải là bật/tắt.')
+      const oldTpl = parseTpl(ex.tpl_json)
+      const tp = 'tpl' in body ? applyTemplateEdit(oldTpl ?? {}, body.tpl) : { ok: true as const, value: oldTpl }
+      if (!tp.ok) return err(400, 'bad_template', tp.error)
+      const sameTpl = !('tpl' in body) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value))
+      if (name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl) return json(200, { ok: true, id, changed: false })
       const reset = chatId !== ex.chat_id || bot !== ex.bot
-      await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
-        .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, stamp(now, ex.updated), server, id)
+      await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
+        .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), stamp(now, ex.updated), server, id)
         .run()
       return changed({ id, changed: true })
     }

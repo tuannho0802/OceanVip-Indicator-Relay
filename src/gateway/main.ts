@@ -39,6 +39,8 @@ try {
   }
   void tick()
   setInterval(() => void tick(), SYNC_MS)
+  // EA hỏi nhanh (/v1/poll): giữ một yêu cầu chờ dài tới Server để biết ngay khi có tín hiệu mới.
+  gw.startWatch()
 } catch (e) {
   log.error(`Cấu hình không hợp lệ: ${String((e as Error).message ?? e)}`)
   process.exit(2)

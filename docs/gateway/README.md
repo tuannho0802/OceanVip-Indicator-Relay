@@ -5,7 +5,8 @@ Cầu nối giữa EA (text, MQL5 không cần JSON) và Server (JSON). Chỉ ng
 | Tệp | Vai trò |
 |---|---|
 | `gateway.ts` | `Gateway.handlePing(body)`: parse `khóa=giá trị`, gửi ping JSON, kiểm chữ ký từng tín hiệu, lọc khung giờ (`skipped_tf`), ánh xạ symbol, tạo dòng `S|…`/`U|…`. Giữ ack trong bộ nhớ khi mất mạng (tối đa 200). Chuyển tiếp `ord=` (lệnh chờ) và `cfg=` (setup EA) lên Server |
-| `main.ts` | Nạp `gateway.env`, log tệp; mỗi 5 giây: `syncConfig()` (hỏi Server cổng/khung giờ/symbol, báo cổng đang nghe) rồi `ensureListening()` (mở hoặc đổi cổng) |
+| `gateway.ts` (hỏi nhanh) | `handlePoll(body)` cho `/v1/poll`: trả `OK\nF|0` từ bộ nhớ nếu không có gì mới, không thì hỏi Server (ping nhẹ, `lite: true`) và trả `OK\nF|1` + dòng tín hiệu. `startWatch()`/`waitOnce()`: một yêu cầu chờ dài `/api/gw/wait` cho mọi terminal; Server cũ (404) thì dự phòng 1 lần/giây/terminal |
+| `main.ts` | Nạp `gateway.env`, log tệp; bật `startWatch()`; mỗi 5 giây: `syncConfig()` (hỏi Server cổng/khung giờ/symbol, báo cổng đang nghe) rồi `ensureListening()` (mở hoặc đổi cổng) |
 
 ## Cổng cục bộ (đổi được, không cần cài lại)
 - Mặc định **47860** (không phải 47800, tránh đụng Gateway khác cùng VPS). `OCEAN_GW_PORT` trong `gateway.env` chỉ là cổng ban đầu.
@@ -16,6 +17,6 @@ Cầu nối giữa EA (text, MQL5 không cần JSON) và Server (JSON). Chỉ ng
 
 ## Bảo vệ
 - Sai chữ ký → bỏ + ack `bad_sig`, ghi log.
-- Cổng `/v1/ping`, `/v1/status` từ chối request có `Origin` hoặc `Host` ngoài loopback (403).
+- Cổng `/v1/ping`, `/v1/poll`, `/v1/status` từ chối request có `Origin` hoặc `Host` ngoài loopback (403).
 - Body tối đa 64 KB.
 - Ack tạo ở Gateway (`skipped_tf`, `bad_sig`) đi lên Server ở ping kế tiếp để hiện trên giao diện.

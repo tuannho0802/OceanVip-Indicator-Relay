@@ -84,7 +84,7 @@ describe('Worker: bot + nhóm Telegram theo VPS', () => {
     const n = notifies[1] as (typeof notifies)[number]
     expect(n.headers['x-ocean-sig']).toBe(await signBody(key, Number(n.headers['x-ocean-ts']), n.body))
     expect(JSON.parse(n.body)).toEqual({ rev: 2 })
-    expect(await tgRoutes(env, 'vps-a', now)).toEqual([{ chat: { id: c.json.id, name: 'Kênh VIP', chat_id: '-1001234567890', reply_prev: true }, bot: { id: b.json.id, name: 'Bot VIP', token: TOKEN } }])
+    expect(await tgRoutes(env, 'vps-a', now)).toEqual([{ chat: { id: c.json.id, name: 'Kênh VIP', chat_id: '-1001234567890', reply_prev: true, need_entry: true, tpl: {} }, bot: { id: b.json.id, name: 'Bot VIP', token: TOKEN } }])
   })
 
   it('1 nhóm 1 bot: thêm trùng chat ID bị từ chối (kể cả ghi thẳng D1); 2 VPS khác nhau thì độc lập', async () => {

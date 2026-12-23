@@ -22,7 +22,9 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof
 export function fakeD1(schemaSql: string): D1Like & { raw: InstanceType<typeof DatabaseSync> } {
     const db = new DatabaseSync(':memory:')
     db.exec(schemaSql)
-    const stmt = (sql: string, params: unknown[]): D1Stmt => ({
+    const stmt = (sql: string, params: unknown[]): D1Stmt & { sql: string; params: unknown[] } => ({
+        sql,
+        params,
         bind: (...v) => stmt(sql, v),
         run: async () => {
             db.prepare(sql).run(...(params as never[]))
@@ -31,5 +33,20 @@ export function fakeD1(schemaSql: string): D1Like & { raw: InstanceType<typeof D
         first: async <T>() => ((db.prepare(sql).get(...(params as never[])) as T | undefined) ?? null),
         all: async <T>() => ({ results: db.prepare(sql).all(...(params as never[])) as T[] }),
     })
-    return { prepare: (sql) => stmt(sql, []), raw: db }
+    // Như D1 thật: cả lô là một transaction, lỗi một câu thì hủy hết.
+    const batch = async <T>(list: D1Stmt[]): Promise<{ results: T[] }[]> => {
+        db.exec('BEGIN')
+        try {
+            const out = list.map((x) => {
+                const q = x as D1Stmt & { sql: string; params: unknown[] }
+                return { results: db.prepare(q.sql).all(...(q.params as never[])) as T[] }
+            })
+            db.exec('COMMIT')
+            return out
+        } catch (e) {
+            db.exec('ROLLBACK')
+            throw e
+        }
+    }
+    return { prepare: (sql) => stmt(sql, []), batch, raw: db }
 }

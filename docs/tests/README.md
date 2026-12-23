@@ -14,6 +14,8 @@
 | `ui-setup.test.ts` | Trang Cài đặt trên giao diện (jsdom): tự mở lần đầu, dán mã + Lưu, báo lỗi mã sai, ẩn với người xem từ xa; ô Cổng Gateway (mặc định 47860, đổi, báo lỗi), mục Trạng thái Gateway |
 | `gateway-port.test.ts` | Cổng Gateway: mặc định khác 47800, kiểm tra dữ liệu, Gateway thật đổi cổng qua socket khi người dùng lưu, cổng bị chiếm (giữ cổng cũ, báo lỗi, tự hết lỗi), bỏ cổng đã đặt, không trùng cổng Server |
 | `tunnel.test.ts` | Quick Tunnel/cloudflared |
+| `audit-workflow.test.ts` | Rà lỗi vòng 2 (xem `docs/WORKFLOW-SPEC.md`): chống trùng khi kéo bù muộn, dọn không xóa tín hiệu đang bù lệnh, Gateway gộp ack khi ping chồng, Telegram không gửi trùng sau khi nhóm lên siêu nhóm, symbol có tiền tố sàn (`OANDA:XAUUSD`) đọc thành symbol trần, đồng hồ VPS lệch, cửa sổ/cách ly kéo bù, nâng cấp SQLite từ mọi phiên bản cũ |
+| `r2-integration.test.ts` | Kiểm chéo đợt 2: Cron lập lượt Telegram còn sót khi `waitUntil` lỗi (không gửi trùng với VPS), giữ chỗ qua bí danh khi nhóm lên siêu nhóm và lượt chưa kịp lập |
 | `helpers.ts` | `baseCfg`, khóa mẫu, `fakeD1` |
 
 Chạy: `npm test`, kiểm kiểu: `npm run typecheck`. `ci.yml` chạy `typecheck` + `npm test` + build thử trên mọi push/PR; `[deploy]` và `[release-server]` chạy lại các bước này trước khi phát hành. `parse.test.ts` có nhóm `alert mẫu thật của indicator`.

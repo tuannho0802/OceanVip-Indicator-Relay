@@ -1,4 +1,5 @@
 import { SECURITY, html } from './http'
+import { HC_JS } from './ui-health'
 import { TG_JS } from './ui-telegram'
 
 /**
@@ -10,7 +11,7 @@ import { TG_JS } from './ui-telegram'
 
 const CSS = String.raw`
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;padding:16px;font:14px/1.5 system-ui,sans-serif;background:#07131c;color:#e6f4f8}
+body{margin:0;padding:16px;font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;background:#07131c;color:#e6f4f8}
 main{max-width:980px;margin:0 auto}a{color:#19c3b1}
 h1{font-size:16px;letter-spacing:.06em;margin:0}h2{font-size:15px;margin:22px 0 8px;color:#19c3b1}h3{font-size:14px;margin:0}
 .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}.grow{flex:1}
@@ -300,6 +301,30 @@ const CLIENT_JS = String.raw`
     if (status && status >= 500) return 'tunnel không thông tới VPS (HTTP ' + status + ')'
     return e || 'lỗi không rõ'
   }
+  // Độ trễ (ms): 850ms, 1.2s, 75s.
+  function fms(v) { return v === null || v === undefined ? '–' : (Math.abs(v) < 1000 ? Math.round(v) + 'ms' : (Math.abs(v) < 10000 ? (v / 1000).toFixed(1) + 's' : Math.round(v / 1000) + 's')) }
+  function q2(q) { return q && q.n ? fms(q.p50) + ' / ' + fms(q.p95) : '–' }
+  function latLine(s) {
+    var L = s.latency
+    if (!L || !L.n) return null
+    return h('div', { class: 'muted', 'data-role': 'latency', text: 'Độ trễ 24h (' + L.n + ' tín hiệu, trung vị / p95): Worker nhận → VPS nhận ' + q2(L.vps) + ' · VPS → EA nhận ' + q2(L.ea) + ' · VPS → EA báo vào lệnh ' + q2(L.fill) + (L.pulled ? ' · ' + L.pulled + ' tín hiệu phải kéo bù' : '') })
+  }
+  function clockLine(s) {
+    var c = s.clock
+    if (!c || c.level === 'ok') return null
+    var sec = Math.round(c.skew_ms / 1000)
+    return h('div', { class: 'warn', 'data-role': 'clock', text: 'Đồng hồ VPS ' + (sec >= 0 ? 'nhanh' : 'chậm') + ' hơn Worker ' + Math.abs(sec) + ' giây' + (c.level === 'alert' ? ' (sắp chạm ngưỡng 300 giây: tín hiệu sẽ bị từ chối)' : '') + '. Trên VPS: Settings → Time & language → Date & time → Sync now.' })
+  }
+  function hopsLine(g) {
+    var list = (g.hops || []).filter(function (x) { return x.vps_ms !== null || x.ea_ms !== null || x.fill_ms !== null })
+    if (!list.length) return null
+    return h('div', { class: 'muted', 'data-role': 'hops', text: 'Độ trễ: ' + list.map(function (x) {
+      var p = [(x.via === 'pull' ? 'VPS kéo bù ' : 'tới VPS ') + fms(x.vps_ms)]
+      if (x.ea_ms !== null) p.push('EA nhận +' + fms(x.ea_ms))
+      if (x.fill_ms !== null) p.push('vào lệnh +' + fms(x.fill_ms))
+      return (list.length > 1 ? x.server + ': ' : '') + p.join(', ')
+    }).join(' · ') })
+  }
   function lastPushLine(s) {
     var p = s.last_push
     if (!p) return null
@@ -342,6 +367,8 @@ const CLIENT_JS = String.raw`
       admin && s.id && s.shared_with ? h('div', { class: 'muted', 'data-role': 'shared', text: s.shared_with.length === 0 ? 'Chưa chia sẻ quyền bật/tắt EA cho ai.' : 'Đã chia sẻ quyền bật/tắt EA: ' + s.shared_with.map(function (x) { return x.username + ' (' + x.accounts + ' tài khoản)' }).join(', ') }) : null,
       hint ? h('div', { class: s.status === 'stale' || s.locked || s.owner_locked ? 'warn' : 'note', text: hint }) : null,
       lastPushLine(s),
+      clockLine(s),
+      latLine(s),
       s.id ? probeView(s.id) : null)
     if (code) {
       add(card, h('div', { class: 'row', style: 'margin-top:8px' },
@@ -436,6 +463,7 @@ const CLIENT_JS = String.raw`
       a.applied ? null : h('span', { class: 'badge warn', text: 'Đang chờ VPS áp dụng' }),
       eaParamsBadge(a.params),
       eaSymbolsBadge(a.symbols),
+      a.daily_stop ? h('span', { class: 'badge bad', title: 'Lỗ trong ngày đã chạm giới hạn: EA ngừng vào lệnh mới tới hết ngày (giờ sàn)', text: 'NGỪNG: LỖ NGÀY' }) : null,
       h('span', { class: 'grow' }),
       h('button', { 'data-act': 'eaParams', 'data-server': s.id, 'data-login': a.login, text: open ? 'Đóng input' : 'Tuỳ chỉnh input' }),
       h('button', { class: a.enabled ? 'dng' : 'pri', 'data-act': 'eaToggle', 'data-server': s.id, 'data-login': a.login, 'data-v': a.enabled ? '0' : '1', disabled: s.locked ? true : null, text: a.enabled ? 'Tắt' : 'Bật' }))
@@ -464,6 +492,7 @@ const CLIENT_JS = String.raw`
     var keys = Object.keys(d.overrides)
     add(f, h('div', { class: 'pp-note', text: 'Chỉ ô bạn đổi mới được gửi xuống EA (áp ở nhịp ping kế tiếp, vài giây). Nút ↺ hoặc xóa trống ô số = bỏ ghi đè, EA dùng input của chính nó. Không chỉnh từ xa: InpAllowTrading, địa chỉ Gateway, Magic, Comment.' }))
     if (Object.keys(d.current).length === 0) add(f, h('div', { class: 'pp-warn', text: 'EA chưa báo input hiện tại (EA bản cũ hoặc chưa chạy lại): vẫn đặt được, nhưng ô chưa hiện giá trị đang dùng.' }))
+    if (d.daily_stop) add(f, h('div', { class: 'pp-warn', 'data-role': 'dailyStop', text: 'EA đang NGỪNG VÀO LỆNH MỚI: lỗ trong ngày đã chạm giới hạn (nhóm Quản lý vốn). Tự chạy lại khi sang ngày mới theo giờ sàn, hoặc khi bạn nâng giới hạn cao hơn mức lúc chạm.' }))
     var groups = []
     var byName = {}
     d.spec.forEach(function (p) {
@@ -777,6 +806,7 @@ const CLIENT_JS = String.raw`
       var st = g.servers === 0 ? 'chưa có VPS nào để giao' : (g.delivered >= g.servers ? 'đã giao hết' : 'đã giao ' + g.delivered + '/' + g.servers + ' VPS')
       add(out, h('div', { class: 'card sig' },
         h('div', { class: 'row' }, h('b', { text: '#' + g.id }), h('span', { class: 'muted', text: ago(g.age) + ' · ' + st + (g.owner_name ? ' · ' + g.owner_name : '') })),
+        hopsLine(g),
         h('pre', { text: g.raw })))
     })
     return out
@@ -1107,6 +1137,7 @@ const CLIENT_JS = String.raw`
     }
   }
 ${TG_JS}
+${HC_JS}
   root.addEventListener('click', function (ev) {
     var el = ev.target
     if (el.hasAttribute && el.hasAttribute('data-sel') && el.select) el.select()

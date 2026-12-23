@@ -1,8 +1,9 @@
 import { deriveServerKey } from '../../src/shared/connect'
 import { signBody } from '../../src/shared/hmac'
+import { type LatItem, estimateSkew, sanitizeLatItems } from '../../src/shared/latency'
 import type { ParamsItem } from '../../src/shared/params'
 import type { SwitchItem } from '../../src/shared/switch'
-import type { Ctx, Env } from './handler'
+import type { Ctx, D1Stmt, Env } from './handler'
 import { type TgResolver, fastFailover, planTelegram } from './telegram-push'
 import { defaultTgResolver } from './telegram-routes'
 
@@ -43,6 +44,44 @@ export async function serverOrigin(env: Env, id: string): Promise<string | null>
     return normalizeOrigin(row?.url) ?? (id === '' ? normalizeOrigin(env.VPS_ORIGIN) : null)
 }
 
+/** Địa chỉ đẩy của một Server khi đã biết `url` trong bảng servers (khỏi phải hỏi D1 lần nữa). */
+const originOf = (env: Env, id: string, url: string | null): string | null => normalizeOrigin(url) ?? (id === '' ? normalizeOrigin(env.VPS_ORIGIN) : null)
+
+/** D1 báo thiếu cột/bảng: Worker mới chạy trên D1 chưa áp migration mới nhất. Các đường nóng quay về câu lệnh cũ thay vì làm hỏng webhook. */
+// SQLite báo hai kiểu: "no such column: x" (đọc/UPDATE) và "table t has no column named x" (INSERT).
+export const notMigrated = (e: unknown): boolean => /no such (column|table)|has no column named/i.test(String((e as Error)?.message ?? e))
+
+/**
+ * Chạy nhiều câu lệnh trong một lượt đi về D1 (`batch`, một transaction). D1 giả trong test không có `batch` thì chạy tuần tự.
+ * Gom lại để mỗi webhook chỉ tốn 2 lượt hỏi D1 trước khi đẩy về VPS, thay vì 6–10 lượt tuần tự.
+ */
+export async function runBatch<T = unknown>(env: Env, stmts: D1Stmt[]): Promise<{ results: T[] }[]> {
+    if (stmts.length === 0) return []
+    if (env.DB.batch) return env.DB.batch<T>(stmts)
+    const out: { results: T[] }[] = []
+    for (const st of stmts) out.push(await st.all<T>())
+    return out
+}
+
+/** Một VPS đích của tín hiệu. `url` undefined = chưa biết (push tự hỏi D1), null = Worker chưa có địa chỉ tunnel của VPS này. */
+export type Target = { id: string; url?: string | null }
+
+const parseTargets = (v: unknown): Target[] => {
+    let list: unknown
+    try {
+        list = typeof v === 'string' ? JSON.parse(v) : v
+    } catch {
+        return []
+    }
+    if (!Array.isArray(list)) return []
+    const out: Target[] = []
+    for (const x of list as { id?: unknown; url?: unknown }[]) {
+        if (!x || typeof x.id !== 'string') continue
+        out.push({ id: x.id, url: typeof x.url === 'string' ? x.url : null })
+    }
+    return out
+}
+
 /** VPS đang được phép nhận tín hiệu: bản thân không bị khóa và chủ (nếu có) không bị khóa. `s` là bí danh của bảng servers. */
 const ACTIVE = 's.locked = 0 AND (s.owner IS NULL OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id = s.owner AND u.locked = 1))'
 
@@ -53,10 +92,29 @@ export async function hookTargets(env: Env, hook: { owner: number; server: strin
     return (await (hook.server ? st.bind(hook.owner, hook.server) : st.bind(hook.owner)).all<{ id: string }>()).results.map((r) => r.id)
 }
 
-/** Khóa chung WEBHOOK_KEY (đời cũ): giao cho mọi VPS của Admin và VPS đời cũ, KHÔNG giao cho VPS của User. */
+/**
+ * Đường nóng của webhook: tra khóa Webhook VÀ danh sách VPS đích (kèm địa chỉ tunnel) trong MỘT câu truy vấn.
+ * Trước đây là 2 lượt (tra khóa, rồi hookTargets) và mỗi lần đẩy lại hỏi địa chỉ VPS thêm một lượt nữa.
+ */
+export type HookHit = { id: number; owner: number; server: string | null; locked: number; owner_locked: number; targets: Target[] }
+export async function hookLookup(env: Env, key: string): Promise<HookHit | null> {
+    const sql =
+        'SELECT h.id, h.owner, h.server, h.locked, u.locked AS owner_locked, ' +
+        `(SELECT json_group_array(json_object('id', s.id, 'url', s.url)) FROM servers s WHERE s.owner = h.owner AND ${ACTIVE} AND (h.server IS NULL OR s.id = h.server)) AS targets ` +
+        'FROM hooks h JOIN users u ON u.id = h.owner WHERE h.key = ?'
+    const row = await env.DB.prepare(sql).bind(key).first<Omit<HookHit, 'targets'> & { targets: string | null }>()
+    if (!row) return null
+    return { id: row.id, owner: row.owner, server: row.server, locked: row.locked, owner_locked: row.owner_locked, targets: parseTargets(row.targets) }
+}
+
+/** Khóa chung WEBHOOK_KEY (đời cũ): giao cho mọi VPS của Admin và VPS đời cũ, KHÔNG giao cho VPS của User. Kèm địa chỉ tunnel. */
+export async function broadcastTargetList(env: Env): Promise<Target[]> {
+    const sql = `SELECT s.id, s.url FROM servers s WHERE ${ACTIVE} AND (s.owner IS NULL OR s.owner IN (SELECT id FROM users WHERE role = 'admin'))`
+    return (await env.DB.prepare(sql).all<{ id: string; url: string | null }>()).results.map((r) => ({ id: r.id, url: r.url }))
+}
+
 export async function broadcastTargets(env: Env): Promise<string[]> {
-    const sql = `SELECT s.id FROM servers s WHERE ${ACTIVE} AND (s.owner IS NULL OR s.owner IN (SELECT id FROM users WHERE role = 'admin'))`
-    return (await env.DB.prepare(sql).all<{ id: string }>()).results.map((r) => r.id)
+    return (await broadcastTargetList(env)).map((t) => t.id)
 }
 
 /** Trong các ID Server cho trước, ID nào đang bị khóa (do Admin khóa VPS hoặc khóa chủ). */
@@ -68,7 +126,21 @@ export async function lockedAmong(env: Env, ids: string[]): Promise<Set<string>>
 }
 
 /** Kết quả lần đẩy gần nhất tới một VPS (lưu ở bảng kv, khóa `push:<id>`, không cần migration) để trang quản lý chỉ ra VPS hụt vì sao. */
-export type PushDiag = { at: number; ok: boolean; tries: number; status: number | null; error: string | null; ms: number }
+export type PushDiag = {
+    at: number
+    ok: boolean
+    tries: number
+    status: number | null
+    error: string | null
+    ms: number
+    /** Giờ VPS − giờ Worker (ms) ước lượng ở lần đẩy thành công gần nhất (VPS bản mới trả `now_ms`); null = chưa biết. */
+    skew_ms?: number | null
+    /** Giây Unix lúc có ước lượng lệch giờ trên. */
+    skew_at?: number | null
+}
+
+const readSkew = (d: Partial<PushDiag>): Pick<PushDiag, 'skew_ms' | 'skew_at'> =>
+    typeof d.skew_ms === 'number' && Number.isFinite(d.skew_ms) ? { skew_ms: d.skew_ms, skew_at: typeof d.skew_at === 'number' ? d.skew_at : null } : {}
 const diagKey = (id: string): string => `push:${id}`
 
 export async function saveDiag(env: Env, id: string, d: PushDiag): Promise<void> {
@@ -85,7 +157,7 @@ export async function readDiags(env: Env): Promise<Map<string, PushDiag>> {
     for (const r of rows) {
         try {
             const d = JSON.parse(r.v) as Partial<PushDiag>
-            if (typeof d.at === 'number' && typeof d.ok === 'boolean') out.set(r.k.slice(5), { at: d.at, ok: d.ok, tries: Number(d.tries) || 0, status: typeof d.status === 'number' ? d.status : null, error: typeof d.error === 'string' ? d.error : null, ms: Number(d.ms) || 0 })
+            if (typeof d.at === 'number' && typeof d.ok === 'boolean') out.set(r.k.slice(5), { at: d.at, ok: d.ok, tries: Number(d.tries) || 0, status: typeof d.status === 'number' ? d.status : null, error: typeof d.error === 'string' ? d.error : null, ms: Number(d.ms) || 0, ...readSkew(d) })
         } catch {
             /* dòng hỏng thì bỏ qua */
         }
@@ -98,7 +170,7 @@ export async function readDiag(env: Env, id: string): Promise<PushDiag | null> {
     if (!row) return null
     try {
         const d = JSON.parse(row.v) as Partial<PushDiag>
-        return typeof d.at === 'number' && typeof d.ok === 'boolean' ? { at: d.at, ok: d.ok, tries: Number(d.tries) || 0, status: typeof d.status === 'number' ? d.status : null, error: typeof d.error === 'string' ? d.error : null, ms: Number(d.ms) || 0 } : null
+        return typeof d.at === 'number' && typeof d.ok === 'boolean' ? { at: d.at, ok: d.ok, tries: Number(d.tries) || 0, status: typeof d.status === 'number' ? d.status : null, error: typeof d.error === 'string' ? d.error : null, ms: Number(d.ms) || 0, ...readSkew(d) } : null
     } catch {
         return null
     }
@@ -122,16 +194,59 @@ export async function pollHint(env: Env, id: string, url: string | null, now: nu
 /** 4xx nào thử lại cũng vô ích (sai khóa/lệch giờ/bị từ chối). Còn lại (404 địa chỉ tunnel cũ, 408, 425, 429) là tạm thời nên vẫn thử tiếp. */
 const permanent = (status: number): boolean => status >= 400 && status < 500 && ![404, 408, 425, 429].includes(status)
 
+export type PushOpts = {
+    /** Địa chỉ VPS đã biết từ câu tra đích của webhook (undefined = tự hỏi D1). */
+    origin?: string | null
+    /** ms Unix lúc Worker nhận webhook: gửi kèm (`wt`) để VPS tính chặng Worker → VPS theo đồng hồ của nó. */
+    recvMs?: number
+}
+
+/** Ghi "VPS đã nhận" kèm giờ xác nhận (ms, đồng hồ Worker) và báo cáo độ trễ phía VPS, trong một lượt D1. */
+async function markPushed(env: Env, server: string, id: number, atMs: number, diag: PushDiag, lat: LatItem[]): Promise<void> {
+    const diagSt = env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(diagKey(server), JSON.stringify(diag))
+    try {
+        await runBatch(env, [
+            env.DB.prepare("UPDATE deliveries SET pushed = 1, at_ms = COALESCE(at_ms, ?), via = COALESCE(via, 'push') WHERE sid = ? AND server = ?").bind(atMs, id, server),
+            ...latStatements(env, server, lat),
+            diagSt,
+        ])
+    } catch (e) {
+        if (!notMigrated(e)) throw e
+        // D1 chưa áp 0009: vẫn đánh dấu đã nhận như cũ (bỏ số đo).
+        await env.DB.prepare('UPDATE deliveries SET pushed = 1 WHERE sid = ? AND server = ?').bind(id, server).run()
+        await saveDiag(env, server, diag)
+    }
+}
+
+/** Câu lệnh ghi số đo phía VPS (VPS nhận → EA nhận / → EA vào lệnh) vào đúng dòng giao của VPS đó. */
+export function latStatements(env: Env, server: string, lat: LatItem[]): D1Stmt[] {
+    return lat.map((x) =>
+        env.DB.prepare('UPDATE deliveries SET ea_ms = COALESCE(?, ea_ms), fill_ms = COALESCE(?, fill_ms) WHERE sid = ? AND server = ?').bind(x.ea, x.fill, x.wid, server),
+    )
+}
+
+/** Ghi báo cáo độ trễ VPS gửi kèm (ngoài đường đẩy, ví dụ /api/ack). Lỗi thì bỏ qua: số đo không được làm hỏng việc giao tín hiệu. */
+export async function saveLat(env: Env, server: string, lat: LatItem[]): Promise<void> {
+    if (lat.length === 0) return
+    try {
+        await runBatch(env, latStatements(env, server, lat))
+    } catch {
+        /* D1 chưa áp 0009 hoặc lỗi tạm: bỏ số đo */
+    }
+}
+
 /**
  * Đẩy một tín hiệu về một Server; 2xx thì đánh dấu đã nhận. Lỗi mạng/timeout/5xx/404/429 thì thử lại theo `retryMs` trong giới hạn
  * PUSH_BUDGET_MS; lỗi vĩnh viễn (401/403...) thì dừng ngay. Lỗi nào cũng nuốt: hết lượt thử mà chưa tới thì tín hiệu vẫn nằm trong hàng đợi
  * để Cron nền đẩy lại hoặc Server kéo bù. Chữ ký được ký lại cho mỗi lần thử (ts mới) để không bị Server từ chối vì lệch giờ.
- * Kết quả (số lần, mã HTTP, lỗi) được ghi lại để hiện trên trang quản lý.
+ * Kết quả (số lần, mã HTTP, lỗi, lệch giờ) được ghi lại để hiện trên trang quản lý.
+ *
+ * VPS bản mới trả `{now_ms, lat}`: `now_ms` để ước lượng lệch giờ (không tốn request nào thêm), `lat` là số đo EA của các tín hiệu trước.
  */
-export async function push(env: Env, server: string, id: number, created: number, raw: string, now: number, fetchFn: typeof fetch, retryMs: readonly number[] = PUSH_RETRY_MS): Promise<PushDiag | null> {
+export async function push(env: Env, server: string, id: number, created: number, raw: string, now: number, fetchFn: typeof fetch, retryMs: readonly number[] = PUSH_RETRY_MS, opts: PushOpts = {}): Promise<PushDiag | null> {
     if (!env.SYNC_KEY) return null
     const started = Date.now()
-    const origin = await serverOrigin(env, server)
+    const origin = opts.origin !== undefined ? originOf(env, server, opts.origin) : await serverOrigin(env, server)
     if (!origin) {
         const d: PushDiag = { at: now, ok: false, tries: 0, status: null, error: 'no_url', ms: 0 }
         await saveDiag(env, server, d)
@@ -142,6 +257,9 @@ export async function push(env: Env, server: string, id: number, created: number
     let status: number | null = null
     let error: string | null = null
     let ok = false
+    let skew: number | null = null
+    let lat: LatItem[] = []
+    let atMs = 0
     for (const wait of retryMs) {
         const spent = Date.now() - started
         if (wait > 0) {
@@ -151,9 +269,10 @@ export async function push(env: Env, server: string, id: number, created: number
         const left = PUSH_BUDGET_MS - (Date.now() - started)
         if (tries > 0 && left < 1000) break
         const ts = now + Math.floor((Date.now() - started) / 1000)
-        const body = JSON.stringify({ wid: id, age: Math.max(0, ts - created), raw })
+        const body = JSON.stringify({ wid: id, age: Math.max(0, ts - created), raw, ...(opts.recvMs ? { wt: opts.recvMs } : {}) })
         tries++
         try {
+            const sentMs = Date.now()
             const res = await fetchFn(`${origin}/api/ingest`, {
                 method: 'POST',
                 headers: {
@@ -166,10 +285,17 @@ export async function push(env: Env, server: string, id: number, created: number
             })
             status = res.status
             if (res.ok) {
-                await res.body?.cancel()
+                atMs = Date.now()
                 ok = true
                 error = null
-                await env.DB.prepare('UPDATE deliveries SET pushed = 1 WHERE sid = ? AND server = ?').bind(id, server).run()
+                // Phản hồi nhỏ (VPS bản cũ: {ok, duplicate}). Đọc lỗi thì bỏ qua: tín hiệu đã tới nơi.
+                try {
+                    const j = JSON.parse((await res.text()).slice(0, 16 * 1024)) as { now_ms?: unknown; lat?: unknown }
+                    skew = estimateSkew(sentMs, atMs, j.now_ms)
+                    lat = sanitizeLatItems(j.lat)
+                } catch {
+                    /* VPS bản cũ hoặc thân hỏng */
+                }
                 break
             }
             // Server trả mã lỗi dạng {"error":"bad_time"}: giữ lại để trang quản lý nói đúng nguyên nhân (lệch giờ, sai khóa...).
@@ -186,9 +312,22 @@ export async function push(env: Env, server: string, id: number, created: number
             error = (e as Error)?.name === 'TimeoutError' ? 'timeout' : 'network'
         }
     }
-    const diag: PushDiag = { at: now, ok, tries, status, error, ms: Date.now() - started }
-    await saveDiag(env, server, diag)
+    const diag: PushDiag = { at: now, ok, tries, status, error, ms: Date.now() - started, ...(skew !== null ? { skew_ms: skew, skew_at: now } : {}) }
+    if (ok) await markPushed(env, server, id, atMs, diag, lat)
+    else await saveDiag(env, server, diag)
+    logEvent({ ev: 'push', sid: id, server, ok, tries, ms: diag.ms, ...(opts.recvMs && ok ? { since_recv_ms: atMs - opts.recvMs } : {}), ...(skew !== null ? { skew_ms: skew } : {}), ...(error ? { error } : {}) })
     return diag
+}
+
+/** Một dòng log JSON (Cloudflare Observability đọc được). Im lặng khi chạy test. */
+export function logEvent(o: Record<string, unknown>): void {
+    const g = globalThis as { process?: { env?: Record<string, string | undefined> } }
+    if (g.process?.env?.VITEST) return
+    try {
+        console.log(JSON.stringify(o))
+    } catch {
+        /* không bao giờ làm hỏng việc giao vì log */
+    }
 }
 
 /**
@@ -369,25 +508,75 @@ export async function probeServer(env: Env, id: string, now: number, fetchFn: ty
     }
 }
 
-/** Lưu + chia cho các Server + đẩy nền. Trả về id tín hiệu (null nếu D1 không lưu được). */
+/**
+ * Lưu tín hiệu + chia cho các VPS trong MỘT lượt D1 (batch = transaction: INSERT signals, INSERT deliveries cho mọi đích bằng json_each,
+ * cập nhật lượt dùng Webhook). Ngay sau đó bắt đầu đẩy về VPS; phần Telegram (lập lượt giao, dự phòng nhanh) chạy song song trong
+ * waitUntil nên không còn chặn đường tới EA, cũng không làm TradingView phải chờ. Trả về id tín hiệu (null nếu D1 không lưu được).
+ *
+ * Bảo đảm không mất/không trùng vẫn như cũ: tín hiệu nằm trong D1 trước khi trả 200; đẩy hụt thì Cron + kéo bù lo; VPS khử trùng theo wid.
+ * Telegram: VPS có thể giữ chỗ TRƯỚC khi lượt giao kịp ghi; khi đó claimForVps tự lập lượt cho tín hiệu đó (telegram-push.ts).
+ */
 export async function storeAndDeliver(
     env: Env,
     ctx: Ctx,
     fetchFn: typeof fetch,
-    a: { raw: string; owner: number | null; hook: number | null; targets: string[]; now: number; retryMs?: readonly number[]; tg?: TgResolver; tgWaitMs?: number },
+    a: {
+        raw: string
+        owner: number | null
+        hook: number | null
+        targets: (string | Target)[]
+        now: number
+        /** ms Unix lúc Worker nhận webhook (mặc định: bây giờ). */
+        recvMs?: number
+        /** true = tăng lượt dùng của Webhook trong cùng lô (webhook thật; nút "Gửi thử" thì không). */
+        touchHook?: boolean
+        retryMs?: readonly number[]
+        tg?: TgResolver
+        tgWaitMs?: number
+    },
 ): Promise<number | null> {
-    const row = await env.DB.prepare('INSERT INTO signals (created, raw, owner, hook) VALUES (?, ?, ?, ?) RETURNING id').bind(a.now, a.raw, a.owner, a.hook).first<{ id: number }>()
-    if (!row) return null
-    for (const t of a.targets) await env.DB.prepare('INSERT OR IGNORE INTO deliveries (sid, server, pushed) VALUES (?, ?, 0)').bind(row.id, t).run()
-    // Telegram: tạo lượt giao TRƯỚC khi đẩy về VPS (VPS giữ chỗ ngay khi nhận được tín hiệu). Lỗi ở đây không được làm hỏng việc giao cho EA.
-    let tgPlanned = 0
+    const recvMs = a.recvMs ?? Date.now()
+    const list: Target[] = a.targets.map((t) => (typeof t === 'string' ? { id: t } : t))
+    const ids = list.map((t) => t.id)
+    const id = await storeSignal(env, a, recvMs, ids)
+    if (id === null) return null
+    const storedMs = Date.now()
+    for (const t of list) ctx.waitUntil(push(env, t.id, id, a.now, a.raw, a.now, fetchFn, a.retryMs, { origin: t.url, recvMs }))
+    // Telegram: lập lượt giao rồi dự phòng nhanh (VPS không giữ chỗ trong TG_FAST_GRACE_SEC giây thì Worker tự gửi; còn sót thì Cron mỗi phút lo).
+    // Lỗi ở đây không được làm hỏng việc giao cho EA.
+    const r = a.tg ?? defaultTgResolver
+    ctx.waitUntil(
+        (async () => {
+            let planned = 0
+            try {
+                planned = await planTelegram(env, r, id, a.raw, ids, a.now)
+            } catch {
+                planned = 0
+            }
+            if (planned > 0 && (a.tgWaitMs ?? 0) >= 0) await fastFailover(env, r, fetchFn, id, a.now, a.tgWaitMs)
+        })(),
+    )
+    logEvent({ ev: 'stored', sid: id, servers: ids.length, store_ms: storedMs - recvMs })
+    return id
+}
+
+async function storeSignal(env: Env, a: { raw: string; owner: number | null; hook: number | null; now: number; touchHook?: boolean }, recvMs: number, ids: string[]): Promise<number | null> {
+    const build = (withMs: boolean): D1Stmt[] => [
+        withMs
+            ? env.DB.prepare('INSERT INTO signals (created, raw, owner, hook, recv_ms) VALUES (?, ?, ?, ?, ?) RETURNING id').bind(a.now, a.raw, a.owner, a.hook, recvMs)
+            : env.DB.prepare('INSERT INTO signals (created, raw, owner, hook) VALUES (?, ?, ?, ?) RETURNING id').bind(a.now, a.raw, a.owner, a.hook),
+        // Trong transaction của batch không có ghi nào chen vào (D1 một luồng ghi, AUTOINCREMENT tăng dần) nên MAX(id) chính là dòng vừa thêm.
+        ...(ids.length > 0 ? [env.DB.prepare('INSERT OR IGNORE INTO deliveries (sid, server, pushed) SELECT (SELECT MAX(id) FROM signals), j.value, 0 FROM json_each(?) j').bind(JSON.stringify(ids))] : []),
+        ...(a.touchHook && a.hook !== null ? [env.DB.prepare('UPDATE hooks SET last_used = ?, hits = hits + 1 WHERE id = ?').bind(a.now, a.hook)] : []),
+    ]
+    let res: { results: { id?: number }[] }[]
     try {
-        tgPlanned = await planTelegram(env, a.tg ?? defaultTgResolver, row.id, a.raw, a.targets, a.now)
-    } catch {
-        tgPlanned = 0
+        res = await runBatch<{ id?: number }>(env, build(true))
+    } catch (e) {
+        if (!notMigrated(e)) throw e
+        // D1 chưa áp 0009 (chưa có signals.recv_ms): lưu như cũ, không mất webhook.
+        res = await runBatch<{ id?: number }>(env, build(false))
     }
-    for (const t of a.targets) ctx.waitUntil(push(env, t, row.id, a.now, a.raw, a.now, fetchFn, a.retryMs))
-    // Dự phòng nhanh: VPS không giữ chỗ trong TG_FAST_GRACE_SEC giây (VPS sập, tunnel chết) thì Worker tự gửi; còn sót thì Cron mỗi phút lo.
-    if (tgPlanned > 0 && (a.tgWaitMs ?? 0) >= 0) ctx.waitUntil(fastFailover(env, a.tg ?? defaultTgResolver, fetchFn, row.id, a.now, a.tgWaitMs))
-    return row.id
+    const id = res[0]?.results[0]?.id
+    return typeof id === 'number' ? id : null
 }

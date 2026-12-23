@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { GITHUB_DOWNLOAD_HOSTS, digestSha256, downloadVerified, fetchAllowed } from './download'
 import type { Logger } from './log'
 
 const URL_RE = /https:\/\/([a-z0-9-]+)\.trycloudflare\.com/gi
@@ -32,7 +33,7 @@ export function isLegacyWindows(
   return Number.isFinite(major) && major < 10
 }
 
-/** Thư mục tải cloudflared: bản mới nhất, hoặc bản ghim cho Windows cũ. */
+/** Thư mục tải cloudflared: bản mới nhất, hoặc bản ghim cho Windows cũ (chỉ để tham khảo; tải thật đi qua `resolveCloudflared`, ghim theo tag và kiểm SHA-256). */
 export function cloudflaredReleaseBase(legacy: boolean = isLegacyWindows()): string {
   return legacy
     ? `https://github.com/cloudflare/cloudflared/releases/download/${LEGACY_WINDOWS_VERSION}`
@@ -57,9 +58,54 @@ export function cloudflaredRuns(file: string): boolean {
   }
 }
 
+const CF_REPO = 'cloudflare/cloudflared'
+const CF_MAX_BYTES = 200 * 1024 * 1024
+
+export type CloudflaredRelease = { version: string; url: string; sha256: string }
+
+/** SHA-256 của `asset` trong ghi chú phát hành cloudflared (mục "SHA256 Checksums:", dòng "<tên>: <hex>"). */
+export function cloudflaredShaFromNotes(body: unknown, asset: string): string | null {
+  if (typeof body !== 'string') return null
+  const esc = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`^[\\s*-]*${esc}\\s*:\\s*([0-9a-fA-F]{64})\\s*$`, 'm').exec(body)
+  return m?.[1] ? m[1].toLowerCase() : null
+}
+
+/**
+ * Hỏi GitHub bản cloudflared cần tải (mới nhất, hoặc bản ghim cho Windows cũ) và SHA-256 của tệp: lấy `digest`
+ * GitHub tự tính cho tệp đính kèm, và/hoặc dòng checksum Cloudflare ghi trong ghi chú phát hành (có cả hai thì phải
+ * khớp nhau). Địa chỉ tải ghim theo đúng tag vừa hỏi để bản "mới nhất" có đổi giữa chừng cũng không lệch checksum.
+ * Không có checksum nào thì báo lỗi, không tải tệp chưa kiểm được.
+ */
+export async function resolveCloudflared(
+  asset: string,
+  legacy: boolean = isLegacyWindows(),
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudflaredRelease> {
+  const api = `https://api.github.com/repos/${CF_REPO}/releases/${legacy ? `tags/${LEGACY_WINDOWS_VERSION}` : 'latest'}`
+  const res = await fetchAllowed(api, ['api.github.com'], fetchFn, {
+    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'OceanRelay-Server' },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!res.ok) throw new Error(`không hỏi được GitHub bản cloudflared (HTTP ${res.status})${res.status === 403 || res.status === 429 ? ': GitHub tạm giới hạn số lần hỏi, sẽ thử lại' : ''}`)
+  const rel = (await res.json()) as { tag_name?: unknown; body?: unknown; assets?: unknown }
+  const tag = typeof rel.tag_name === 'string' ? rel.tag_name : ''
+  if (!/^\d{4}\.\d{1,2}\.\d{1,3}$/.test(tag)) throw new Error('GitHub trả bản cloudflared không đọc được')
+  const assets = Array.isArray(rel.assets) ? (rel.assets as Record<string, unknown>[]) : []
+  const a = assets.find((x) => x && x.name === asset)
+  const url = `https://github.com/${CF_REPO}/releases/download/${tag}/${asset}`
+  if (!a || a.browser_download_url !== url) throw new Error(`bản cloudflared ${tag} không có tệp ${asset}`)
+  const fromDigest = digestSha256(a.digest)
+  const fromNotes = cloudflaredShaFromNotes(rel.body, asset)
+  if (fromDigest && fromNotes && fromDigest !== fromNotes) throw new Error(`checksum cloudflared ${tag} không thống nhất (digest GitHub khác ghi chú phát hành)`)
+  const sha256 = fromDigest ?? fromNotes
+  if (!sha256) throw new Error(`bản cloudflared ${tag} không có checksum SHA-256 để kiểm, không tải`)
+  return { version: tag, url, sha256 }
+}
+
 export type EnsureCloudflaredOptions = {
-  /** Thư mục tải (mặc định theo hệ điều hành, xem `cloudflaredReleaseBase`). */
-  base?: string
+  /** Bản cần tải + SHA-256 (mặc định hỏi GitHub, xem `resolveCloudflared`). */
+  release?: (asset: string) => Promise<CloudflaredRelease>
   /** Kiểm tệp chạy được; chỉ để kiểm thử. */
   verify?: (file: string) => boolean
   /** true: tệp do Server tự quản (tải về cạnh dữ liệu) nên hỏng thì xóa và tải lại; false: tệp người dùng chỉ định, không đụng tới. */
@@ -98,18 +144,14 @@ export async function ensureCloudflared(
   if (!asset)
     throw new Error('hệ điều hành này không có bản cloudflared tự tải: đặt OCEAN_CLOUDFLARED')
   mkdirSync(path.dirname(file), { recursive: true })
-  const res = await fetchFn(`${opts.base ?? cloudflaredReleaseBase()}/${asset}`, {
-    signal: AbortSignal.timeout(120_000),
-  })
-  if (!res.ok) throw new Error(`tải cloudflared lỗi HTTP ${res.status}`)
-  const tmp = `${file}.part`
+  const rel = await (opts.release ?? ((a: string) => resolveCloudflared(a, isLegacyWindows(), fetchFn)))(asset)
   try {
-    writeFileSync(tmp, Buffer.from(await res.arrayBuffer()))
-    if (process.platform !== 'win32') chmodSync(tmp, 0o755)
-    renameSync(tmp, file)
-  } finally {
-    rmSync(tmp, { force: true })
+    // Tải qua HTTPS, chỉ từ máy chủ phát hành của GitHub, kiểm SHA-256 trước khi đặt tệp vào chỗ (sai là bỏ, không chạy).
+    await downloadVerified({ url: rel.url, dest: file, sha256: rel.sha256, allowHosts: GITHUB_DOWNLOAD_HOSTS, maxBytes: CF_MAX_BYTES, fetchFn, timeoutMs: 120_000 })
+  } catch (e) {
+    throw new Error(`tải cloudflared ${rel.version}: ${String((e as Error).message ?? e)}`)
   }
+  if (process.platform !== 'win32') chmodSync(file, 0o755)
   if (verify(file)) {
     verifiedOk.add(file)
     return

@@ -34,7 +34,8 @@ function isTransientReason(r: string): boolean {
  *  - `no_connection`, `retry_timeout`, `no_quote`, `failed:<mã tạm thời>`: không mở được chân nào
  *  - `partial:D/N_<lý do tạm thời>` : thiếu chân
  * Không tính: `opened:*`, `pending:*`, `opened:*+pending:*` (đã đủ hoặc đã đặt bù), `trading_off`, `max_lots`, `bad_levels`,
- * `bad_stops`, `no_symbol`, `skipped_tf`, `bad_sig`, `too_old`, `received`, `fill_dev`, `price_dev` (EA tự xử lý trong tiến trình).
+ * `bad_stops`, `no_symbol`, `skipped_tf`, `bad_sig`, `too_old`, `received`, `fill_dev`, `price_dev` (EA tự xử lý trong tiến trình),
+ * `daily_stop`, `risk_lot_small`, `risk_calc` (quản lý vốn, src/shared/risk.ts).
  */
 export function isIncompleteResult(result: string): boolean {
   const r = result.trim()

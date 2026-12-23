@@ -29,7 +29,7 @@ TradingView ──POST /webhook?key=…──► Worker (D1) ──push ký HMAC
 3. Server kiểm chữ ký + độ lệch giờ, đọc hiểu, chống trùng theo `wid` và khóa `symbol|tf|side|entry`, lưu với `src='worker'`, `received_at` = giờ Worker nhận.
 4. Worker đánh dấu `pushed=1` khi VPS trả 2xx. Lỗi mạng/timeout/5xx/404/429 thì Worker thử lại tối đa 6 lần (chờ 0, 1, 2, 4, 6, 8 giây, trong ngân sách ~26 giây của `waitUntil`); 401/403 (sai khóa, lệch giờ) là lỗi vĩnh viễn nên dừng ngay. Kết quả lần đẩy gần nhất (số lần, mã lỗi như `bad_time`) được lưu ở `kv` (`push:<id>`) và hiện trên thẻ VPS.
    Nếu vẫn hụt, **Worker tự quét lại mỗi phút** bằng Cron (`flushPending`: tín hiệu chưa giao, tuổi 20–170 giây, tối đa 8 lượt/phút). Cuối cùng mới tới đường kéo bù: Server kéo `/api/pull` ở nhịp `OCEAN_POLL_SEC` (hoặc ngay khi báo địa chỉ tunnel mới) rồi `/api/ack`.
-5. EA ping Gateway mỗi 2 giây → Gateway ping Server → Server trả các tín hiệu chưa giao, còn hạn (`OCEAN_MAX_AGE_SEC`), kèm chữ ký.
+5. EA ping Gateway mỗi 2 giây (vị thế, lệnh chờ, ack) → Gateway ping Server → Server trả các tín hiệu chưa giao, còn hạn (`OCEAN_MAX_AGE_SEC`), kèm chữ ký. EA mới (MT5 0.8.0 / MT4 0.7.0) hỏi thêm `/v1/poll` mỗi 250 ms: Gateway giữ một yêu cầu chờ dài `/api/gw/wait` tới Server, biết ngay khi có tín hiệu mới, nên tín hiệu tới EA trong khoảng 0–250 ms thay vì 0–2 giây; khi không có gì mới Gateway trả từ bộ nhớ.
 6. Gateway kiểm chữ ký, lọc khung giờ, ánh xạ symbol → dòng `S|…` → EA kiểm lần cuối (tuổi, lệch giá, phía SL/TP, stops level, tổng lot) rồi mở lệnh và ack kết quả.
 
 ## Đảm bảo giao nhận
