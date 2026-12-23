@@ -10,7 +10,10 @@ param(
   [switch]$NoGateway, [string]$SymbolMap = '', [string]$Tfs = 'M3,M5,M15,H1', [int]$GatewayPort = 0
 )
 $ErrorActionPreference = 'Stop'
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')) { throw 'Hãy chạy PowerShell bằng quyền Administrator.' }
+# Kiểm quyền theo SID (S-1-5-18 = SYSTEM, S-1-5-32-544 = nhóm Administrators đã nâng quyền), không theo tên tài khoản: đúng cả khi admin
+# bị đổi tên và khi chạy bằng SYSTEM; dùng được trên PowerShell 4 (Windows Server 2012 R2).
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ($me.User.Value -eq 'S-1-5-18' -or (New-Object Security.Principal.WindowsPrincipal $me).IsInRole((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544')))) { throw 'Hãy chạy PowerShell bằng quyền Administrator (chuột phải > Run as administrator).' }
 $src = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path "$src\dist\server.mjs")) { throw "Không thấy $src\dist\server.mjs. Hãy chạy từ gói đã build (npm run pack)." }
 $node = if (Test-Path "$src\node.exe") { "$src\node.exe" } else { (Get-Command node -ErrorAction Stop).Source }
@@ -71,7 +74,7 @@ Start-ScheduledTask -TaskName $name
 Write-Host "Đang chờ Server lên..."
 $up = $false
 for ($i = 0; $i -lt 40 -and -not $up; $i++) {
-  try { if ((Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2).status -eq 'ok') { $up = $true } } catch { }
+  try { if ((Invoke-RestMethod -UseBasicParsing -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2).status -eq 'ok') { $up = $true } } catch { }
   if (-not $up) { Start-Sleep -Seconds 1 }
 }
 if ($up) { Write-Host "OK: http://127.0.0.1:$Port  (giao diện công khai, không đăng nhập)" }

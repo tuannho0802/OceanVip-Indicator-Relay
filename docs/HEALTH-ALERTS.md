@@ -41,11 +41,12 @@ Một nhóm có thể vừa nhận tín hiệu vừa nhận cảnh báo; tắt "
 ## Nội dung tin
 
 ```
-Ocean Relay · VPS Nam
+OCEAN VIP · VPS Nam
 🔴 Terminal TK …678 (Exness-MT5Real) mất liên lạc: không ping 4 phút (EA bị gỡ, terminal treo/tắt, hoặc Gateway ngừng).
 🔴 Algo Trading đang TẮT ở terminal TK …912 (ICMarkets-Live): EA sẽ không vào lệnh. Bật lại nút Algo Trading trên terminal.
 03:42 UTC · 23/12
 ```
+Chữ đầu tin là tên thương hiệu ở ô "Tên cuối tin" của mục từ khóa Telegram (mặc định OCEAN VIP; để trống thì dùng OCEAN VIP).
 Số tài khoản chỉ hiện 3 số cuối (nhóm cảnh báo có thể có người khác). Không bao giờ có token trong tin hay trong lỗi.
 
 ## Hạn mức

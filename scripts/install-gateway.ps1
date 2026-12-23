@@ -11,7 +11,10 @@ param(
   [int]$Port = 0
 )
 $ErrorActionPreference = 'Stop'
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')) { throw 'Hãy chạy PowerShell bằng quyền Administrator.' }
+# Kiểm quyền theo SID (S-1-5-18 = SYSTEM, S-1-5-32-544 = nhóm Administrators đã nâng quyền), không theo tên tài khoản: đúng cả khi admin
+# bị đổi tên và khi chạy bằng SYSTEM; dùng được trên PowerShell 4 (Windows Server 2012 R2).
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not ($me.User.Value -eq 'S-1-5-18' -or (New-Object Security.Principal.WindowsPrincipal $me).IsInRole((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544')))) { throw 'Hãy chạy PowerShell bằng quyền Administrator (chuột phải > Run as administrator).' }
 if ($EaKey.Length -lt 24) { throw 'EaKey quá ngắn (>= 24 ký tự, trùng OCEAN_EA_KEY của Server).' }
 if ($ServerUrl -notmatch '^https?://') { throw 'ServerUrl phải bắt đầu bằng http:// hoặc https://' }
 # Cổng: tham số > cổng người dùng đã đặt trên trang Cài đặt (settings.json, nâng cấp không làm mất) > mặc định 47860.

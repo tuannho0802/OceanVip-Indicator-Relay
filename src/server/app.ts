@@ -679,6 +679,11 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       const local = deps.setup !== undefined && isLocalAdmin(req)
       return json(res, 200, {
         name: cfg.name, version: APP_VERSION, now, uptimeSec: now - startedAt,
+        // Tên thương hiệu cho tiêu đề giao diện (dòng cuối tin Telegram, mục Nhận diện loại thông báo). Rỗng/chưa có = giao diện ghi "OCEAN VIP".
+        brand: (() => {
+          const b = (telegram.format() as { brand?: unknown }).brand
+          return typeof b === 'string' && b.trim() ? b.trim().slice(0, 40) : null
+        })(),
         // local = người xem đang ngồi trên VPS (được mở trang Cài đặt); needsSetup = chưa có đường nhận tín hiệu nào.
         local,
         // Tình trạng cổng Gateway: chỉ cho người ngồi trên VPS (người xem từ xa không cần biết cổng cục bộ).

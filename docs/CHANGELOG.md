@@ -1,5 +1,14 @@
 # Lịch sử thay đổi
 
+## 0.1.6 · EA không đổi (MT5 0.9.0 · MT4 0.8.0)
+
+- **Sửa tự cập nhật bị từ chối "Cần quyền Administrator/SYSTEM"** (kiểm quyền theo SID: SYSTEM hoặc nhóm Administrators, chạy được bằng tác vụ SYSTEM và trên Windows Server 2012 R2/PowerShell 4/.NET 4.5); lỗi trình cập nhật không còn vỡ chữ Việt thành "?"; `Invoke-RestMethod -UseBasicParsing`, bật TLS 1.2 ở script kiểm. Máy 0.1.5 lên 0.1.6 làm tay một lần theo [OPERATIONS.md](OPERATIONS.md). Test: `test/update-ps-compat.test.ts`.
+- **Sửa nút "Xem trước ảnh" hiện ảnh vỡ**: CSP của trang chặn ảnh `blob:`; nay hiện bằng `data:image/png`. Test: `test/profit-ui.test.ts`, `test/card-fix.test.ts`.
+- **Ảnh tổng kết tiếng Anh mặc định, tên OCEAN VIP**: thêm Ngôn ngữ (English/Tiếng Việt), Màu ảnh (Ocean/Gold), Số dòng lệnh (1–8), Hiện số pip, Hiện % tài khoản. Cấu hình còn để chữ mặc định cũ (Ocean Relay, tiếng Việt) tự đổi sang mặc định mới; chữ đã tự sửa giữ nguyên. Chi tiết: [PROFIT-CARD.md](PROFIT-CARD.md).
+- **Tin tín hiệu Telegram**: dòng cuối tin là "Tên cuối tin" (mặc định `OCEAN VIP`, sửa được ở bản cài và Worker, để trống = không ghi) thay cho tên indicator gửi ("OCEAN VIP by Duong"); `{indicator_raw}` giữ tên gốc. Tin mặc định ghi `R:R 1:2`.
+- **Giao diện bản cài và Worker**: co giãn trên điện thoại, chuyển cảnh mượt (`ui/fx.js`, tắt khi máy bật giảm chuyển động), menu mục trang Cài đặt, mục Ảnh tổng kết chia nhóm gập được với ảnh xem trước dính bên phải, thanh Lưu dính đáy; Worker có giao diện sáng/tối theo máy, thanh trên và tab dính khi cuộn; chỗ trống mẫu tin bấm để chèn. Chạy trên Chrome/Edge 109 và Firefox 115 trở lên. Test: `test/ui-fx.test.ts`.
+- Không cần migration D1, không đổi EA/Gateway. Cần: bản cài 0.1.6 + deploy Worker.
+
 ## 0.1.5 · EA OceanRelay MT5 0.9.0 · MT4 0.8.0
 
 - **Ảnh tổng kết lợi nhuận gửi Telegram.** Chọn một tài khoản trên VPS làm mốc; bot gửi ảnh kết quả các lệnh đã đóng (bố cục như ảnh mẫu "KẾT QUẢ LỆNH", tông màu Ocean) vào các nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ theo mốc giờ tròn) và ngay khi lãi trong X giờ (mặc định 12) đạt mốc (mặc định 1% số dư, hoặc số tiền USD/USC). Dải cuối ảnh: "Theo dõi tín hiệu mỗi ngày tại" + link theo dõi sửa riêng từng nhóm/kênh ở bản cài và Worker (mặc định https://t.me/oceansignalgood), nút "Tham gia ngay". Cài riêng từng nhóm: thống kê mọi symbol hoặc chỉ symbol của nhóm, và công tắc chỉ tính lệnh Indicator (bật) hay cả lệnh tay (tắt); mỗi nhóm nhận ảnh riêng, chạm mốc tính riêng. Có dòng challenge (ngày thứ mấy, % tới giờ), logo, chữ kèm ảnh tùy chỉnh, Xem trước không gửi. Vẽ bằng SVG → PNG (resvg WebAssembly + phông Be Vietnam Pro đóng kèm), không cần trình duyệt trên VPS. Cần EA mới báo lịch sử lệnh (`dl=` kèm cờ lệnh của EA hay lệnh tay, `cur=`); Server schema v7 (bảng `deals`). Chi tiết: [PROFIT-CARD.md](PROFIT-CARD.md). Test: `test/profit-report.test.ts`, `test/profit-ui.test.ts`.

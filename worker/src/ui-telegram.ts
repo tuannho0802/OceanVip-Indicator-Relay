@@ -137,10 +137,10 @@ export const TG_JS = String.raw`
     var r = S.tg.prev && S.tg.prev[key]
     if (!r) return h('div', { 'data-role': 'tgPrev' })
     if (r.error) return h('div', { class: 'err', 'data-role': 'tgPrev', text: r.error })
-    var box = h('div', { class: 'tgprev', style: 'white-space:pre-wrap;word-break:break-word;background:#0d2230;border:1px solid #17394d;border-radius:10px;padding:8px 10px;margin-top:6px;font:14px/1.45 "Segoe UI","Segoe UI Emoji",Roboto,"Noto Sans",Arial,sans-serif' },
+    var box = h('div', { class: 'tgprev', style: 'white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-top:6px;font:14px/1.45 "Segoe UI","Segoe UI Emoji",Roboto,"Noto Sans",Arial,sans-serif' },
       (r.runs || []).map(function (x) {
         var st = x.st || []
-        var css = (st.indexOf('b') >= 0 ? 'font-weight:700;' : '') + (st.indexOf('i') >= 0 ? 'font-style:italic;' : '') + (st.indexOf('u') >= 0 ? 'text-decoration:underline;' : '') + (st.indexOf('s') >= 0 ? 'text-decoration:line-through;' : '') + (st.indexOf('code') >= 0 || st.indexOf('pre') >= 0 ? 'font-family:Consolas,ui-monospace,monospace;color:#19c3b1;' : '')
+        var css = (st.indexOf('b') >= 0 ? 'font-weight:700;' : '') + (st.indexOf('i') >= 0 ? 'font-style:italic;' : '') + (st.indexOf('u') >= 0 ? 'text-decoration:underline;' : '') + (st.indexOf('s') >= 0 ? 'text-decoration:line-through;' : '') + (st.indexOf('code') >= 0 || st.indexOf('pre') >= 0 ? 'font-family:Consolas,ui-monospace,monospace;color:var(--accent);' : '')
         return h('span', { style: css || null, text: x.text })
       }))
     return h('div', { 'data-role': 'tgPrev' },
@@ -151,13 +151,14 @@ export const TG_JS = String.raw`
     var meta = d.fmt_meta
     var box = h('div', { 'data-role': 'tgTpl' },
       h('p', { class: 'muted', text: 'Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.' }),
+      h('div', { class: 'toks' }, h('span', { class: 'muted', text: 'Bấm để chèn vào mẫu đang sửa:' }), meta.placeholders.map(function (p) { return h('button', { type: 'button', class: 'tok', 'data-act': 'tgTok', 'data-v': '{' + p.key + '}', title: p.text, text: '{' + p.key + '}' }) })),
       h('details', null, h('summary', { class: 'muted', text: 'Các chỗ trống dùng được' }), h('ul', null, meta.placeholders.map(function (p) { return h('li', { class: 'muted', text: '{' + p.key + '}: ' + p.text }) }))))
     meta.kinds.forEach(function (k) {
       var own = c.tpl && typeof c.tpl[k.key] === 'string'
       var dk = c.id + '|' + k.key
       var drafts = S.tg.drafts || {}
       var text = drafts[dk] !== undefined ? drafts[dk] : own ? c.tpl[k.key] : k.default_template
-      add(box, h('form', { 'data-form': 'tgTpl', 'data-id': c.id, 'data-kind': k.key, style: 'border-top:1px dashed #17394d;padding-top:6px;margin-top:6px' },
+      add(box, h('form', { 'data-form': 'tgTpl', 'data-id': c.id, 'data-kind': k.key, style: 'border-top:1px dashed var(--line);padding-top:6px;margin-top:6px' },
         h('div', { class: 'row' },
           h('b', { text: k.label }),
           h('span', { class: own ? 'badge ok' : 'badge', text: own ? 'Mẫu riêng' : 'Mặc định' }),
@@ -181,6 +182,8 @@ export const TG_JS = String.raw`
     var opts = []
     for (var hh = -12; hh <= 14; hh++) opts.push(h('option', { value: String(hh * 60), selected: hh * 60 === f.tz ? true : null, text: 'UTC' + (hh >= 0 ? '+' : '') + hh + (hh === 7 ? ' (Việt Nam)' : '') }))
     add(form, h('label', { text: 'Giờ của {time}' }, h('select', { name: 'tz' }, opts)))
+    // Tên thương hiệu ở dòng cuối tin (thay cho tên indicator "OCEAN VIP by Duong"); trống = không ghi dòng này.
+    add(form, h('label', { text: 'Tên cuối tin' }, h('input', { name: 'brand', maxlength: meta.brand_max || 40, spellcheck: 'false', value: f.brand == null ? (meta.brand_default || 'OCEAN VIP') : f.brand, placeholder: 'để trống = không ghi dòng tên' })))
     add(form, h('div', { class: 'row' },
       h('button', { class: 'pri', type: 'submit', text: 'Lưu từ khóa' }),
       h('button', { type: 'button', 'data-act': 'tgFmtReset', text: 'Về từ khóa mặc định' })))
@@ -216,7 +219,7 @@ export const TG_JS = String.raw`
   }
   acts.tgTry = function (t) {
     var f = t.closest('form')
-    tgRunPreview('try', { sample: tgNfc(val(f, 'sample')), keywords: tgFmtKeywords(f) })
+    tgRunPreview('try', { sample: tgNfc(val(f, 'sample')), keywords: tgFmtKeywords(f), brand: tgNfc(val(f, 'brand')) })
   }
   forms.tgTpl = function (f) {
     var id = f.getAttribute('data-id')
@@ -226,7 +229,23 @@ export const TG_JS = String.raw`
     call('PATCH', tgPath('/chats/' + id), { tpl: b }).then(function (r) { if (r) { if (S.tg.drafts) delete S.tg.drafts[id + '|' + k]; toast('Đã lưu mẫu'); return tgReload() } })
   }
   forms.tgFmt = function (f) {
-    call('PATCH', tgPath('/format'), { keywords: tgFmtKeywords(f), tz: Number(val(f, 'tz')) }).then(tgDone('Đã lưu từ khóa'))
+    call('PATCH', tgPath('/format'), { keywords: tgFmtKeywords(f), tz: Number(val(f, 'tz')), brand: tgNfc(val(f, 'brand')) }).then(tgDone('Đã lưu từ khóa'))
+  }
+  // Chèn chỗ trống {…} vào ô mẫu đang sửa (ô gần nhất được chọn trong cùng nhóm; chưa chọn ô nào thì ô đầu tiên).
+  var tgLastTa = null
+  root.addEventListener('focusin', function (ev) { var el = ev.target; if (el && el.tagName === 'TEXTAREA' && el.getAttribute('name') === 'tpl') tgLastTa = el })
+  acts.tgTok = function (t) {
+    var box = t.closest('[data-role="tgTpl"]')
+    var ta = tgLastTa && box && box.contains(tgLastTa) ? tgLastTa : (box ? box.querySelector('textarea[name="tpl"]') : null)
+    if (!ta) return
+    var v = t.getAttribute('data-v')
+    var a = ta.selectionStart === null || ta.selectionStart === undefined ? ta.value.length : ta.selectionStart
+    var e = ta.selectionEnd === null || ta.selectionEnd === undefined ? a : ta.selectionEnd
+    ta.value = ta.value.slice(0, a) + v + ta.value.slice(e)
+    ta.focus()
+    try { ta.setSelectionRange(a + v.length, a + v.length) } catch (x) { /* trình duyệt cũ */ }
+    S.tg.drafts = S.tg.drafts || {}
+    S.tg.drafts[ta.getAttribute('data-draft')] = ta.value
   }
   root.addEventListener('input', function (ev) {
     var el = ev.target

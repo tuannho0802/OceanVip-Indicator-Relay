@@ -34,6 +34,7 @@ import {
   type TgFormat,
   type TgTemplates,
   applyFormatEdit,
+  DEFAULT_TG_BRAND,
   applyTemplateEdit,
   defaultTgFormat,
   previewTemplate,
@@ -220,6 +221,11 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
   const fmt = await readFormat(env, server)
   if (fmt) doc.fmt = fmt
   return normalizeTgDoc(doc, now)
+}
+
+/** Tên thương hiệu của VPS (mục từ khóa Telegram, mặc định OCEAN VIP): đầu tin cảnh báo, thay cho chữ "Ocean Relay". */
+export async function tgBrand(env: Env, server: string): Promise<string> {
+  return (await readFormat(env, server))?.brand || DEFAULT_TG_BRAND
 }
 
 /** Từ khóa + múi giờ đã lưu của một VPS (undefined = chưa từng sửa: mặc định). */

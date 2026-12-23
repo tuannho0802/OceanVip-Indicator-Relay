@@ -18,7 +18,7 @@ function signalCard(s,now){
   if(s.symbol)r.append(el('span','sym',s.symbol),el('span','tf',s.tf||''));
   if(s.src==='worker')r.append(el('span','src','qua Worker'));r.append(el('span','time','#'+s.id+' · '+ago(Math.max(0,now-s.received_at))+' trước'));c.append(r);
   if(s.kind==='entry'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP1 40%',s.tp1,'tp'),lv('TP2 80%',s.tp2,'tp'),lv('TP3 100%',s.tp3,'tp'));c.append(g);
-    if(s.rr)c.append(el('div','del','RR theo TP3 ≈ 1:'+String(Math.round(s.rr*100)/100)))}
+    if(s.rr)c.append(el('div','del','R:R theo TP3 ≈ 1:'+String(Math.round(s.rr*100)/100)))}
   else if(s.kind==='update'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP',s.tp,'tp'));c.append(g)}
   else{c.append(el('div','del','Lý do: '+(s.note||'')));c.append(el('div','raw',s.raw))}
   if(s.kind!=='unknown'){const L=latLine(s.lat);if(L)c.append(L)}
@@ -94,6 +94,15 @@ function renderTerms(list,now){
   while(T.children.length>i)T.lastChild.remove();
   let pruned=false;for(const k of Object.keys(tui))if(!seen.has(k)){delete tui[k];pruned=true}if(pruned)tuiSave()}
 const ago2=s=>s==null?'chưa':ago(s)+' trước';
+// Tên thương hiệu trên thanh trên cùng và tiêu đề tab: Server trả info.brand (cài ở mục Ảnh tổng kết); chưa có thì "OCEAN VIP".
+let brandNow='';
+function setBrand(name){
+  name=String(name||'').trim().slice(0,40)||'OCEAN VIP';if(name===brandNow)return;brandNow=name;
+  const B=$('brand');if(B){const i=name.lastIndexOf(' ');B.replaceChildren();if(i>0){B.append(name.slice(0,i));B.append(el('b','',name.slice(i)))}else B.append(name);B.dataset.brand=name}
+  document.querySelectorAll('[data-brand-text]').forEach(x=>{x.textContent=name});
+  document.title=name}
+// Tín hiệu mới (chưa thấy ở lần vẽ trước) trượt nhẹ vào; lần vẽ đầu không có hiệu ứng.
+let seenSig=null;
 async function poll(){
   try{
     const [r,i]=await Promise.all([fetch('/api/state',{cache:'no-store'}),fetch('/api/info',{cache:'no-store'})]);
@@ -119,7 +128,10 @@ async function poll(){
     const LS=$('latSum'),ls=d.latency;
     if(ls&&ls.n){LS.hidden=false;LS.textContent='Độ trễ 24h ('+ls.n+' tín hiệu, trung vị / p95): Worker→VPS '+q2(ls.wv)+' · VPS→EA nhận '+q2(ls.ea)+' · VPS→EA báo vào lệnh '+q2(ls.fill)}
     else LS.hidden=true;
-    const S=$('signals');S.replaceChildren(...(d.signals.length?d.signals.map(s=>signalCard(s,d.now)):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')]));
+    if(info)setBrand(info.brand);
+    const first=seenSig===null,ids=new Set();
+    const S=$('signals');S.replaceChildren(...(d.signals.length?d.signals.map(s=>{const c=signalCard(s,d.now);ids.add(s.id);if(!first&&!seenSig.has(s.id))c.classList.add('fx-new');return c}):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')]));
+    seenSig=ids;
     renderTerms(d.terminals,d.now);
     if(window.onData)window.onData(info,d);
   }catch{if(!document)return;$('conn').textContent='mất kết nối';$('conn').className='pill bad'}}

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AlertTarget, defaultHealthCfg } from '../shared/health'
-import { type CardData, type CardKind, type Challenge, DEFAULT_CAPTION, type Deal, baseSymbol, buildCaption, buildCardSvg, demoDeals, fmtPct, fmtTime, money, summarize } from '../shared/profit-card'
+import { CARD_MAX_ROWS, CARD_THEMES, type CardData, type CardKind, type CardLang, type CardTheme, type Challenge, DEFAULT_CAPTION, type Deal, LEGACY_CAPTION_VI, baseSymbol, buildCaption, buildCardSvg, challengeText, demoDeals, fmtTime, money, summarize } from '../shared/profit-card'
 import { normSymbol } from '../shared/symbols'
 import { DEFAULT_FOLLOW_URL } from '../shared/telegram'
 import { type TgOutcome, backoffSec, tgSendPhoto } from '../shared/telegram-push'
@@ -56,6 +56,14 @@ export type ProfitCfg = {
   challenge: { on: boolean; name: string; start: string; days: number; base: number | null }
   /** Kích thước pip riêng theo symbol (ví dụ { XAUUSD: 0.1 }). */
   pips: Record<string, number>
+  /** Ngôn ngữ chữ trên ảnh + chữ kèm ảnh (bản 0.1.6, mặc định tiếng Anh). */
+  lang: CardLang
+  /** Bảng màu: ocean (xanh biển) hoặc gold (vàng kim). */
+  theme: CardTheme
+  show_pips: boolean
+  show_pct: boolean
+  /** Số dòng lệnh vẽ tối đa trên ảnh (1–8). */
+  max_rows: number
 }
 
 /**
@@ -71,6 +79,27 @@ export const MAX_PROFIT_CHATS = 10
 export const LOGO_MAX_BYTES = 300 * 1024
 const CHAT_REC_RE = /^c_[a-z0-9]{12}$/
 
+/** Chữ mặc định trên ảnh theo ngôn ngữ (bản 0.1.6: thương hiệu mặc định "OCEAN VIP", thay cho "Ocean Relay"). */
+export type ProfitTexts = Pick<ProfitCfg, 'title' | 'badge' | 'footer_lead' | 'footer_btn' | 'disclaimer'>
+export const PROFIT_TEXTS: Record<CardLang, ProfitTexts> = {
+  en: { title: 'OCEAN VIP · XAUUSD Signals', badge: 'OCEAN VIP', footer_lead: 'Follow our signals every day at', footer_btn: 'Join now', disclaimer: 'For reference only. Not investment advice.' },
+  vi: { title: 'OCEAN VIP · XAUUSD Signals', badge: 'OCEAN VIP', footer_lead: 'Theo dõi tín hiệu mỗi ngày tại', footer_btn: 'Tham gia ngay', disclaimer: 'Tham khảo, không phải lời khuyên đầu tư.' },
+}
+/**
+ * Chữ mặc định của các bản cũ (0.1.5 trở về trước). Cấu hình đã lưu còn đúng các chữ này nghĩa là người dùng chưa tự sửa:
+ * khi đọc được đổi sang mặc định mới (theo ngôn ngữ đang chọn), để "Ocean Relay" / chữ Việt không còn trên ảnh sau khi cập nhật.
+ */
+const LEGACY_TEXTS: Record<keyof ProfitTexts, string[]> = {
+  title: ['Ocean Relay · XAUUSD Signals', 'OCEAN Relay · XAUUSD Signals', 'Ocean Relay'],
+  badge: ['OCEAN RELAY', 'OCEAN'],
+  footer_lead: ['Theo dõi tín hiệu mỗi ngày tại', 'Theo dõi tín hiệu hằng ngày tại'],
+  footer_btn: ['Tham gia ngay', 'Vào web ngay', 'Vào web ngay →'],
+  disclaimer: ['Tham khảo, không phải lời khuyên đầu tư.'],
+}
+const TEXT_KEYS = Object.keys(LEGACY_TEXTS) as (keyof ProfitTexts)[]
+/** Chữ `v` của trường `k` có phải chữ mặc định (của bất kỳ ngôn ngữ nào, hoặc của bản cũ) không. */
+const isDefaultText = (k: keyof ProfitTexts, v: string): boolean => v === PROFIT_TEXTS.en[k] || v === PROFIT_TEXTS.vi[k] || LEGACY_TEXTS[k].includes(v)
+
 export const defaultProfitCfg = (): ProfitCfg => ({
   enabled: true,
   login: null,
@@ -83,17 +112,18 @@ export const defaultProfitCfg = (): ProfitCfg => ({
   goal_pct: 1,
   goal_amount: 0,
   groups: {},
-  title: 'Ocean Relay · XAUUSD Signals',
-  badge: 'OCEAN RELAY',
+  ...PROFIT_TEXTS.en,
   logo: null,
-  footer_lead: 'Theo dõi tín hiệu mỗi ngày tại',
   // Yêu cầu 23/12/2026: dải cuối ảnh mời vào kênh Telegram thay cho trang web.
   footer_site: 'https://t.me/oceansignalgood',
-  footer_btn: 'Tham gia ngay',
-  disclaimer: 'Tham khảo, không phải lời khuyên đầu tư.',
   caption: DEFAULT_CAPTION,
   challenge: { on: false, name: 'Challenge #01', start: '', days: 5, base: null },
   pips: {},
+  lang: 'en',
+  theme: 'ocean',
+  show_pips: true,
+  show_pct: true,
+  max_rows: CARD_MAX_ROWS,
 })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -108,7 +138,12 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 export function sanitizeProfitCfg(v: unknown): ProfitCfg {
   const d = defaultProfitCfg()
   if (!isObj(v)) return d
-  const r = applyProfitEdit(d, v, { logins: null, liveChats: null, balanceOf: () => null })
+  // Cấu hình của bản cũ không có `lang`: là tiếng Anh (mặc định mới). Chữ còn là mặc định cũ thì lấy mặc định mới.
+  const lang: CardLang = v.lang === 'vi' ? 'vi' : 'en'
+  const src: Record<string, unknown> = { ...v, lang }
+  for (const k of TEXT_KEYS) if (typeof src[k] === 'string' && isDefaultText(k, (src[k] as string).normalize('NFC').trim())) src[k] = PROFIT_TEXTS[lang][k]
+  if (typeof src.caption === 'string' && src.caption.normalize('NFC').trim() === LEGACY_CAPTION_VI) src.caption = DEFAULT_CAPTION
+  const r = applyProfitEdit(d, src, { logins: null, liveChats: null, balanceOf: () => null })
   return r.ok ? r.cfg : d
 }
 
@@ -177,6 +212,23 @@ export function applyProfitEdit(cur: ProfitCfg, b: Record<string, unknown>, ctx:
       c[k] = v.trim()
     }
   }
+  if ('lang' in b) {
+    if (b.lang !== 'en' && b.lang !== 'vi') return bad('Ngôn ngữ của ảnh phải là English hoặc Tiếng Việt.')
+    // Đổi ngôn ngữ: chữ nào còn là chữ mặc định (kể cả chữ mặc định giao diện vừa gửi lại) thì đổi theo ngôn ngữ mới.
+    if (b.lang !== c.lang) for (const k of TEXT_KEYS) if (isDefaultText(k, c[k])) c[k] = PROFIT_TEXTS[b.lang][k]
+    c.lang = b.lang
+  }
+  if ('theme' in b) {
+    if (!(CARD_THEMES as readonly unknown[]).includes(b.theme)) return bad('Màu ảnh phải là Ocean hoặc Gold.')
+    c.theme = b.theme as CardTheme
+  }
+  if ('show_pips' in b) c.show_pips = b.show_pips !== false
+  if ('show_pct' in b) c.show_pct = b.show_pct !== false
+  if ('max_rows' in b) {
+    const n = num(b.max_rows)
+    if (n === null || !Number.isInteger(n) || n < 1 || n > CARD_MAX_ROWS) return bad(`Số dòng lệnh trên ảnh phải từ 1 đến ${CARD_MAX_ROWS}.`)
+    c.max_rows = n
+  }
   if ('caption' in b) {
     const v = str(b.caption ?? '', 1024)
     if (v === null) return bad('Chữ kèm ảnh không hợp lệ.')
@@ -230,6 +282,19 @@ export function applyProfitEdit(cur: ProfitCfg, b: Record<string, unknown>, ctx:
     c.pips = m
   }
   return { ok: true, cfg: c }
+}
+
+/** Nhãn nhỏ trên ảnh (phía trên tên symbol), theo ngôn ngữ của ảnh. */
+export function cardLabel(c: Pick<ProfitCfg, 'lang' | 'every_h' | 'goal_mode' | 'goal_pct' | 'goal_amount' | 'window_h'>, kind: CardKind, cur: string): string {
+  const h = c.every_h || 24
+  if (c.lang === 'vi') {
+    if (kind === 'period') return `Tổng kết ${h} giờ`
+    if (kind === 'goal') return c.goal_mode === 'pct' ? `Đạt mốc +${String(c.goal_pct).replace('.', ',')}% / ${c.window_h} giờ` : `Đạt mốc ${money(c.goal_amount, cur)} / ${c.window_h} giờ`
+    return 'Kết quả lệnh'
+  }
+  if (kind === 'period') return `${h}-hour summary`
+  if (kind === 'goal') return c.goal_mode === 'pct' ? `Target +${c.goal_pct}% in ${c.window_h}h` : `Target ${money(c.goal_amount, cur)} in ${c.window_h}h`
+  return 'Trade results'
 }
 
 /** Lệnh đã đóng từ Gateway (dữ liệu lạ): dòng hỏng bị bỏ. `ea`: 1 lệnh của EA, 0 lệnh tay, null không rõ. */
@@ -377,9 +442,7 @@ export class ProfitReport {
   }
 
   private label(c: ProfitCfg, kind: CardKind, cur: string): string {
-    if (kind === 'period') return `Tổng kết ${c.every_h || 24} giờ`
-    if (kind === 'goal') return c.goal_mode === 'pct' ? `Đạt mốc +${String(c.goal_pct).replace('.', ',')}% / ${c.window_h} giờ` : `Đạt mốc ${money(c.goal_amount, cur)} / ${c.window_h} giờ`
-    return 'Kết quả lệnh'
+    return cardLabel(c, kind, cur)
   }
 
   /** Dựng số liệu của thẻ cho một khoảng thời gian. `base` = số dư đầu kỳ (null = tự tính: số dư hiện tại trừ lãi đã đóng trong kỳ). */
@@ -400,6 +463,11 @@ export class ProfitReport {
       challenge: demo && c.challenge.on ? { name: c.challenge.name, day: 1, days: c.challenge.days, pct: 3.5 } : this.challenge(c, balance, now, tz),
       brand: { title: c.title, badge: c.badge, logo: c.logo, footer_lead: c.footer_lead, footer_site: follow, footer_btn: c.footer_btn, disclaimer: c.disclaimer },
       pips: c.pips,
+      lang: c.lang,
+      theme: c.theme,
+      show_pips: c.show_pips,
+      show_pct: c.show_pct,
+      max_rows: c.max_rows,
     }
   }
 
@@ -567,6 +635,9 @@ export class ProfitReport {
     return {
       ok: true,
       cfg: c,
+      // Chữ mặc định từng ngôn ngữ + các bảng màu (để giao diện hiện gợi ý / nút "Về mặc định").
+      defaults: { en: { ...PROFIT_TEXTS.en, caption: DEFAULT_CAPTION }, vi: { ...PROFIT_TEXTS.vi, caption: DEFAULT_CAPTION } },
+      themes: CARD_THEMES,
       accounts: [...accounts.values()],
       chats: live,
       missing: c.chats.filter((id) => !this.targets({ ...c, chats: [id] }).length),
@@ -575,7 +646,7 @@ export class ProfitReport {
       challenge_text: (() => {
         const t = c.login ? this.terminalOf(c.login) : undefined
         const ch = this.challenge(c, t?.balance ?? null, now, tz)
-        return ch ? `${ch.name} · Ngày ${ch.day}/${ch.days} · ${fmtPct(ch.pct)}` : null
+        return ch ? challengeText(ch, 'vi', false) : null
       })(),
       log,
     }

@@ -3,20 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>OCEAN Relay</title>
+<title>OCEAN VIP</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🌊%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/telegram.css">
 </head>
 <body>
 <header>
-  <div class="logo">OCEAN<b> RELAY</b></div>
-  <span class="pill" id="conn">đang kết nối…</span>
-  <div class="sp"></div>
-  <span class="pill" id="worker" hidden></span>
-  <span class="pill" id="tunnel" hidden></span>
-  <span class="pill" id="clock" hidden></span>
-  <span class="pill" id="age"></span>
+  <div class="logo"><span class="mark" aria-hidden="true">🌊</span><span id="brand" data-brand="OCEAN VIP">OCEAN<b> VIP</b></span></div>
+  <div class="hdr-pills">
+    <span class="pill" id="conn">đang kết nối…</span>
+    <div class="sp"></div>
+    <span class="pill" id="worker" hidden></span>
+    <span class="pill" id="tunnel" hidden></span>
+    <span class="pill" id="clock" hidden></span>
+    <span class="pill" id="age"></span>
+  </div>
   <a class="btn ghost sm" id="setupBtn" href="#setup" hidden>⚙ Cài đặt</a>
 </header>
 <div class="banner" id="banner" hidden>
@@ -45,19 +47,30 @@
 </main>
 <main id="setupView" hidden>
   <div class="setup">
-    <div class="setup-top"><h1>Cài đặt OCEAN Relay</h1><a class="btn ghost sm" href="#">← Xem tín hiệu</a></div>
+    <nav class="setup-nav" aria-label="Các mục cài đặt">
+      <a href="#setup" data-goto="secStatus">Trạng thái</a>
+      <a href="#setup" data-goto="secCode">Mã kết nối</a>
+      <a href="#setup" data-goto="secAccounts">Tài khoản MT5</a>
+      <a href="#setup" data-goto="adv">Nâng cao</a>
+      <a href="#setup" data-goto="secMt5">Việc trong MT5</a>
+      <a href="#setup" data-goto="tgCard">Telegram</a>
+      <a href="#setup" data-goto="pfCard">Ảnh tổng kết</a>
+      <a href="#setup" data-goto="updCard">Cập nhật</a>
+    </nav>
+    <div class="setup-main">
+    <div class="setup-top"><h1>Cài đặt <span data-brand-text>OCEAN VIP</span></h1><a class="btn ghost sm" href="#">← Xem tín hiệu</a></div>
     <p class="lead">Dán mã kết nối là chạy ngay, không phải cài lại hay sửa tệp. Bạn có thể quay lại trang này bất cứ lúc nào để đổi.</p>
 
-    <section class="card"><h2>Trạng thái</h2><ul class="checks" id="checks"></ul></section>
+    <section class="card" id="secStatus"><h2>Trạng thái</h2><ul class="checks" id="checks"></ul></section>
 
-    <section class="card">
+    <section class="card" id="secCode">
       <h2>1 · Mã kết nối</h2>
       <p class="hint" id="codeCurrent"></p>
       <input id="fCode" type="text" autocomplete="off" spellcheck="false" placeholder="Dán mã bắt đầu bằng ocean1. vào đây">
       <p class="hint">Lấy mã ở trang quản lý Worker (tab Kết nối → + Thêm VPS → Lấy mã kết nối → Sao chép), hoặc do người quản trị gửi riêng cho bạn. Mã đã chứa địa chỉ Worker và khóa của bạn, không phải nhập gì thêm. Để trống ô này nếu không muốn đổi mã.</p>
     </section>
 
-    <section class="card">
+    <section class="card" id="secAccounts">
       <h2>2 · Tài khoản MT5 được nhận tín hiệu</h2>
       <input id="fAccounts" type="text" autocomplete="off" spellcheck="false" placeholder="ví dụ: 900001, 900002">
       <p class="hint">Cách nhau bằng dấu phẩy. Để trống = mọi tài khoản MT5 trên máy này.</p>
@@ -89,7 +102,7 @@
     </div>
     <div class="msg" id="setupMsg" role="status" aria-live="polite"></div>
 
-    <section class="card">
+    <section class="card" id="secMt5">
       <h2>3 · Việc cần làm trong MT5 (chỉ một lần)</h2>
       <ol class="steps">
         <li>Vào <b>Tools › Options › Expert Advisors</b>, bật <b>Allow WebRequest for listed URL</b> và thêm địa chỉ <code id="gwUrl">http://127.0.0.1:47860</code> <button class="btn ghost sm" id="btnCopy" type="button">Chép</button> <button class="btn ghost sm" id="btnPortFocus" type="button">Trùng cổng? Đổi cổng</button></li>
@@ -151,7 +164,7 @@
 
     <section class="card tg" id="pfCard">
       <h2>Ảnh tổng kết lợi nhuận</h2>
-      <p class="hint">Chọn một tài khoản trên VPS làm mốc. Bot gửi ảnh kết quả các lệnh đã đóng vào nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ, vào 00:00, 06:00, 12:00, 18:00) và ngay khi lãi trong X giờ gần nhất đạt mốc (mặc định 1% tài khoản trong 12 giờ). Cần EA MT5 0.9.0 / MT4 0.8.0 trở lên (EA báo lịch sử lệnh đã đóng). Nút <b>Xem trước</b> không gửi gì.</p>
+      <p class="hint pf-intro">Chọn một tài khoản trên VPS làm mốc. Bot gửi ảnh kết quả các lệnh đã đóng vào nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ, vào 00:00, 06:00, 12:00, 18:00) và ngay khi lãi trong X giờ gần nhất đạt mốc (mặc định 1% tài khoản trong 12 giờ). Cần EA MT5 0.9.0 / MT4 0.8.0 trở lên (EA báo lịch sử lệnh đã đóng). Nút <b>Xem trước</b> không gửi gì.</p>
       <div id="pfBody"></div>
       <div class="msg sm" id="pfMsg" role="status" aria-live="polite"></div>
     </section>
@@ -177,8 +190,10 @@
       </div>
       <div class="msg sm" id="updMsg" role="status" aria-live="polite"></div>
     </section>
+    </div>
   </div>
 </main>
+<script src="/fx.js"></script>
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
 <script src="/telegram.js"></script>

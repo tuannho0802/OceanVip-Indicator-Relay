@@ -34,14 +34,76 @@
 .tg-ph summary{cursor:pointer;font-size:12px;color:var(--muted)}
 /* Ô symbol gửi Telegram trên từng nhóm */
 .tg-syms{flex-wrap:wrap;gap:6px;margin-top:4px}.tg-syms input{flex:1 1 220px;min-width:160px}
-/* Ảnh tổng kết lợi nhuận (profit.js) */
-.pf-f{display:flex;flex-direction:column;gap:3px;margin:6px 0}
+/* Ảnh tổng kết lợi nhuận (profit.js): cột cài đặt + cột xem trước dính theo khi cuộn (máy tính), xếp dọc (điện thoại). */
+.pf-layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;align-items:start;margin-top:10px}
+@media(max-width:1180px){.pf-layout{grid-template-columns:1fr}}
+.pf-form{min-width:0}
+.pf-side{position:sticky;top:76px;min-width:0}
+@media(max-width:1180px){.pf-side{position:static}}
+.pf-side-h{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:2px 0 8px}
+.pf-sec{border:1px solid var(--line);border-radius:12px;background:var(--panel2);margin:0 0 10px}
+.pf-sec>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:11px 14px;font-weight:700;user-select:none;border-radius:12px;transition:background-color .15s}
+.pf-sec>summary::-webkit-details-marker{display:none}
+.pf-sec>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg);transition:transform .2s var(--ease);flex:none}
+.pf-sec[open]>summary::before{transform:rotate(45deg)}
+.pf-sec>summary:hover{background:var(--soft)}
+.pf-sec-t{flex:none}
+.pf-sec-s{margin-left:auto;color:var(--muted);font-weight:500;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pf-sec-b{padding:2px 14px 14px}
+.pf-f{display:flex!important;flex-direction:column;gap:4px;margin:8px 0!important;font-weight:400!important}
 .pf-l{font-size:12px;font-weight:600}
-.pf-h{font-size:11px;color:var(--muted)}
-.pf-row{display:flex;flex-wrap:wrap;gap:10px}
-.pf-row>.pf-f{flex:1 1 180px}
+.pf-h{font-size:11.5px;color:var(--muted);line-height:1.45}
+.pf-row{display:flex;flex-wrap:wrap;gap:0 14px}
+.pf-row>.pf-f{flex:1 1 200px;min-width:0}
+.pf-row.pf-off{opacity:.5}
+.setup .pf-f input[type=text],.setup .pf-f input[type=number],.setup .pf-f input[type=date],.setup .pf-f select,.setup .pf-f textarea{width:100%;font:13px "Segoe UI",system-ui,sans-serif}
+.pf-chips{display:flex;flex-wrap:wrap;gap:8px 18px;margin:6px 0}
+.pf-sw{padding:6px 0}
 .pf-groups{display:flex;flex-direction:column;gap:6px}
-.pf-g{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:6px 8px;border:1px solid var(--line,#d8e3ec);border-radius:8px}
-.pf-gname{min-width:160px;font-weight:600!important}
-.pf-f textarea{width:100%;font:inherit;font-size:12px}
-.pf-img{display:block;max-width:100%;width:420px;margin-top:10px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.pf-g{display:grid;grid-template-columns:minmax(160px,1fr) auto;align-items:center;gap:6px 14px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel);transition:border-color .2s,background-color .2s}
+.pf-g.on{border-color:var(--accent)}
+.pf-gname{font-weight:600!important;color:var(--text)!important;font-size:13px!important}
+.pf-gctl{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;justify-content:flex-end}
+.setup .pf-gctl select{width:auto;font:13px "Segoe UI",system-ui,sans-serif;min-height:32px;padding:4px 8px}
+.pf-gfollow{grid-column:1/-1;font-family:inherit!important}
+@media(max-width:560px){.pf-g{grid-template-columns:1fr}.pf-gctl{justify-content:flex-start}}
+.pf-goal{margin-top:6px}
+.pf-bar{height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:4px}
+.pf-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#1f7fd6);border-radius:99px;transition:width .6s var(--ease)}
+.pf-logo{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.pf-logo-img{width:40px;height:40px;border-radius:10px;object-fit:cover;border:1px solid var(--line)}
+.pf-ph{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:-2px 0 6px}
+.pf-tok,.tg-tok{font:11.5px Consolas,"Cascadia Mono",ui-monospace,monospace;padding:2px 7px;border-radius:7px;border:1px solid var(--line2);background:var(--panel);color:var(--accent);cursor:pointer;transition:background-color .15s,border-color .15s}
+.pf-tok:hover,.tg-tok:hover{border-color:var(--accent);background:var(--soft)}
+.pf-bar-acts{position:sticky;bottom:0;z-index:3;background:var(--panel);padding:10px 0 4px;margin:0;border-top:1px solid var(--line);align-items:center}
+.pf-dirty{font-size:12px;color:var(--warn);font-weight:600}
+.pf-dirty::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:1px}
+.pf-pv{position:relative;border:1px dashed var(--line2);border-radius:14px;min-height:220px;display:flex;align-items:center;justify-content:center;background:var(--panel2);overflow:hidden;transition:border-color .2s}
+.pf-pv.has{border-style:solid;background:transparent;min-height:0}
+.pf-pv-empty{color:var(--muted);font-size:12px;text-align:center;padding:18px;max-width:240px}
+.pf-pv.has .pf-pv-empty{display:none}
+.pf-pv-spin{display:none;position:absolute;inset:0;background:rgba(127,127,127,.12);align-items:center;justify-content:center}
+.pf-pv-spin::after{content:"";width:28px;height:28px;border-radius:50%;border:3px solid var(--accent);border-top-color:transparent;animation:spin .8s linear infinite}
+.pf-pv.busy .pf-pv-spin{display:flex}
+.pf-img{display:block;width:100%;height:auto;border-radius:12px;animation:fxIn .3s var(--ease)}
+@media(max-width:1180px){.pf-img{max-width:460px;margin:0 auto}}
+.pf-side .actions{margin:10px 0 4px}
+.pf-log{font-size:12px}.pf-log li{padding:3px 0 3px 22px}
+.pf-skel{color:var(--muted);font-size:12px;padding:18px;text-align:center;border:1px dashed var(--line);border-radius:12px}
+.pf-intro{margin-bottom:4px}
+/* Telegram: dòng bot/nhóm gọn hơn, trạng thái nhóm, ô symbol + link theo dõi xếp lưới, chỗ trống bấm để chèn. */
+.tg-row{border-radius:12px;padding:10px 12px;background:var(--panel2);transition:border-color .2s}
+.tg-row:hover{border-color:var(--line2)}
+.tg-state{font-size:11px;font-weight:700;padding:2px 9px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.tg-state.ok{color:var(--buy)}.tg-state.off{color:var(--muted)}.tg-state.warn{color:var(--warn)}
+.tg-fields{display:grid;grid-template-columns:1fr;gap:2px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
+.tg-fl{font-size:12px;min-width:150px}
+.tg-syms .tg-sub{font-family:inherit;flex-basis:100%;padding-left:156px}
+@media(max-width:640px){.tg-fl{min-width:0;flex-basis:100%}.tg-syms .tg-sub{padding-left:0}.tg-row .tg-top>.btn{flex:0 0 auto}.tg-row select{max-width:100%}}
+.tg-toks{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.tg-toks .hint{margin:0 4px 0 0}
+.tg-cnt{display:block;text-align:right;font-size:11px;color:var(--muted);margin-top:2px}
+.tg-ph{margin:2px 0}
+.tg-add{padding:10px;border:1px dashed var(--line2);border-radius:12px;background:var(--panel2)}
+.tg-ta:focus,.tg-row select:focus,.tg-add input:focus,.tg-add select:focus,.tg-edit input:focus,.tg-kw input:focus,.tg-kw select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(25,195,177,.18)}
+.pf-sec-b>.tg-inl{display:flex!important;margin:8px 0!important;color:var(--text)!important;font-size:13px!important}

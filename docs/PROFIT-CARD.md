@@ -1,7 +1,7 @@
-# Ảnh tổng kết lợi nhuận gửi Telegram (bản 0.1.5)
+# Ảnh tổng kết lợi nhuận gửi Telegram (bản 0.1.5, cập nhật 0.1.6)
 
 Bot gửi một ảnh "kết quả lệnh" (bố cục như ảnh mẫu: tiêu đề, logo, symbol + chiều lệnh, tổng pip, từng lệnh với giá mở → giá đóng, lãi, giờ đóng,
-TỔNG LÃI, dòng challenge, dải quảng bá) vào các nhóm Telegram bạn chọn, kèm một dòng chữ. Tông màu xanh biển của Ocean Relay.
+TOTAL PROFIT, dòng challenge, dải quảng bá) vào các nhóm Telegram bạn chọn, kèm một dòng chữ. Mặc định tiếng Anh, tên OCEAN VIP, màu Ocean (xanh biển); chọn được tiếng Việt và màu Gold.
 
 ## Cài đặt (bản cài trên VPS)
 
@@ -15,12 +15,18 @@ Trang Cài đặt (`http://127.0.0.1:8090/#setup`) → mục **Ảnh tổng kế
 | Chỉ lệnh Indicator (từng nhóm) | bật | Bật = chỉ tính lệnh EA vào theo tín hiệu Indicator (đúng `InpMagic` của EA). Tắt = tính cả lệnh vào tay (và EA khác). |
 | Tổng kết định kỳ | mỗi 6 giờ | Theo mốc giờ tròn của múi giờ trong mục Telegram (mặc định giờ VN): 00:00, 06:00, 12:00, 18:00. Chọn 1–24 giờ hoặc Tắt. Kỳ không có lệnh nào đóng thì không gửi. Tùy chọn "Bỏ qua kỳ có tổng lỗ". |
 | Gửi ngay khi lãi đạt mốc | bật, 1% trong 12 giờ | Tính riêng từng nhóm (theo cài của nhóm). Lãi đã đóng trong X giờ gần nhất ≥ ngưỡng thì gửi ngay. Ngưỡng là % số dư (số dư đầu cửa sổ) hoặc **số tiền** theo tiền tệ tài khoản (USD; tài khoản cent là USC). Gửi xong thì đếm lại từ lúc gửi, nên không gửi lặp cho cùng các lệnh. |
-| Chữ trên ảnh | | Dòng tiêu đề, chữ trên huy hiệu (khi không có logo), logo PNG/JPEG (tối đa 300 KB), dòng mời (mặc định "Theo dõi tín hiệu mỗi ngày tại") + chữ trên nút (mặc định "Tham gia ngay"). **Link theo dõi** sửa riêng từng nhóm/kênh ở ô "Link theo dõi" ngay trên dòng của nhóm (bản cài: mục Telegram; Worker: tab Telegram; hai bên đồng bộ): mặc định `https://t.me/oceansignalgood`, nhận `@kenh`, `t.me/kenh` hoặc trang web https; để trống = ảnh gửi vào nhóm đó không có dải cuối, dòng lưu ý. |
-| Chữ kèm ảnh | | HTML của Telegram, tối đa 1024 ký tự. Chỗ trống: `{title} {headline} {label} {symbol} {side} {count} {wins} {pips} {total} {pct} {pct_line} {date} {time} {challenge} {site}`. |
+| Ngôn ngữ trên ảnh | English | English hoặc Tiếng Việt (chữ cố định trên ảnh, nhãn "6-hour summary", chữ kèm ảnh mặc định). Đổi ngôn ngữ thì chữ nào còn để mặc định cũng đổi theo; chữ bạn đã tự sửa giữ nguyên. |
+| Màu ảnh | Ocean | Ocean (xanh biển → xanh ngọc) hoặc Gold (nâu đêm → vàng kim). |
+| Hiện số pip / Hiện % tài khoản | bật | Tắt pip thì góc phải đầu ảnh hiện số tiền thay cho pip. |
+| Số dòng lệnh trên ảnh | 8 | 1–8; còn lại gộp một dòng "… and N more trades". |
+| Chữ trên ảnh | | Dòng tiêu đề (mặc định "OCEAN VIP · XAUUSD Signals"), chữ trên huy hiệu (mặc định "OCEAN VIP", khi không có logo), logo PNG/JPEG (tối đa 300 KB), dòng mời (mặc định "Follow our signals every day at") + chữ trên nút (mặc định "Join now"). Cấu hình của bản 0.1.5 còn để chữ mặc định cũ ("Ocean Relay", chữ Việt) tự đổi sang mặc định mới khi cập nhật. **Link theo dõi** sửa riêng từng nhóm/kênh ở ô "Link theo dõi" ngay trên dòng của nhóm (bản cài: mục Telegram; Worker: tab Telegram; hai bên đồng bộ): mặc định `https://t.me/oceansignalgood`, nhận `@kenh`, `t.me/kenh` hoặc trang web https; để trống = ảnh gửi vào nhóm đó không có dải cuối, dòng lưu ý. |
+| Chữ kèm ảnh | | HTML của Telegram, tối đa 1024 ký tự. Chỗ trống: `{title} {headline} {label} {symbol} {side} {count} {trades_word} {wins} {pips} {pips_word} {total} {pct} {pct_line} {date} {time} {challenge} {site}` (`{trades_word}`/`{pips_word}` = trades/pips hoặc lệnh/pip theo ngôn ngữ). |
 | Challenge | tắt | Tên (ví dụ Challenge #02), ngày bắt đầu, số ngày, số dư lúc bắt đầu (để trống = số dư khi lưu). Ảnh hiện "Challenge #02 · Ngày 3/5 · Challenge tới giờ +35,8%" = (số dư hiện tại − số dư gốc) / số dư gốc. |
 | Kích thước pip riêng | tự đoán | Vàng 0.1 (như ảnh mẫu: 3595.77 → 3590.70 = 50.7 pip), bạc 0.01, JPY 0.01, crypto/chỉ số 1, dầu 0.01, forex 0.0001. Ghi đè dạng `XAUUSD=0.1`. |
 
 Nút **Xem trước ảnh** / **Xem ảnh chạm mốc** vẽ ảnh theo cài đặt đã lưu, không gửi gì (tài khoản chưa có lệnh thì dùng số liệu mẫu).
+Bản 0.1.5 hiện ảnh vỡ ở đây: trang hiện ảnh bằng địa chỉ `blob:` mà chính sách bảo mật của trang (`img-src 'self' data:`) chặn, trên mọi trình duyệt.
+Từ 0.1.6 ảnh xem trước hiện bằng `data:`; ảnh gửi Telegram không bị ảnh hưởng (vẽ trên VPS).
 Nút **Gửi ngay vào nhóm** gửi mỗi nhóm ảnh các lệnh đã đóng trong chu kỳ vừa qua theo cài của nhóm đó (nhóm không có lệnh khớp thì bỏ qua). Xem trước vẽ cho nhóm đầu tiên đang chọn. Mục "Đã gửi gần đây" ghi kết quả từng nhóm.
 
 ## Dữ liệu lấy từ đâu

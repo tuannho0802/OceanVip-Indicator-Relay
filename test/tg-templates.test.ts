@@ -219,7 +219,8 @@ describe('bản đồng bộ (TgDoc): mẫu, công tắc mốc Entry, từ khóa
   it('sanitize giữ mẫu hợp lệ (NFC), bỏ mẫu hỏng, giữ need_entry=false; bản cũ không có trường thì không thêm', () => {
     const d = sanitizeTgDoc({ v: 1, bots: [], chats: [{ ...chat(), tpl: { tp1: nfd('Chạm TP1 {symbol}'), sl: '<b>hỏng', bogus: 'x' }, need_entry: false }], fmt: { updated: 3, keywords: { sl: ['Cắt lỗ'] }, tz: 0 } })
     expect(d.chats[0]).toEqual({ ...chat(), tpl: { tp1: 'Chạm TP1 {symbol}' }, need_entry: false })
-    expect(d.fmt).toEqual({ updated: 3, keywords: { ...DEFAULT_TG_KEYWORDS, sl: ['Cắt lỗ'] }, tz: 0 })
+    // Bản cũ không có brand: lấy mặc định OCEAN VIP.
+    expect(d.fmt).toEqual({ updated: 3, keywords: { ...DEFAULT_TG_KEYWORDS, sl: ['Cắt lỗ'] }, tz: 0, brand: 'OCEAN VIP' })
     const old = sanitizeTgDoc({ v: 1, bots: [], chats: [chat()] })
     expect(old.chats[0]).toEqual(chat())
     expect(old.fmt).toBeUndefined()

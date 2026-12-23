@@ -14,7 +14,7 @@ import { TOKEN } from './tg-fake'
  */
 
 const brand = { title: 'Ocean Relay · XAUUSD', badge: 'OCEAN RELAY', logo: null, footer_lead: 'Theo dõi tín hiệu mỗi ngày tại', footer_site: 'oceanrelay.com', footer_btn: 'Vào web ngay →', disclaimer: 'Tham khảo, không phải lời khuyên đầu tư.' }
-const card = (over: Partial<CardData> = {}): CardData => ({ kind: 'period', label: 'Tổng kết 6 giờ', at: 1_800_000_000, tz: 420, currency: 'USD', deals: demoDeals(1_800_000_000), base_balance: 12_000, challenge: null, brand, ...over })
+const card = (over: Partial<CardData> = {}): CardData => ({ kind: 'period', label: 'Tổng kết 6 giờ', at: 1_800_000_000, tz: 420, currency: 'USD', deals: demoDeals(1_800_000_000), base_balance: 12_000, challenge: null, brand, lang: 'vi', ...over })
 
 describe('số liệu thẻ (giống ảnh mẫu)', () => {
   it('ảnh mẫu: 3 lệnh SELL XAUUSD.s = +94 pip, +1,555.28 $, 3/3 lệnh lãi', () => {
@@ -51,13 +51,13 @@ describe('số liệu thẻ (giống ảnh mẫu)', () => {
   })
   it('dải cuối mặc định mời vào kênh Telegram https://t.me/oceansignalgood (bỏ https:// khi vẽ)', () => {
     const d = defaultProfitCfg()
-    expect(d).toMatchObject({ footer_lead: 'Theo dõi tín hiệu mỗi ngày tại', footer_site: 'https://t.me/oceansignalgood', footer_btn: 'Tham gia ngay' })
-    const svg = buildCardSvg(card({ brand: { ...brand, footer_site: d.footer_site, footer_btn: d.footer_btn } }))
+    expect(d).toMatchObject({ footer_lead: 'Follow our signals every day at', footer_site: 'https://t.me/oceansignalgood', footer_btn: 'Join now' })
+    const svg = buildCardSvg(card({ lang: 'en', brand: { ...brand, footer_lead: d.footer_lead, footer_site: d.footer_site, footer_btn: d.footer_btn } }))
     expect(svg).toContain('>t.me/</tspan>')
     expect(svg).toContain('>oceansignalgood</tspan>')
     expect(svg).not.toContain('https://')
-    expect(svg).toContain('THEO DÕI TÍN HIỆU MỖI NGÀY TẠI')
-    expect(svg).toContain('Tham gia ngay')
+    expect(svg).toContain('FOLLOW OUR SIGNALS EVERY DAY AT')
+    expect(svg).toContain('Join now')
   })
   it('nhiều lệnh: vẽ tối đa 8 dòng, phần còn lại gộp một dòng', () => {
     const many: Deal[] = Array.from({ length: 12 }, (_, i) => ({ ticket: i + 1, symbol: 'XAUUSD', side: 'buy', volume: 0.1, open: 4000, close: 4001, open_time: 1, close_time: 1000 + i, profit: 10 }))
@@ -207,8 +207,10 @@ describe('gửi ảnh: định kỳ và chạm mốc', () => {
     expect(await app.profit.tick()).toEqual(['period'])
     expect(photos).toHaveLength(1)
     expect(photos[0]).toMatchObject({ token: TOKEN, chat: '-1001' })
-    expect(photos[0]?.caption).toContain('Tổng kết 6 giờ')
-    expect(photos[0]?.caption).toContain('2 lệnh')
+    // Mặc định tiếng Anh (bản 0.1.6), tên OCEAN VIP.
+    expect(photos[0]?.caption).toContain('6-hour summary')
+    expect(photos[0]?.caption).toContain('<b>OCEAN VIP · XAUUSD Signals</b>')
+    expect(photos[0]?.caption).toContain('2 trades')
     expect(photos[0]?.caption).toContain('+50.00 $')
     expect(await app.profit.tick()).toEqual([])
     expect(photos).toHaveLength(1)
@@ -231,9 +233,9 @@ describe('gửi ảnh: định kỳ và chạm mốc', () => {
     expect(await app.profit.tick()).toEqual(['period', 'period'])
     const a = photos.find((p) => p.chat === '-1001')
     const b = photos.find((p) => p.chat === '-1002')
-    expect(a?.caption).toContain('2 lệnh')
+    expect(a?.caption).toContain('2 trades')
     expect(a?.caption).toContain('+50.00 $')
-    expect(b?.caption).toContain('4 lệnh')
+    expect(b?.caption).toContain('4 trades')
     expect(b?.caption).toContain('+97.00 $')
     const v = await req('GET', '/api/profit')
     expect(v.json?.chats.find((x: { id: string }) => x.id === idB).opt).toEqual({ mode: 'all', ea_only: false })
@@ -245,7 +247,7 @@ describe('gửi ảnh: định kỳ và chạm mốc', () => {
     expect(r.buf.toString('utf8')).toContain('>kenhvip</tspan>')
     app.telegram.updateChat(chatId, { follow: '' })
     const r2 = await req('GET', `/api/profit/preview?kind=period&chat=${chatId}`)
-    expect(r2.buf.toString('utf8')).not.toContain('THEO DÕI TÍN HIỆU')
+    expect(r2.buf.toString('utf8')).not.toContain('FOLLOW OUR SIGNALS')
   })
 
   it('chạm mốc 1%: lãi đã đóng trong 12 giờ đạt 1% số dư thì gửi ngay, rồi đếm lại từ lúc gửi', async () => {
@@ -259,7 +261,7 @@ describe('gửi ảnh: định kỳ và chạm mốc', () => {
     app.store.upsertTerminal({ tid: 't1', now, balance: 10_000 })
     app.store.upsertDeals('111', [deal(11, now - 5, 60)], now)
     expect(await app.profit.tick()).toEqual(['goal'])
-    expect(photos[0]?.caption).toContain('Đạt mốc +1% / 12 giờ')
+    expect(photos[0]?.caption).toContain('Target +1% in 12h')
     expect(await app.profit.tick()).toEqual([])
     now += 60
     app.store.upsertDeals('111', [deal(12, now - 5, 10)], now)
@@ -301,7 +303,7 @@ describe('gửi ảnh: định kỳ và chạm mốc', () => {
     const r = await req('GET', '/api/profit/preview?kind=goal')
     expect(r.status).toBe(200)
     expect(r.type).toBe('image/png')
-    expect(r.buf.toString('utf8')).toContain('ĐẠT MỐC +1% / 12 GIỜ')
+    expect(r.buf.toString('utf8')).toContain('TARGET +1% IN 12H')
     expect(photos).toHaveLength(0)
     const s = await req('POST', '/api/profit/send', { kind: 'period' })
     expect(s.status).toBe(400)

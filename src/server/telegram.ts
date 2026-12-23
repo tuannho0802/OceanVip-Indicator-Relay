@@ -34,6 +34,7 @@ import { type AlertTarget, type HealthCfg, applyHealthEdit, defaultHealthCfg, sa
 import {
   type TgFormat,
   type TgTemplates,
+  DEFAULT_TG_BRAND,
   applyFormatEdit,
   applyTemplateEdit,
   defaultTgFormat,
@@ -293,7 +294,7 @@ export class TgService {
   async testHealth(): Promise<TgResult> {
     const targets = [...this.alertTargets().values()]
     if (targets.length === 0) return { ok: false, status: 400, error: 'Chưa chọn nhóm nhận cảnh báo nào (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.' }
-    const results = await sendAlertTest(targets, `Ocean Relay · ${this.d.cfg.serverId || 'VPS'}`, this.f, this.now)
+    const results = await sendAlertTest(targets, `${this.format().brand || DEFAULT_TG_BRAND} · ${this.d.cfg.serverId || 'VPS'}`, this.f, this.now)
     return { ok: true, results }
   }
 

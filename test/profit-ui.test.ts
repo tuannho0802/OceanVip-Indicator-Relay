@@ -44,7 +44,10 @@ describe('trang Cài đặt: Ảnh tổng kết lợi nhuận', () => {
     windows.push(w)
     w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, o)) as typeof fetch
     w.confirm = () => true
-    w.URL.createObjectURL = () => 'blob:x'
+    // Không giả URL.createObjectURL nữa: ảnh xem trước phải là data: URL (CSP của trang chặn blob:, bản 0.1.5 hiện ảnh vỡ).
+    w.URL.createObjectURL = () => {
+      throw new Error('không được dùng blob: URL (CSP img-src chặn)')
+    }
     for (const f of ['app.js', 'setup.js', 'telegram.js', 'profit.js']) w.eval(readFileSync(`ui/${f}`, 'utf8'))
     const doc = dom.window.document
     const until = async (cond: () => boolean) => {
@@ -70,7 +73,13 @@ describe('trang Cài đặt: Ảnh tổng kết lợi nhuận', () => {
     expect(app.profit.cfg()).toMatchObject({ login: '5550001', chats: [cid], goal_mode: 'amount', goal_amount: 500, window_h: 8, groups: { [cid]: { mode: 'all', ea_only: false } } })
     ;([...doc.querySelectorAll('#pfCard button')].find((x) => x.textContent === 'Xem trước ảnh') as HTMLButtonElement).click()
     await until(() => (doc.getElementById('pfMsg')?.textContent ?? '').includes('số liệu mẫu'))
-    expect((doc.getElementById('pfPreview') as HTMLImageElement).hidden).toBe(false)
+    const img = doc.getElementById('pfPreview') as HTMLImageElement
+    expect(img.hidden).toBe(false)
+    expect(img.src.startsWith('data:image/png;base64,')).toBe(true)
+    // CSP thật của trang cho phép ảnh data: (không cho blob:), nên ảnh xem trước hiện được.
+    const csp = (await fetch(`${base}/`)).headers.get('content-security-policy') ?? ''
+    expect(csp).toMatch(/img-src[^;]*\bdata:/)
+    expect(csp).not.toMatch(/img-src[^;]*blob:/)
     expect(tg.calls.filter((x) => x.method !== 'getMe')).toHaveLength(0)
   })
 })

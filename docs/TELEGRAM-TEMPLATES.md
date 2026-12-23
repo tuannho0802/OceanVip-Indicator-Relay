@@ -51,10 +51,11 @@ Test: `test/tg-templates.test.ts`, `test/tg-anchor.test.ts`, `test/tg-templates-
 | `{side}` `{side_vn}` | BUY/SELL · MUA/BÁN |
 | `{symbol}` `{tf}` (`{timeframe}`) | XAUUSD · M3 |
 | `{entry}` `{sl}` | giữ nguyên số chữ số thập phân của indicator |
-| `{tp1}` `{tp2}` `{tp3}` `{rr}` | chỉ có trong tin vào lệnh (RR theo TP3, dạng gọn: 2, 1.5, 1.71) |
+| `{tp1}` `{tp2}` `{tp3}` `{rr}` | chỉ có trong tin vào lệnh (R:R theo TP3, dạng gọn: 2, 1.5, 1.71; tin mặc định ghi `R:R 1:2`) |
 | `{tp}` `{status}` | giá TP và chữ trạng thái trong tin cập nhật |
 | `{kind}` | tên loại, ví dụ "Chạm TP1" |
-| `{indicator}` | tên indicator |
+| `{indicator}` | tên thương hiệu ở ô **Tên cuối tin** (mục từ khóa, chung cho cả VPS, mặc định `OCEAN VIP`; để trống = rỗng) |
+| `{indicator_raw}` | tên gốc indicator gửi trong alert, ví dụ `OCEAN VIP by Duong` |
 | `{time}` `{date}` | giờ/ngày nhận tín hiệu theo múi giờ của VPS (`fmt.tz`, phút; mặc định UTC+7) |
 
 - Dòng có chỗ trống mà **mọi** chỗ trống đều rỗng thì bỏ cả dòng (ví dụ `TP1: {tp1}` trong tin cập nhật). Bỏ dòng làm lệch cặp thẻ thì giữ mọi dòng.
@@ -120,3 +121,10 @@ Worker (đăng nhập; Admin hoặc chủ VPS): cùng các đường dưới d�
 - Bản cài SQLite, `meta.tg_schema` = 2: `tg_chats.tpl_json`, `tg_chats.need_entry`; từ khóa ở `meta.tg_fmt`.
 - `tpl_json` NULL = chưa từng đặt (bản cũ); `'{}'` = không có mẫu riêng. Khi gộp hai bản, bản ghi thắng mà không có `tpl` (đến từ phiên bản cũ) giữ
   mẫu của bên kia; bản đồng bộ không có `fmt` (Worker/VPS cũ) không xóa từ khóa đang có. Nên cập nhật Worker và bản cài cùng lúc.
+
+## Tên cuối tin (bản 0.1.6)
+
+Dòng chữ nghiêng cuối mỗi tin trước đây là nguyên tên indicator gửi trong alert (`OCEAN VIP by Duong`): chữ này do indicator trên TradingView
+đặt ở trường đầu của alert, hệ thống chỉ chép lại. Từ bản 0.1.6 dòng này là **Tên cuối tin** (ô ngay dưới "Giờ của {time}" ở mục từ khóa,
+cả bản cài lẫn Worker, đồng bộ hai bên): mặc định `OCEAN VIP`, sửa được (ví dụ `OCEAN GOLD`), để trống = không ghi dòng tên.
+Chỗ trống `{indicator}` của mẫu riêng cũng lấy tên này. "Về từ khóa mặc định" không đổi tên. Không cần sửa indicator hay alert trên TradingView.

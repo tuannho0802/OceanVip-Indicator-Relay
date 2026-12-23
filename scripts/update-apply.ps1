@@ -12,34 +12,70 @@ param(
 $ErrorActionPreference = 'Stop'
 $TaskName = 'Ocean Relay Updater'
 $env:NODE_SKIP_PLATFORM_CHECK = '1'
+# Server đọc stderr của chế độ Launch. Windows PowerShell ghi stderr theo bảng mã OEM của máy (437/850...), chữ Việt thành "?":
+# đặt UTF-8 nếu được, và lỗi của chính script còn ghi kèm một dòng chỉ gồm ký tự ASCII (OCEAN-ERROR: "...\uXXXX...") để Server giải lại.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+function Write-OceanError([string]$m) {
+  $sb = New-Object Text.StringBuilder
+  foreach ($c in $m.ToCharArray()) {
+    $n = [int]$c
+    if ($n -lt 32 -or $n -gt 126 -or $c -eq '"' -or $c -eq '\') { [void]$sb.Append('\u' + $n.ToString('x4')) } else { [void]$sb.Append($c) }
+  }
+  [Console]::Error.WriteLine('OCEAN-ERROR: "' + $sb.ToString() + '"')
+}
+# Quyền: so theo SID, không theo tên. Bản 0.1.5 gọi IsInRole với chuỗi "Administrator": đó là tài khoản người dùng tên Administrator, không phải nhóm
+# Administrators, chỉ đúng khi đăng nhập bằng đúng tài khoản đó, sai với SYSTEM (Server chạy bằng SYSTEM) và với admin đổi tên.
+# S-1-5-18 = SYSTEM, S-1-5-32-544 = nhóm Administrators (đã nâng quyền). Chạy được trên PowerShell 4/.NET 4.5 (Windows Server 2012 R2).
+function Test-OceanAdmin {
+  $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+  if ($id.User -and $id.User.Value -eq 'S-1-5-18') { return $true }
+  return (New-Object Security.Principal.WindowsPrincipal $id).IsInRole((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+}
+# Mốc thời gian mili giây (không dùng DateTimeOffset.ToUnixTimeMilliseconds: cần .NET 4.6, 2012 R2 gốc chỉ có 4.5).
+function Get-UnixMs { return [long](([DateTime]::UtcNow - (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))).TotalMilliseconds) }
+$upd = $null
 
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')) { throw 'Cần quyền Administrator/SYSTEM.' }
+try {
+  if (-not (Test-OceanAdmin)) { throw "Trình cập nhật phải chạy bằng SYSTEM hoặc quyền Administrator (đang là $([Security.Principal.WindowsIdentity]::GetCurrent().Name))." }
 
-# Đọc và kiểm job.json: phải nằm trong <dữ liệu>\updates của chính nó, bộ cài cũng phải nằm trong đó (thư mục chỉ SYSTEM + Administrators ghi được).
-$jobPath = (Resolve-Path -LiteralPath $Job).Path
-$j = Get-Content -Raw -Encoding UTF8 -LiteralPath $jobPath | ConvertFrom-Json
-foreach ($k in 'version', 'from', 'setup', 'sha256', 'installDir', 'dataDir', 'port') { if (-not $j.$k) { throw "job.json thiếu $k" } }
-if ($j.version -notmatch '^\d+\.\d+\.\d+$' -or $j.from -notmatch '^\d+\.\d+\.\d+$') { throw 'job.json: phiên bản không hợp lệ' }
-if ($j.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'job.json: SHA-256 không hợp lệ' }
-$upd = [IO.Path]::GetFullPath((Join-Path $j.dataDir 'updates'))
-if ([IO.Path]::GetDirectoryName($jobPath) -ine $upd) { throw "job.json phải nằm trong $upd" }
-$setup = [IO.Path]::GetFullPath($j.setup)
-if ([IO.Path]::GetDirectoryName($setup) -ine $upd -or $setup -notmatch '\\OceanRelay-Setup-[0-9.]+\.exe$') { throw "Bộ cài phải nằm trong $upd" }
-$inst = [IO.Path]::GetFullPath($j.installDir)
-if (-not (Test-Path -LiteralPath (Join-Path $inst 'run-server.cmd'))) { throw "Không thấy bản cài ở $inst" }
-$port = [int]$j.port
-$gwDir = if ($j.gatewayDir) { [IO.Path]::GetFullPath($j.gatewayDir) } else { '' }
+  # Đọc và kiểm job.json: phải nằm trong <dữ liệu>\updates của chính nó, bộ cài cũng phải nằm trong đó (thư mục chỉ SYSTEM + Administrators ghi được).
+  $jobPath = (Resolve-Path -LiteralPath $Job).Path
+  $j = Get-Content -Raw -Encoding UTF8 -LiteralPath $jobPath | ConvertFrom-Json
+  foreach ($k in 'version', 'from', 'setup', 'sha256', 'installDir', 'dataDir', 'port') { if (-not $j.$k) { throw "job.json thiếu $k" } }
+  if ($j.version -notmatch '^\d+\.\d+\.\d+$' -or $j.from -notmatch '^\d+\.\d+\.\d+$') { throw 'job.json: phiên bản không hợp lệ' }
+  if ($j.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'job.json: SHA-256 không hợp lệ' }
+  $updDir = [IO.Path]::GetFullPath((Join-Path $j.dataDir 'updates'))
+  if ([IO.Path]::GetDirectoryName($jobPath) -ine $updDir) { throw "job.json phải nằm trong $updDir" }
+  $upd = $updDir
+  $setup = [IO.Path]::GetFullPath($j.setup)
+  if ([IO.Path]::GetDirectoryName($setup) -ine $upd -or $setup -notmatch '\\OceanRelay-Setup-[0-9.]+\.exe$') { throw "Bộ cài phải nằm trong $upd" }
+  $inst = [IO.Path]::GetFullPath($j.installDir)
+  if (-not (Test-Path -LiteralPath (Join-Path $inst 'run-server.cmd'))) { throw "Không thấy bản cài ở $inst" }
+  $port = [int]$j.port
+  $gwDir = if ($j.gatewayDir) { [IO.Path]::GetFullPath($j.gatewayDir) } else { '' }
 
-if ($Mode -eq 'Launch') {
-  $self = Join-Path $upd 'update-apply.ps1'
-  if ($PSCommandPath -ine $self) { Copy-Item -LiteralPath $PSCommandPath -Destination $self -Force }
-  $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$self`" -Mode Apply -Job `"$jobPath`""
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argList -WorkingDirectory $upd
-  $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 40) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Description 'OCEAN Relay: cài bản mới đã kiểm SHA-256 (Server tự tạo khi cập nhật)' -Force | Out-Null
-  Start-ScheduledTask -TaskName $TaskName
-  exit 0
+  if ($Mode -eq 'Launch') {
+    $self = Join-Path $upd 'update-apply.ps1'
+    if ($PSCommandPath -ine $self) { Copy-Item -LiteralPath $PSCommandPath -Destination $self -Force }
+    $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$self`" -Mode Apply -Job `"$jobPath`""
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argList -WorkingDirectory $upd
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 40) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Principal $principal -Settings $settings -Description 'OCEAN Relay: cài bản mới đã kiểm SHA-256 (Server tự tạo khi cập nhật)' -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+    exit 0
+  }
+} catch {
+  $msg = $_.Exception.Message
+  Write-OceanError $msg
+  # Chế độ Apply chạy trong tác vụ, không ai đọc stderr: ghi luôn result.json để Server báo lỗi ngay thay vì chờ 20 phút.
+  if ($Mode -eq 'Apply' -and $upd) {
+    try {
+      $o = [ordered]@{ from = [string]$j.from; to = [string]$j.version; at = (Get-UnixMs); result = 'failed'; message = "Lỗi trình cập nhật: $msg" }
+      $o | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $upd 'result.json')
+    } catch { }
+  }
+  exit 1
 }
 
 # ---------------- Mode Apply ----------------
@@ -48,14 +84,14 @@ New-Item -ItemType Directory -Force $logDir | Out-Null
 $log = Join-Path $logDir 'update.log'
 function Log([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m" | Add-Content -Encoding UTF8 -LiteralPath $log }
 function Write-Result([string]$result, [string]$msg) {
-  $o = [ordered]@{ from = $j.from; to = $j.version; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); result = $result; message = $msg }
+  $o = [ordered]@{ from = $j.from; to = $j.version; at = (Get-UnixMs); result = $result; message = $msg }
   $tmp = Join-Path $upd 'result.json.tmp'
   $o | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $tmp
   Move-Item -LiteralPath $tmp (Join-Path $upd 'result.json') -Force
   Log "KẾT QUẢ $($j.from) -> $($j.version): $result $msg"
 }
 function Get-Health {
-  try { return Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 3 } catch { return $null }
+  try { return Invoke-RestMethod -UseBasicParsing -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 3 } catch { return $null }
 }
 # Đợi Server trả đúng phiên bản (và Gateway đang chạy nếu máy có Gateway). Trả '' nếu ổn, không thì lý do.
 function Wait-Healthy([string]$want, [int]$seconds) {

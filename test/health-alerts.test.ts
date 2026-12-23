@@ -374,7 +374,7 @@ describe('Worker: VPS mất liên lạc, gửi Telegram lỗi/ứ, cấu hình �
     now = dead + 360
     await cronHealth(env, fetchFn, now)
     expect(tg.sent).toHaveLength(1)
-    expect(tg.sent[0]?.text).toContain('<b>Ocean Relay · VPS Nam</b>')
+    expect(tg.sent[0]?.text).toContain('<b>OCEAN VIP · VPS Nam</b>')
     expect(tg.sent[0]?.text).toContain('VPS mất liên lạc với Worker 6 phút')
     now += 120
     await cronHealth(env, fetchFn, now)

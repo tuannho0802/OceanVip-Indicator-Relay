@@ -12,6 +12,8 @@ param(
   [double]$Entry = 0
 )
 $ErrorActionPreference = 'Stop'
+# PowerShell 4 (.NET 4.5, Windows Server 2012 R2) mặc định chưa bật TLS 1.2 cho HTTPS.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
 if ($Entry -le 0) { $Entry = 4000 + (Get-Random -Minimum 0 -Maximum 1000) + (Get-Random -Minimum 0 -Maximum 999) / 1000 }
 $risk = 5.8
 $dir = if ($Side -eq 'BUY') { 1 } else { -1 }
@@ -20,6 +22,6 @@ $sl = $Entry - $dir * $risk
 $tp1 = $Entry + $dir * $risk * 0.8; $tp2 = $Entry + $dir * $risk * 1.6; $tp3 = $Entry + $dir * $risk * 2
 $body = "OCEAN VIP by Duong | $Side ENTRY | $Symbol | $Tf | Entry: $(& $f $Entry) | SL: $(& $f $sl) | TP1 40%: $(& $f $tp1) | TP2 80%: $(& $f $tp2) | TP3 100%: $(& $f $tp3)"
 Write-Host "Gui: $body"
-$r = Invoke-RestMethod -Method Post -Uri $WebhookUrl -ContentType 'text/plain' -Body $body
+$r = Invoke-RestMethod -UseBasicParsing -Method Post -Uri $WebhookUrl -ContentType 'text/plain' -Body $body
 Write-Host "Tra loi: $($r | ConvertTo-Json -Compress)"
 Write-Host 'Mo giao dien Server, tin hieu phai hien trong vai giay (qua Worker: toi da ~30 giay neu push hut va phai keo bu).'

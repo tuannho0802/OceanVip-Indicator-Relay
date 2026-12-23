@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadEnvIfPresent } from '../shared/env'
+import { DEFAULT_TG_BRAND } from '../shared/tg-format'
 loadEnvIfPresent('server.env')
 import { createApp } from './app'
 import { APP_VERSION, ConfigError, defaultDataDir, ensureDataDir, loadConfig, type ServerConfig } from './config'
@@ -122,7 +123,8 @@ const health = new HealthMonitor({
   flags: app.eaFlags,
   tg: app.telegram,
   log,
-  title: () => `Ocean Relay · ${cfg.serverId || 'VPS'}`,
+  // Tên thương hiệu (mục từ khóa Telegram, mặc định OCEAN VIP) thay cho chữ "Ocean Relay" trên tin cảnh báo.
+  title: () => `${app.telegram.format().brand || DEFAULT_TG_BRAND} · ${cfg.serverId || 'VPS'}`,
   standalone: () => !cfg.workerUrl,
 })
 app.telegram.healthStatus = () => health.status()

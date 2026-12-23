@@ -119,7 +119,11 @@ const isTp = (status: string): boolean => /\bTP\d?\b|TAKE/i.test(status)
  * Nội dung tin (HTML của Telegram, mọi chữ lấy từ alert đều được thoát &, <, >). null = không gửi (alert không đọc được).
  * `delaySec` > TG_LATE_NOTE_SEC thì thêm dòng báo gửi trễ.
  */
-export function buildMessage(raw: string, p: Parsed, delaySec = 0): string | null {
+/**
+ * Tin mặc định (khi nhóm không có mẫu riêng). `signature` = dòng nghiêng cuối tin (tên thương hiệu, bản 0.1.6);
+ * vắng = tên indicator bỏ phần " by …"; rỗng = không ghi dòng này.
+ */
+export function buildMessage(raw: string, p: Parsed, delaySec = 0, signature?: string): string | null {
   if (p.kind === 'unknown') return null
   const n = rawNumbers(raw)
   const num = (k: string, v: number | null): string => escapeHtml(n[k] ?? (v === null ? '-' : String(v)))
@@ -131,7 +135,7 @@ export function buildMessage(raw: string, p: Parsed, delaySec = 0): string | nul
     lines.push(`TP1: <code>${num('tp1', p.tp1)}</code>`)
     lines.push(`TP2: <code>${num('tp2', p.tp2)}</code>`)
     lines.push(`TP3: <code>${num('tp3', p.tp3)}</code>`)
-    lines.push(`RR: 1:${fmtRR(riskReward(p))}`)
+    lines.push(`R:R 1:${fmtRR(riskReward(p))}`)
   } else {
     const icon = isSl(p.status) ? '🛑' : isTp(p.status) ? '🎯' : 'ℹ️'
     lines.push(`${icon} <b>${escapeHtml(p.status.slice(0, 60))}</b> · ${p.side ? `${p.side.toUpperCase()} ` : ''}${escapeHtml(p.symbol)} · ${escapeHtml(p.tf)}`)
@@ -139,7 +143,8 @@ export function buildMessage(raw: string, p: Parsed, delaySec = 0): string | nul
     if (p.sl !== null) lines.push(`SL: <code>${num('sl', p.sl)}</code>`)
     if (p.tp !== null) lines.push(`TP: <code>${num('tp', p.tp)}</code>`)
   }
-  if (p.indicator) lines.push(`<i>${escapeHtml(p.indicator.slice(0, 80))}</i>`)
+  const sig = signature ?? p.indicator.replace(/\s+by\s+.*$/i, '').trim()
+  if (sig) lines.push(`<i>${escapeHtml(sig.slice(0, 80))}</i>`)
   if (delaySec > TG_LATE_NOTE_SEC) lines.push(`⏱ Gửi trễ ${Math.round(delaySec / 60)} phút so với lúc nhận tín hiệu`)
   return lines.join('\n')
 }

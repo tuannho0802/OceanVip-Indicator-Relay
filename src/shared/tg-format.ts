@@ -47,8 +47,32 @@ export const TG_KEYWORDS_PER_KIND = 12
 export const TG_TEXT_MAX = 4096
 const RENDER_MAX = 4000
 
-/** Cấu hình nhận diện của một phạm vi (VPS): từ khóa từng loại + múi giờ cho {time}. `updated` để gộp hai bản (bản mới hơn thắng). */
-export type TgFormat = { updated: number; keywords: Record<TgKind, string[]>; tz: number }
+/**
+ * Tên thương hiệu ở dòng cuối tin (chữ nghiêng) và giá trị của chỗ trống {indicator} (bản 0.1.6).
+ * Trước đây dòng này là nguyên tên indicator gửi trong alert ("OCEAN VIP by Duong"): tên đó do indicator trên TradingView đặt,
+ * hệ thống chỉ chép lại. Nay thay bằng tên tùy chỉnh (mặc định "OCEAN VIP"); để trống = không ghi dòng này.
+ */
+export const DEFAULT_TG_BRAND = 'OCEAN VIP'
+export const TG_BRAND_MAX = 40
+
+/** Cấu hình nhận diện của một phạm vi (VPS): từ khóa từng loại + múi giờ cho {time} + tên cuối tin. `updated` để gộp hai bản (bản mới hơn thắng). */
+export type TgFormat = { updated: number; keywords: Record<TgKind, string[]>; tz: number; brand: string }
+
+/** Tên indicator bỏ phần " by <tác giả>" ("OCEAN VIP by Duong" → "OCEAN VIP"). */
+export function stripAuthor(indicator: string): string {
+  return nfcText(indicator).replace(/\s+by\s+.*$/i, '').trim()
+}
+
+/** Dòng ký tên cuối tin: tên thương hiệu đã cài (rỗng = không ghi); chưa có cấu hình = tên indicator bỏ " by …". */
+export function tgSignature(brand: string | undefined, indicator: string): string {
+  return [...(brand === undefined ? stripAuthor(indicator) : nfcText(brand).replace(/\s+/g, ' ').trim())].slice(0, 80).join('')
+}
+
+/** Làm sạch tên thương hiệu người dùng gõ: NFC, một dòng, tối đa 40 ký tự. */
+export function cleanBrand(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  return [...nfcText(v).replace(/\s+/g, ' ').trim()].slice(0, TG_BRAND_MAX).join('')
+}
 /** Mẫu riêng của một nhóm: chỉ các loại đã sửa (loại vắng = định dạng mặc định). */
 export type TgTemplates = Partial<Record<TgKind, string>>
 
@@ -140,6 +164,7 @@ export const defaultTgFormat = (updated = 0): TgFormat => ({
   updated,
   keywords: Object.fromEntries(TG_KINDS.map((k) => [k, [...DEFAULT_TG_KEYWORDS[k]]])) as Record<TgKind, string[]>,
   tz: DEFAULT_TG_TZ_MIN,
+  brand: DEFAULT_TG_BRAND,
 })
 
 const tzOk = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -720 && v <= 840
@@ -151,7 +176,9 @@ export function sanitizeTgFormat(v: unknown): TgFormat | undefined {
   if (updated === null) return undefined
   const kw = isObj(v.keywords) ? v.keywords : {}
   const keywords = Object.fromEntries(TG_KINDS.map((k) => [k, k in kw ? cleanKeywordList(kw[k]) : [...DEFAULT_TG_KEYWORDS[k]]])) as Record<TgKind, string[]>
-  return { updated, keywords, tz: tzOk(v.tz) ? v.tz : DEFAULT_TG_TZ_MIN }
+  // Bản cũ (≤ 0.1.5) không có brand: dùng mặc định "OCEAN VIP".
+  const brand = cleanBrand(v.brand) ?? DEFAULT_TG_BRAND
+  return { updated, keywords, tz: tzOk(v.tz) ? v.tz : DEFAULT_TG_TZ_MIN, brand }
 }
 
 /** Gộp hai TgFormat: `updated` lớn hơn thắng, hòa thì `primary`. Thiếu một bên thì lấy bên còn lại. */
@@ -238,10 +265,11 @@ export const TG_PLACEHOLDERS: { key: string; text: string }[] = [
   { key: 'tp2', text: 'TP2 (chỉ có trong tin vào lệnh)' },
   { key: 'tp3', text: 'TP3 (chỉ có trong tin vào lệnh)' },
   { key: 'tp', text: 'Giá TP trong tin cập nhật' },
-  { key: 'rr', text: 'R:R theo TP3, ví dụ 2 hoặc 1.5 (tin vào lệnh)' },
+  { key: 'rr', text: 'R:R theo TP3, ví dụ 2 hoặc 1.5 (tin vào lệnh; viết 1:{rr} thành 1:2)' },
   { key: 'status', text: 'Trạng thái indicator gửi, ví dụ TP1 HIT (tin cập nhật)' },
   { key: 'kind', text: 'Tên loại thông báo, ví dụ Chạm TP1' },
-  { key: 'indicator', text: 'Tên indicator' },
+  { key: 'indicator', text: 'Tên thương hiệu cuối tin (cài ở mục từ khóa, mặc định OCEAN VIP)' },
+  { key: 'indicator_raw', text: 'Tên gốc indicator gửi, ví dụ OCEAN VIP by Duong' },
   { key: 'time', text: 'Giờ nhận tín hiệu, ví dụ 14:05' },
   { key: 'date', text: 'Ngày nhận tín hiệu, ví dụ 23/12/2026' },
 ]
@@ -257,7 +285,7 @@ export function defaultTemplate(kind: TgKind): string {
       'TP1: <code>{tp1}</code>',
       'TP2: <code>{tp2}</code>',
       'TP3: <code>{tp3}</code>',
-      'RR: 1:{rr}',
+      'R:R 1:{rr}',
       '<i>{indicator}</i>',
     ].join('\n')
   }
@@ -279,7 +307,7 @@ function rawNumbers(raw: string): Record<string, string> {
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /** Giá trị của các chỗ trống (CHƯA thoát HTML). Trường không có → '' (dòng chỉ gồm chỗ trống rỗng sẽ bị bỏ khi dựng tin). */
-export function templateVars(raw: string, p: Exclude<Parsed, { kind: 'unknown' }>, kind: TgKind, at: number, tzMin: number = DEFAULT_TG_TZ_MIN): Record<string, string> {
+export function templateVars(raw: string, p: Exclude<Parsed, { kind: 'unknown' }>, kind: TgKind, at: number, tzMin: number = DEFAULT_TG_TZ_MIN, brand?: string): Record<string, string> {
   const n = rawNumbers(raw)
   const num = (k: string, v: number | null | undefined): string => n[k] ?? (v === null || v === undefined ? '' : String(v))
   const side = p.kind === 'entry' ? p.side : p.side
@@ -300,7 +328,8 @@ export function templateVars(raw: string, p: Exclude<Parsed, { kind: 'unknown' }
     rr: p.kind === 'entry' ? fmtRR(riskReward(p)) : '',
     status: p.kind === 'update' ? [...nfcText(p.status)].slice(0, 60).join('') : '',
     kind: TG_KIND_LABEL[kind],
-    indicator: [...nfcText(p.indicator)].slice(0, 80).join(''),
+    indicator: tgSignature(brand, p.indicator),
+    indicator_raw: [...nfcText(p.indicator)].slice(0, 80).join(''),
     time: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`,
     date: `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`,
   }
@@ -373,18 +402,18 @@ export function formatSignalInfo(
   const tpl = route?.tpl
   let kind: TgKind | null = null
   let tooLong = false
+  const fmt = route?.fmt ?? defaultTgFormat()
   if (tpl && Object.keys(tpl).length > 0) {
-    const fmt = route?.fmt ?? defaultTgFormat()
     kind = detectKind(raw, fmt.keywords)
     const t = kind ? tpl[kind] : undefined
     if (kind && t) {
-      let html = renderTemplate(t, templateVars(raw, p, kind, at, fmt.tz))
+      let html = renderTemplate(t, templateVars(raw, p, kind, at, fmt.tz, fmt.brand))
       if (delaySec > TG_LATE_NOTE_SEC) html += `\n⏱ Gửi trễ ${Math.round(delaySec / 60)} phút so với lúc nhận tín hiệu`
       if (html.trim() !== '' && visibleLength(html) <= RENDER_MAX) return { text: html, kind, used: 'template', tooLong }
       tooLong = true
     }
   }
-  return { text: buildMessage(nfcText(raw), p, delaySec) as string, kind, used: 'default', tooLong }
+  return { text: buildMessage(nfcText(raw), p, delaySec, tgSignature(fmt.brand, p.indicator)) as string, kind, used: 'default', tooLong }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -437,7 +466,7 @@ export function htmlRuns(html: string): TgRun[] {
  * Trả lỗi của mẫu (nếu có), loại nhận ra được, và các đoạn chữ để hiện.
  */
 export function previewTemplate(
-  input: { kind?: unknown; template?: unknown; sample?: unknown; keywords?: unknown; tz?: unknown },
+  input: { kind?: unknown; template?: unknown; sample?: unknown; keywords?: unknown; tz?: unknown; brand?: unknown },
   fmtIn: TgFormat | undefined,
   now: number,
 ): { ok: true; kind: TgKind | null; matched: TgKind[]; used: 'template' | 'default'; runs: TgRun[]; length: number; warn: string[] } | { ok: false; error: string } {
@@ -461,7 +490,8 @@ export function previewTemplate(
   const detected = matched[0] ?? null
   if (detected === null) warn.push('Alert này không khớp từ khóa nào: tin sẽ đi theo định dạng mặc định.')
   else if (detected !== kind) warn.push(`Alert này được nhận là "${TG_KIND_LABEL[detected]}", không phải "${TG_KIND_LABEL[kind]}".`)
-  const route: TgRouteFormat = { fmt: { updated: 0, keywords, tz }, tpl: tplText !== undefined && detected !== null ? { [detected]: tplText } : {} }
+  const brand = cleanBrand(input.brand) ?? fmt.brand
+  const route: TgRouteFormat = { fmt: { updated: 0, keywords, tz, brand }, tpl: tplText !== undefined && detected !== null ? { [detected]: tplText } : {} }
   const info = formatSignalInfo(sample, p, 0, route, now)
   const html = info?.text ?? ''
   if (info?.tooLong) warn.push('Tin dựng từ mẫu dài quá giới hạn của Telegram: sẽ dùng định dạng mặc định.')
@@ -495,7 +525,8 @@ export function applyTemplateEdit(cur: TgTemplates, edit: unknown): { ok: true; 
 
 /** Áp một lần sửa từ khóa / múi giờ: `{keywords: {tp1: ["TP1 HIT", …]}, tz: 420}` hoặc `{reset: true}`. `keywords.<loại> = null` = từ khóa mặc định của loại đó. */
 export function applyFormatEdit(cur: TgFormat, b: Record<string, unknown>, updated: number): { ok: true; value: TgFormat } | { ok: false; error: string } {
-  if (b.reset === true) return { ok: true, value: defaultTgFormat(updated) }
+  // "Về từ khóa mặc định" chỉ đặt lại từ khóa + múi giờ, giữ tên thương hiệu.
+  if (b.reset === true) return { ok: true, value: { ...defaultTgFormat(updated), brand: cur.brand } }
   const keywords = { ...cur.keywords }
   if ('keywords' in b) {
     if (!isObj(b.keywords)) return { ok: false, error: 'Từ khóa không đúng dạng.' }
@@ -510,7 +541,13 @@ export function applyFormatEdit(cur: TgFormat, b: Record<string, unknown>, updat
     if (!tzOk(b.tz)) return { ok: false, error: 'Múi giờ phải là số phút lệch so với UTC, từ -720 đến 840 (Việt Nam: 420).' }
     tz = b.tz
   }
-  return { ok: true, value: { updated, keywords, tz } }
+  let brand = cur.brand
+  if ('brand' in b) {
+    const v = b.brand === null ? DEFAULT_TG_BRAND : cleanBrand(b.brand)
+    if (v === null) return { ok: false, error: 'Tên thương hiệu phải là chữ (tối đa 40 ký tự).' }
+    brand = v
+  }
+  return { ok: true, value: { updated, keywords, tz, brand } }
 }
 
 /** Từ khóa xuất hiện ở hơn một loại (để giao diện cảnh báo; loại đứng trước trong thứ tự ưu tiên sẽ thắng). */
@@ -537,5 +574,7 @@ export function tgFormatMeta() {
     keyword_max: TG_KEYWORD_MAX,
     keywords_per_kind: TG_KEYWORDS_PER_KIND,
     tz_default: DEFAULT_TG_TZ_MIN,
+    brand_default: DEFAULT_TG_BRAND,
+    brand_max: TG_BRAND_MAX,
   }
 }

@@ -1,5 +1,6 @@
 import { SECURITY, html } from './http'
 import { HC_JS } from './ui-health'
+import { FX_JS } from './ui-fx'
 import { TG_JS } from './ui-telegram'
 
 /**
@@ -10,43 +11,45 @@ import { TG_JS } from './ui-telegram'
  */
 
 const CSS = String.raw`
-:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;padding:16px;font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;background:#07131c;color:#e6f4f8}
-main{max-width:980px;margin:0 auto}a{color:#19c3b1}
-h1{font-size:16px;letter-spacing:.06em;margin:0}h2{font-size:15px;margin:22px 0 8px;color:#19c3b1}h3{font-size:14px;margin:0}
+:root{--bg:#07131c;--panel:#0d2230;--panel2:#0b1d29;--line:#17394d;--line2:#1f4d6b;--line3:#12293a;--text:#e6f4f8;--text2:#9fc3d1;--muted:#7fa3b3;--muted2:#587a8a;--accent:#19c3b1;--accent2:#e8b64a;--on-accent:#04222a;--btn:#12324a;--btn-h:#17405e;--ov:#0f2b34;--tc:#1c1a0f;--warn:#e0a43a;--warn-t:#f0c060;--warn-l:#7a5d1c;--ok-t:#4ade80;--ok-l:#1f6b3f;--bad:#e05a6a;--bad-t:#ff8a8a;--bad-l:#7a3340;--note-t:#cfe8f0;--warn-note-t:#f0d9a8;--err-bg:#1f0f13;--err-t:#ffc2c9;--secret-bg:#0b2a2a;--note-bg:#0b1d29;--warn-bg:#1c1a0f;--shadow:0 1px 2px rgba(0,0,0,.3);--ease:cubic-bezier(.2,.7,.2,1);color-scheme:dark}
+@media (prefers-color-scheme: light){:root{--bg:#eef5f8;--panel:#fff;--panel2:#f6fafc;--line:#d4e4eb;--line2:#bcd3dd;--line3:#e3eef3;--text:#0b2431;--text2:#33586a;--muted:#5b7a89;--muted2:#7d97a3;--accent:#0a9a8b;--accent2:#b8821a;--on-accent:#fff;--btn:#f1f7fa;--btn-h:#e3eff4;--ov:#e6f6f3;--tc:#fff6e3;--warn:#c98a12;--warn-t:#9a6408;--warn-l:#e8c98a;--ok-t:#0f8a5c;--ok-l:#9fdcc2;--bad:#d6384a;--bad-t:#c0283a;--bad-l:#efb4bc;--note-t:#1d4556;--warn-note-t:#6e4a08;--err-bg:#fdf0f1;--err-t:#8f1d2b;--secret-bg:#e8f8f5;--note-bg:#eef8f7;--warn-bg:#fff8e8;--shadow:0 1px 2px rgba(11,36,49,.05),0 6px 20px rgba(11,36,49,.06);color-scheme:light}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--text)}
+main{max-width:980px;margin:0 auto}a{color:var(--accent)}
+h1{font-size:16px;letter-spacing:.06em;margin:0}h2{font-size:15px;margin:22px 0 8px;color:var(--accent)}h3{font-size:14px;margin:0}
 .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px}.grow{flex:1}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
-.tab{background:#0d2230;border:1px solid #17394d;color:#9fc3d1;border-radius:999px;padding:6px 14px;cursor:pointer;font:inherit}
-.tab.on{background:#19c3b1;color:#04222a;border-color:#19c3b1;font-weight:600}
-.card{background:#0d2230;border:1px solid #17394d;border-radius:12px;padding:12px 14px;margin:0 0 10px}
-.card.locked{border-color:#7a3340}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.muted{color:#7fa3b3;font-size:12px}.mono{font:12px ui-monospace,monospace;color:#9fc3d1;word-break:break-all}
-.badge{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid #17394d;color:#9fc3d1}
-.badge.ok{color:#4ade80;border-color:#1f6b3f}.badge.warn{color:#f0c060;border-color:#7a5d1c}.badge.bad{color:#ff8a8a;border-color:#7a3340}
-button,.btn{background:#12324a;color:#e6f4f8;border:1px solid #1f4d6b;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
-button:hover{background:#17405e}button.pri{background:#19c3b1;color:#04222a;border-color:#19c3b1;font-weight:600}
-button.dng{border-color:#7a3340;color:#ffb3b3}button:disabled{opacity:.45;cursor:not-allowed}
-input,select{background:#07131c;color:#e6f4f8;border:1px solid #1f4d6b;border-radius:8px;padding:7px 10px;font:inherit;min-width:0}
+.tab{background:var(--panel);border:1px solid var(--line);color:var(--text2);border-radius:999px;padding:6px 14px;cursor:pointer;font:inherit}
+.tab.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 10px}
+.card.locked{border-color:var(--bad-l)}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.muted{color:var(--muted);font-size:12px}.mono{font:12px ui-monospace,monospace;color:var(--text2);word-break:break-all}
+.badge{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--text2)}
+.badge.ok{color:var(--ok-t);border-color:var(--ok-l)}.badge.warn{color:var(--warn-t);border-color:var(--warn-l)}.badge.bad{color:var(--bad-t);border-color:var(--bad-l)}
+button,.btn{background:var(--btn);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+button:hover{background:var(--btn-h)}button.pri{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
+button.dng{border-color:var(--bad-l);color:var(--bad-t)}button:disabled{opacity:.45;cursor:not-allowed}
+input,select{background:var(--bg);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font:inherit;min-width:0}
 input.url{flex:1;min-width:240px;font:12px ui-monospace,monospace}input.num{width:70px}
-label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#7fa3b3}
-.note{border-left:3px solid #19c3b1;padding:6px 10px;background:#0b1d29;margin:8px 0;color:#cfe8f0}
-.warn{border-left:3px solid #e0a43a;padding:6px 10px;background:#1c1a0f;margin:8px 0;color:#f0d9a8}
-.err{border-left:3px solid #e05a6a;padding:6px 10px;background:#1f0f13;margin:8px 0;color:#ffc2c9}
-.secret{border:1px solid #19c3b1;background:#0b2a2a}
-#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#19c3b1;color:#04222a;padding:8px 16px;border-radius:10px;font-weight:600;display:none;max-width:90vw;z-index:9}
-#toast.bad{background:#e05a6a;color:#fff}
-table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid #17394d;text-align:left;vertical-align:top;font-size:13px}th{color:#7fa3b3;font-weight:500}
-.pp{margin-top:8px;padding:10px 12px;background:#0b1d29;border:1px solid #17394d;border-radius:12px}
-.pp-note{font-size:12px;color:#7fa3b3;line-height:1.5}.pp-warn{font-size:12px;color:#f0c060;margin-top:4px}
-.pg{border:1px solid #17394d;border-radius:10px;margin:8px 0;background:#0d2230}
-.pg>summary{cursor:pointer;padding:10px 12px;font-weight:600;color:#19c3b1;list-style:none;display:flex;gap:8px;align-items:center;user-select:none}
+label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.note{border-left:3px solid var(--accent);padding:8px 12px;border-radius:0 10px 10px 0;background:var(--note-bg);margin:8px 0;color:var(--note-t)}
+.warn{border-left:3px solid var(--warn);padding:8px 12px;border-radius:0 10px 10px 0;background:var(--warn-bg);margin:8px 0;color:var(--warn-note-t)}
+.err{border-left:3px solid var(--bad);padding:8px 12px;border-radius:0 10px 10px 0;background:var(--err-bg);margin:8px 0;color:var(--err-t)}
+.secret{border:1px solid var(--accent);background:var(--secret-bg)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--accent);color:var(--on-accent);padding:8px 16px;border-radius:10px;font-weight:600;display:none;max-width:90vw;z-index:9}
+#toast.bad{background:var(--bad);color:#fff}
+table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:13px}th{color:var(--muted);font-weight:500}
+.pp{margin-top:8px;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:12px}
+.pp-note{font-size:12px;color:var(--muted);line-height:1.5}.pp-warn{font-size:12px;color:var(--warn-t);margin-top:4px}
+.pg{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:var(--panel)}
+.pg>summary{cursor:pointer;padding:10px 12px;font-weight:600;color:var(--accent);list-style:none;display:flex;gap:8px;align-items:center;user-select:none}
 .pg>summary::-webkit-details-marker{display:none}
-.pg>summary::before{content:"\25B8";font-size:11px;color:#7fa3b3}.pg[open]>summary::before{content:"\25BE"}
+.pg>summary::before{content:"\25B8";font-size:11px;color:var(--muted)}.pg[open]>summary::before{content:"\25BE"}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:0 22px;padding:0 12px 8px}
-.pi{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;min-height:46px;border-bottom:1px solid #12293a;border-left:3px solid transparent}
-.pi.ov{border-left-color:#19c3b1;background:#0f2b34}.pi.tc{border-left-color:#e0a43a;background:#1c1a0f}
-.pi .lb{flex:1;min-width:0;display:block;font-size:13px;line-height:1.3;color:#e6f4f8;cursor:pointer}
-.pi .lb small{display:block;color:#7fa3b3;font-size:11px;margin-top:2px}
+.pi{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;min-height:46px;border-bottom:1px solid var(--line3);border-left:3px solid transparent}
+.pi.ov{border-left-color:var(--accent);background:var(--ov)}.pi.tc{border-left-color:var(--warn);background:var(--tc)}
+.pi .lb{flex:1;min-width:0;display:block;font-size:13px;line-height:1.3;color:var(--text);cursor:pointer}
+.pi .lb small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
 .pi .ct{display:flex;align-items:center;gap:6px;flex:none}
 .pi input.num,.pi select{width:108px;height:34px;padding:4px 8px}.pi select{width:auto;min-width:124px;max-width:190px}
 .pi button.rs{padding:0 8px;height:30px}
@@ -54,39 +57,79 @@ table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1p
 .pfw{padding:2px 12px 12px}.pfw.off{opacity:.5}
 .tl{margin:4px 0 12px}
 .tl-row{display:flex;align-items:center;gap:10px;margin:4px 0}
-.tl-n{width:60px;flex:none;font-size:12px;color:#9fc3d1}
-.tl-bar{position:relative;flex:1;height:14px;overflow:hidden;background:#07131c linear-gradient(to right,#1f4d6b 1px,transparent 1px) 0 0/25% 100%;border:1px solid #17394d;border-radius:7px}
+.tl-n{width:60px;flex:none;font-size:12px;color:var(--text2)}
+.tl-bar{position:relative;flex:1;height:14px;overflow:hidden;background:var(--bg) linear-gradient(to right,var(--line2) 1px,transparent 1px) 0 0/25% 100%;border:1px solid var(--line);border-radius:7px}
 .tl-bar i{position:absolute;top:0;bottom:0;background:var(--c);opacity:.85;border-radius:3px}
-.tl-ax{display:flex;justify-content:space-between;margin:2px 0 0 70px;font-size:10px;color:#587a8a}
-.f1{--c:#19c3b1}.f2{--c:#6aa8ff}
+.tl-ax{display:flex;justify-content:space-between;margin:2px 0 0 70px;font-size:10px;color:var(--muted2)}
+.f1{--c:var(--accent)}.f2{--c:#6aa8ff}
 .pfr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
-.pt{border:1px solid #17394d;border-left:3px solid var(--c,#17394d);border-radius:10px;background:#0b1d29;padding:10px 12px}
-.pt.ov{background:#0f2b34}.pt.tc{background:#1c1a0f}
+.pt{border:1px solid var(--line);border-left:3px solid var(--c,var(--line));border-radius:10px;background:var(--panel2);padding:10px 12px}
+.pt.ov{background:var(--ov)}.pt.tc{background:var(--tc)}
 .pt-h{display:flex;align-items:center;gap:8px;min-height:30px}
-.pt-t{flex-direction:row;align-items:center;font-size:14px;font-weight:600;color:#e6f4f8;cursor:pointer}
+.pt-t{flex-direction:row;align-items:center;font-size:14px;font-weight:600;color:var(--text);cursor:pointer}
 .pt-t::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:7px}
 .pt-b{display:flex;align-items:flex-end;justify-content:center;gap:14px;margin-top:10px}
 .pt.off .pt-b{opacity:.4}
 .pt-f{display:flex;flex-direction:column;align-items:center;gap:4px}
-.pt-l{font-size:11px;color:#7fa3b3}
-.pt-clk{display:flex;align-items:center;gap:4px;font-size:18px;font-weight:600;color:#7fa3b3}
+.pt-l{font-size:11px;color:var(--muted)}
+.pt-clk{display:flex;align-items:center;gap:4px;font-size:18px;font-weight:600;color:var(--muted)}
 .pt input.tn{width:58px;height:40px;padding:4px;text-align:center;font-size:16px;-moz-appearance:textfield}
 .pt input.tn::-webkit-outer-spin-button,.pt input.tn::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
-.pt input.tn.ov{border-color:#19c3b1}.pt input.tn[data-touched]{border-color:#e0a43a}
-.pt-ar{padding-bottom:9px;font-size:18px;color:#7fa3b3}
-.pt-d{margin-top:10px;font-size:12px;line-height:1.4;color:#9fc3d1;text-align:center}
-.pt-r{margin-top:4px;font-size:11px;color:#f0c060;text-align:center}
+.pt input.tn.ov{border-color:var(--accent)}.pt input.tn[data-touched]{border-color:var(--warn)}
+.pt-ar{padding-bottom:9px;font-size:18px;color:var(--muted)}
+.pt-d{margin-top:10px;font-size:12px;line-height:1.4;color:var(--text2);text-align:center}
+.pt-r{margin-top:4px;font-size:11px;color:var(--warn-t);text-align:center}
 .pt button.rs{padding:0 8px;height:28px}
 .pfn{margin-top:8px}
-input.sw{-webkit-appearance:none;appearance:none;width:42px;height:24px;padding:0;border-radius:999px;background:#17394d;border:1px solid #1f4d6b;position:relative;cursor:pointer;flex:none}
-input.sw::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#9fc3d1;transition:left .12s}
-input.sw:checked{background:#19c3b1;border-color:#19c3b1}input.sw:checked::after{left:20px;background:#04222a}
+input.sw{-webkit-appearance:none;appearance:none;width:42px;height:24px;padding:0;border-radius:999px;background:var(--line);border:1px solid var(--line2);position:relative;cursor:pointer;flex:none}
+input.sw::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--text2);transition:left .12s}
+input.sw:checked{background:var(--accent);border-color:var(--accent)}input.sw:checked::after{left:20px;background:var(--on-accent)}
 input.sw:indeterminate::after{left:11px;opacity:.5}
-.pbar{position:sticky;bottom:0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding:10px 0 2px;background:linear-gradient(rgba(11,29,41,0),#0b1d29 28%);z-index:2}
+.pbar{position:sticky;bottom:0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;padding:10px 0 2px;background:linear-gradient(rgba(127,127,127,0),var(--panel2) 28%);z-index:2}
 @media (max-width:520px){body{padding:10px}.pp{padding:8px}.pgrid{padding:0 6px 6px}.pfw{padding:2px 6px 8px}.tl-n{width:52px}.tl-ax{margin-left:62px}.pt input.tn{width:52px}.pi input.num{width:96px}.pi select{min-width:112px}.pbar .pri{flex:1 1 auto}}
-pre{background:#0b1d29;border:1px solid #17394d;border-radius:10px;padding:10px 12px;white-space:pre-wrap;word-break:break-all;font:12px ui-monospace,monospace;color:#cfe8f0;margin:6px 0}
+pre{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;white-space:pre-wrap;word-break:break-all;font:12px ui-monospace,monospace;color:var(--note-t);margin:6px 0}
 .login{max-width:360px;margin:8vh auto 0}.login form{display:flex;flex-direction:column;gap:10px}
 .sig pre{margin:6px 0 0}
+/* ---- Bố cục co giãn, chuyển cảnh mượt (thêm ở 0.1.6). Chrome/Edge 109+, Firefox 115+; không dùng CSS mới hơn. ---- */
+body{background:var(--bg)}
+.top{position:sticky;top:0;z-index:8;margin:-16px -16px 12px;padding:12px 16px;background:var(--bg);border-bottom:1px solid var(--line);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.brand{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.brand .mk{width:28px;height:28px;border-radius:9px;display:inline-grid;place-items:center;background:linear-gradient(135deg,var(--accent),#1f7fd6);color:#fff;font-size:15px}
+.brand b{color:var(--accent2)}
+.tabs{position:sticky;top:57px;z-index:7;background:var(--bg);padding:4px 0 10px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;transition:background-color .15s,color .15s,border-color .15s}
+.tab:hover{border-color:var(--accent);color:var(--text)}
+.card{box-shadow:var(--shadow);transition:border-color .2s}
+button,.btn{transition:background-color .15s,border-color .15s,opacity .15s,transform .08s;position:relative;min-height:34px}
+button:active{transform:translateY(1px)}
+button.is-busy{pointer-events:none;color:transparent!important}
+button.is-busy::after{content:"";position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid var(--text2);border-top-color:transparent;animation:spin .7s linear infinite}
+button.pri.is-busy::after{border-color:var(--on-accent);border-top-color:transparent}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fxIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.fx-view{animation:fxIn .25s var(--ease)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(25,195,177,.18)}
+button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+textarea{background:var(--bg);color:var(--text);border:1px solid var(--line2);border-radius:8px;padding:7px 10px;font:inherit}
+details.fx-sliding{overflow:hidden}
+#toast{display:block!important;opacity:0;visibility:hidden;transform:translate(-50%,12px);transition:opacity .2s,transform .25s var(--ease),visibility 0s linear .25s;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+#toast.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .2s,transform .25s var(--ease)}
+@media (max-width:640px){
+  body{padding:10px}
+  .top{margin:-10px -10px 10px;padding:10px}
+  .tabs{top:53px;margin:0 -10px 10px;padding:4px 10px 10px}
+  .card{padding:12px}
+  form.row,.card.row{align-items:stretch}
+  form.row>label,.card.row>label{flex:1 1 100%}
+  form.row>label input:not([type=checkbox]),form.row>label select,.card.row>label select,.card.row>label input:not([type=checkbox]){width:100%}
+  form.row>label[style],.card.row>label[style]{flex:0 1 auto}
+  input.url{min-width:0;width:100%}
+  td,th{padding:5px 6px}
+  table{display:block;overflow-x:auto}
+}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
 `
 
 const CLIENT_JS = String.raw`
@@ -129,10 +172,10 @@ const CLIENT_JS = String.raw`
   function toast(msg, bad) {
     var t = document.getElementById('toast')
     t.textContent = msg
-    t.className = bad ? 'bad' : ''
+    t.className = (bad ? 'bad ' : '') + 'show'
     t.style.display = 'block'
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(function () { t.style.display = 'none' }, 3500)
+    toastTimer = setTimeout(function () { t.className = bad ? 'bad' : '' }, bad ? 6000 : 3500)
   }
   function copy(text) {
     var ok = function () { toast('Đã sao chép') }
@@ -150,7 +193,20 @@ const CLIENT_JS = String.raw`
     else fallback()
   }
 
+  // Nút vừa bấm (hoặc nút gửi của form vừa gửi): lệnh API đầu tiên nó gọi làm nút hiện vòng quay tới khi xong.
+  var busyBtn = null
+  function armBusy(b) {
+    if (!b || b.tagName !== 'BUTTON') return
+    busyBtn = b
+    setTimeout(function () { if (busyBtn === b) busyBtn = null }, 0)
+  }
   function api(method, path, body) {
+    var b = busyBtn
+    busyBtn = null
+    var p = apiRaw(method, path, body)
+    return b && window.oceanFx ? window.oceanFx.busy(b, p) : p
+  }
+  function apiRaw(method, path, body) {
     return fetch(path, {
       method: method,
       credentials: 'same-origin',
@@ -189,16 +245,20 @@ const CLIENT_JS = String.raw`
   }
 
   // ---------- hiển thị ----------
+  /** Tên thương hiệu trên đầu trang: OCEAN VIP (chữ VIP màu nhấn). */
+  function brandH1(suffix) {
+    return h('h1', { class: 'brand' }, h('span', { class: 'mk', 'aria-hidden': 'true', text: '🌊' }), h('span', null, 'OCEAN', h('b', { text: ' VIP' })), suffix || null)
+  }
   function render() {
     root.textContent = ''
     if (!S.loaded) return add(root, h('p', { class: 'muted', text: 'Đang tải…' }))
     if (!S.user) return add(root, loginView())
-    if (S.user.must_change) return add(root, h('div', { class: 'login' }, h('h1', { text: 'OCEAN RELAY' }), passwordCard(true)))
+    if (S.user.must_change) return add(root, h('div', { class: 'login' }, brandH1(), passwordCard(true)))
     add(root, dashView())
   }
 
   function loginView() {
-    var box = h('div', { class: 'login' }, h('h1', { text: 'OCEAN RELAY · Đăng nhập' }))
+    var box = h('div', { class: 'login' }, brandH1(' · Đăng nhập'))
     if (S.setup !== 'ok') {
       add(box, h('div', { class: 'warn' },
         h('b', { text: 'Worker chưa có tài khoản Admin. ' }),
@@ -236,7 +296,7 @@ const CLIENT_JS = String.raw`
     tabs.push(['acct', 'Tài khoản'])
     var wrap = h('div', null,
       h('div', { class: 'top' },
-        h('h1', { text: 'OCEAN RELAY' }),
+        brandH1(),
         h('span', { class: 'badge ' + (admin ? 'ok' : ''), text: admin ? 'Admin' : 'Người dùng' }),
         h('span', { class: 'muted grow', text: S.user.username }),
         h('button', { 'data-act': 'logout', text: 'Đăng xuất' })),
@@ -244,13 +304,18 @@ const CLIENT_JS = String.raw`
         return h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), 'data-act': 'tab', 'data-v': t[0], text: t[1] })
       })))
     if (S.secret) add(wrap, secretBox())
-    if (S.tab === 'conn') add(wrap, connView())
-    else if (S.tab === 'ea') add(wrap, eaView())
-    else if (S.tab === 'tg') add(wrap, tgView())
-    else if (S.tab === 'users' && admin) add(wrap, usersView())
-    else if (S.tab === 'sigs') add(wrap, sigsView())
-    else if (S.tab === 'acct') add(wrap, passwordCard(false))
-    else add(wrap, guideView())
+    // Đổi tab: khung nội dung mờ dần vào (vẽ lại cùng tab sau khi lưu thì không nháy).
+    // Dữ liệu của tab thường về sau một nhịp (lần vẽ "Đang tải…" rồi vẽ lại): mọi lần vẽ trong 1,5 giây sau khi đổi tab đều mờ dần vào.
+    if (S.lastTab !== S.tab) { S.lastTab = S.tab; S.fadeUntil = Date.now() + 1500 }
+    var view = h('div', { class: Date.now() < (S.fadeUntil || 0) ? 'fx-view' : null, 'data-view': S.tab })
+    add(wrap, view)
+    if (S.tab === 'conn') add(view, connView())
+    else if (S.tab === 'ea') add(view, eaView())
+    else if (S.tab === 'tg') add(view, tgView())
+    else if (S.tab === 'users' && admin) add(view, usersView())
+    else if (S.tab === 'sigs') add(view, sigsView())
+    else if (S.tab === 'acct') add(view, passwordCard(false))
+    else add(view, guideView())
     return wrap
   }
 
@@ -666,7 +731,7 @@ const CLIENT_JS = String.raw`
   }
   function eaAccessBox(s, d) {
     var total = s.accounts.length
-    var box = h('div', { style: 'margin-top:12px;border-top:1px solid #17394d;padding-top:10px' },
+    var box = h('div', { style: 'margin-top:12px;border-top:1px solid var(--line);padding-top:10px' },
       h('div', { class: 'muted', text: 'Cấp quyền: người được cấp chỉ thấy và chỉ bật/tắt được những tài khoản MT bạn tick; tài khoản còn lại họ không thấy.' }))
     s.access.forEach(function (x) {
       var n = x.logins.length
@@ -676,7 +741,7 @@ const CLIENT_JS = String.raw`
         total > 0 ? h('span', { class: 'badge ' + (n > 0 ? 'ok' : 'warn'), 'data-role': 'eaCount', text: n > 0 ? 'Thấy ' + n + '/' + total + ' tài khoản' : 'Chưa được chọn tài khoản nào' }) : null,
         total === 0 ? h('span', { class: 'muted', text: '(VPS chưa báo tài khoản MT nào để chọn)' }) : null,
         s.accounts.map(function (a) {
-          return h('label', { style: 'flex-direction:row;align-items:center;gap:5px;color:#e6f4f8' },
+          return h('label', { style: 'flex-direction:row;align-items:center;gap:5px;color:var(--text)' },
             h('input', { type: 'checkbox', 'data-change': 'eaGrant', 'data-server': s.id, 'data-user': x.user_id, 'data-login': a.login, checked: x.logins.indexOf(a.login) >= 0 ? true : null }),
             '#' + a.login)
         }),
@@ -691,7 +756,7 @@ const CLIENT_JS = String.raw`
       add(box, h('form', { 'data-form': 'eaGrantAdd', 'data-server': s.id, class: 'row', style: 'margin-top:10px' },
         h('select', { name: 'user' }, free.map(function (u) { return h('option', { value: u.id, text: u.username }) })),
         s.accounts.map(function (a) {
-          return h('label', { style: 'flex-direction:row;align-items:center;gap:5px;color:#e6f4f8' },
+          return h('label', { style: 'flex-direction:row;align-items:center;gap:5px;color:var(--text)' },
             h('input', { type: 'checkbox', name: 'login', value: a.login }), '#' + a.login)
         }),
         total > 1 ? h('button', { type: 'button', 'data-act': 'eaPickAll', text: 'Chọn tất cả' }) : null,
@@ -1142,12 +1207,13 @@ ${HC_JS}
     var el = ev.target
     if (el.hasAttribute && el.hasAttribute('data-sel') && el.select) el.select()
     var t = el.closest ? el.closest('[data-act]') : null
-    if (t && acts[t.getAttribute('data-act')]) acts[t.getAttribute('data-act')](t)
+    if (t && acts[t.getAttribute('data-act')]) { armBusy(t); acts[t.getAttribute('data-act')](t) }
   })
   root.addEventListener('submit', function (ev) {
     ev.preventDefault()
     var f = ev.target
     var fn = forms[f.getAttribute('data-form')]
+    armBusy(ev.submitter || (f.querySelector ? f.querySelector('button[type=submit],button:not([type])') : null))
     if (fn) fn(f)
   })
   function markTouched(ev) {
@@ -1202,9 +1268,10 @@ ${HC_JS}
 /** Trang quản lý: HTML gần như trống, mọi thứ do CLIENT_JS dựng. Mỗi lần phản hồi một nonce mới cho script. */
 export function appPage(): Response {
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-    const page = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>OCEAN Relay · Quản lý</title><style>${CSS}</style></head>
+    const page = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>OCEAN VIP · Quản lý</title><style>${CSS}</style></head>
 <body><main><div id="root"></div><p class="muted" style="margin-top:28px"><a href="/help">Hướng dẫn vận hành Worker</a></p></main><div id="toast" role="status"></div>
-<script nonce="${nonce}">${CLIENT_JS}</script></body></html>`
+<script nonce="${nonce}">${FX_JS};
+${CLIENT_JS}</script></body></html>`
     return new Response(page, {
         headers: {
             'content-type': 'text/html; charset=utf-8',
@@ -1217,9 +1284,9 @@ export function appPage(): Response {
 
 /** Trang hướng dẫn vận hành Worker (công khai, KHÔNG chứa khóa nào). Phần đầu chỉ dùng trình duyệt; dòng lệnh nằm riêng ở mục "Nâng cao". */
 export function helpPage(): Response {
-  return html(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OCEAN Relay · Hướng dẫn Worker</title>
+  return html(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OCEAN VIP · Hướng dẫn Worker</title>
 <style>${CSS}</style></head>
-<body><main><h1>OCEAN<span style="color:#19c3b1"> RELAY</span> · Hướng dẫn Worker (dành cho Admin)</h1>
+<body><main><h1>OCEAN<span style="color:#19c3b1"> VIP</span> · Hướng dẫn Worker (dành cho Admin)</h1>
 <p>Mọi thao tác hằng ngày đều làm ngay trên <a href="/">trang quản lý</a>. Người dùng cuối <b>không</b> cần cài công cụ hay gõ lệnh: họ chỉ đăng nhập, bấm nút và sao chép/dán.</p>
 
 <h2>1 · Thiết lập Worker bằng trình duyệt (không cần gõ lệnh)</h2>

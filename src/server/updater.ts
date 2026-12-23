@@ -689,6 +689,31 @@ export class Updater {
   }
 }
 
+/**
+ * Lấy lý do lỗi từ stderr của update-apply.ps1 -Mode Launch.
+ * Windows PowerShell ghi stderr theo bảng mã OEM của máy (437/850 trên VPS tiếng Anh), chữ Việt thành "?". Script mới ghi kèm
+ * dòng `OCEAN-ERROR: "..."` chỉ gồm ASCII (\uXXXX) nên giải lại đúng chữ. Script cũ (0.1.5 trở về trước) thì lấy dòng đầu,
+ * bỏ phần vị trí lỗi "At C:\...:16 char:129 + ..." của PowerShell.
+ */
+export function launchErrorText(stderr: string): string {
+  const m = /OCEAN-ERROR: ("(?:[^"\\\r\n]|\\.)*")/.exec(stderr)
+  if (m) {
+    try {
+      const v = JSON.parse(m[1]!)
+      if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 300)
+    } catch {
+      // dòng hỏng: dùng cách cũ bên dưới
+    }
+  }
+  const text = stderr.replace(/\r/g, '').trim()
+  const first = text.split('\n').find((l) => l.trim()) ?? ''
+  return first
+    .replace(/\s+At (?:[A-Za-z]:\\|line:).*$/, '')
+    .replace(/\s+(?:Tại|At) .*\.ps1:\d+ char:\d+.*$/, '')
+    .trim()
+    .slice(0, 300)
+}
+
 /** Gọi update-apply.ps1 -Mode Launch: nó tạo tác vụ SYSTEM "Ocean Relay Updater" rồi thoát ngay. */
 function defaultLaunch(jobFile: string, installDir: string): Promise<void> {
   const script = path.join(installDir, 'scripts', 'update-apply.ps1')
@@ -699,7 +724,7 @@ function defaultLaunch(jobFile: string, installDir: string): Promise<void> {
     })
     let err = ''
     child.stderr?.on('data', (d: Buffer) => {
-      if (err.length < 1000) err += d.toString('utf8')
+      if (err.length < 4000) err += d.toString('utf8')
     })
     const t = setTimeout(() => {
       child.kill()
@@ -712,7 +737,10 @@ function defaultLaunch(jobFile: string, installDir: string): Promise<void> {
     child.on('exit', (code) => {
       clearTimeout(t)
       if (code === 0) resolve()
-      else reject(new Error(`update-apply.ps1 thoát mã ${code}${err ? `: ${err.trim().slice(0, 200)}` : ''}`))
+      else {
+        const why = launchErrorText(err)
+        reject(new Error(`update-apply.ps1 thoát mã ${code}${why ? `: ${why}` : ''}`))
+      }
     })
   })
 }

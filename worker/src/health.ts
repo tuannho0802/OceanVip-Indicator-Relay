@@ -21,7 +21,7 @@ import { TG_MAX_AGE_SEC, escapeHtml } from '../../src/shared/telegram-push'
 import { normalizeOrigin } from './deliver'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
-import { readHealthCfg, readTgDoc, tgChanged, tgMigrateChat, writeHealthCfg } from './telegram'
+import { readHealthCfg, readTgDoc, tgBrand, tgChanged, tgMigrateChat, writeHealthCfg } from './telegram'
 
 /**
  * Cảnh báo sức khỏe phía Worker (xem src/shared/health.ts, docs/HEALTH-ALERTS.md). Chạy trong Cron mỗi phút đã có sẵn, nên không tốn thêm
@@ -175,7 +175,7 @@ export async function cronHealth(env: Env, fetchFn: typeof fetch, now: number, o
       }
 
       pruneAlerts(s.st, now, (k) => live.has(k))
-      if (events.length > 0) enqueueAlert(s.out, buildAlertText(`Ocean Relay · ${srv.name || server}`, events, now) as string, events.every((e) => e.kind === 'up'), cfg.chats, now)
+      if (events.length > 0) enqueueAlert(s.out, buildAlertText(`${await tgBrand(env, server)} · ${srv.name || server}`, events, now) as string, events.every((e) => e.kind === 'up'), cfg.chats, now)
       if (s.out.length > 0 && calls > 0) {
         const targets = alertTargetsOf(await readTgDoc(env, server, now), cfg)
         const r = await flushAlerts(s.out, targets, fetchFn, now, calls, (id, chat) => tgMigrateChat(env, server, id, chat, now))
@@ -233,7 +233,7 @@ export async function tgHealthRoute(req: Request, env: Env, server: string, lock
     const targets = [...alertTargetsOf(doc, cfg).values()]
     if (targets.length === 0) return fail(400, 'no_targets', 'Chưa chọn nhóm nhận cảnh báo nào (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.')
     const name = (await env.DB.prepare('SELECT name FROM servers WHERE id = ?').bind(server).first<{ name: string | null }>())?.name
-    return json(200, { ok: true, results: await sendAlertTest(targets, `Ocean Relay · ${name || server}`, deps.fetchFn, deps.now) })
+    return json(200, { ok: true, results: await sendAlertTest(targets, `${await tgBrand(env, server)} · ${name || server}`, deps.fetchFn, deps.now) })
   }
   return fail(404, 'not_found', 'Không tìm thấy')
 }

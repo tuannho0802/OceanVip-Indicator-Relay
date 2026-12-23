@@ -58,8 +58,11 @@ describe('Telegram: phần dùng chung', () => {
     const t = buildMessage(BUY, parseAlert(BUY)) as string
     expect(t).toContain('<b>BUY XAUUSD</b> · M3')
     expect(t).toContain('SL: <code>4088.700</code>')
-    // RR gọn: "RR: 1:2" thay vì "1:2.00" (yêu cầu 23/12/2026).
-    expect(t).toContain('RR: 1:2\n')
+    // R:R gọn: "R:R 1:2" thay vì "1:2.00" (yêu cầu 23/12/2026).
+    expect(t).toContain('R:R 1:2\n')
+    // Tên indicator "OCEAN VIP by Duong": bỏ " by Duong" (bản 0.1.6).
+    expect(t.endsWith('<i>OCEAN VIP</i>')).toBe(true)
+    expect(t).not.toContain('Duong')
     expect(t).not.toContain('2.00')
     const evil = 'X<b>&Y | BUY | SL <HIT> | XAUUSD | M3 | Entry: 1 | SL: 0.5 | TP: 2'
     const u = buildMessage(evil, parseAlert(evil)) as string

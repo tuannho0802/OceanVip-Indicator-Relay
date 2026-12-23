@@ -6,16 +6,18 @@
 #>
 param([int]$Port = 8090, [string]$WorkerUrl = '')
 $ErrorActionPreference = 'Continue'
+# PowerShell 4 (.NET 4.5, Windows Server 2012 R2) mặc định chưa bật TLS 1.2 cho HTTPS.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
 $base = "http://127.0.0.1:$Port"
 function Ok($m) { Write-Host "[OK]   $m" -ForegroundColor Green }
 function Bad($m) { Write-Host "[LOI]  $m" -ForegroundColor Red }
 function Warn($m) { Write-Host "[CHU Y] $m" -ForegroundColor Yellow }
 
-try { $h = Invoke-RestMethod "$base/api/health" -TimeoutSec 5; Ok "Server dang chay, phien ban $($h.version)" }
+try { $h = Invoke-RestMethod -UseBasicParsing "$base/api/health" -TimeoutSec 5; Ok "Server dang chay, phien ban $($h.version)" }
 catch { Bad "Server khong tra loi o $base. Xem log: $env:ProgramData\OceanRelay\logs\server.log"; exit 1 }
 
 try {
-  $i = Invoke-RestMethod "$base/api/info" -TimeoutSec 5
+  $i = Invoke-RestMethod -UseBasicParsing "$base/api/info" -TimeoutSec 5
   if ($i.baseUrl) { Ok "Dia chi cong khai cua VPS: $($i.baseUrl)" } else { Warn 'Chua co dia chi cong khai (Quick Tunnel dang khoi dong, hoac chua bat OCEAN_QUICK_TUNNEL=1). Doi 20-30 giay roi chay lai.' }
   if ($i.worker) {
     if ($null -ne $i.worker.lastPollAgoSec) { Ok "Worker $($i.worker.url): keo bu lan cuoi $($i.worker.lastPollAgoSec)s truoc" }
@@ -31,12 +33,12 @@ $tf = Join-Path $env:ProgramData 'OceanRelay\tunnel-url.txt'
 if (Test-Path $tf) { Write-Host "       tunnel-url.txt: $((Get-Content $tf -Raw).Trim())" }
 
 if ($WorkerUrl) {
-  try { $w = Invoke-RestMethod "$($WorkerUrl.TrimEnd('/'))/api/health" -TimeoutSec 8; Ok "Worker song: $($w | ConvertTo-Json -Compress)" }
+  try { $w = Invoke-RestMethod -UseBasicParsing "$($WorkerUrl.TrimEnd('/'))/api/health" -TimeoutSec 8; Ok "Worker song: $($w | ConvertTo-Json -Compress)" }
   catch { Bad "Worker khong tra loi: $($_.Exception.Message)" }
 }
 
 try {
-  $s = Invoke-RestMethod "$base/api/state" -TimeoutSec 5
+  $s = Invoke-RestMethod -UseBasicParsing "$base/api/state" -TimeoutSec 5
   $n = @($s.signals).Count
   Ok "Giao dien: http://127.0.0.1:$Port/  (tin hieu gan day: $n)"
 } catch { Warn "Khong doc duoc /api/state: $($_.Exception.Message)" }

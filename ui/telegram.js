@@ -5,7 +5,8 @@
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   const $=id=>document.getElementById(id);
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-  const btn=(text,cls,fn)=>{const b=el('button','btn sm '+(cls||'ghost'),text);b.type='button';b.addEventListener('click',fn);return b};
+  // Nút chờ máy chủ thì hiện vòng quay và không bấm lặp được (ui/fx.js).
+  const btn=(text,cls,fn)=>{const b=el('button','btn sm '+(cls||'ghost'),text);b.type='button';b.addEventListener('click',e=>{const r=fn(e);if(window.oceanFx)window.oceanFx.busy(b,r)});return b};
   const ago=s=>s<60?s+' giây':s<3600?Math.floor(s/60)+' phút':s<86400?Math.floor(s/3600)+' giờ':Math.floor(s/86400)+' ngày';
   const TYPE={private:'chat riêng',group:'nhóm',supergroup:'supergroup',channel:'kênh'};
   let data=null,loading=false,busy=false,lastLoad=0;
@@ -105,7 +106,8 @@
   function chatRow(c){
     const row=el('div','tg-row');row.dataset.chat=c.id;
     const top=el('div','tg-top');
-    top.append(el('span','tg-name',c.name),el('span','tg-sub',c.chat_id+(c.chat_type?' · '+(TYPE[c.chat_type]||c.chat_type):'')+(c.title&&c.title!==c.name?' · '+c.title:'')),el('span','tg-sp'));
+    top.append(el('span','tg-name',c.name),el('span','tg-sub',c.chat_id+(c.chat_type?' · '+(TYPE[c.chat_type]||c.chat_type):'')+(c.title&&c.title!==c.name?' · '+c.title:'')),el('span','tg-sp'),
+      el('span','tg-state '+(!c.bot?'warn':c.enabled?'ok':'off'),!c.bot?'Chưa gán bot':c.enabled?'Đang nhận tín hiệu':'Tạm tắt'));
     row.append(top);
     const ctl=el('div','tg-top');
     const sel=el('select');sel.setAttribute('aria-label','Bot của nhóm '+c.name);botOptions(sel,c.bot);
@@ -132,20 +134,21 @@
     if(editing['t'+c.id])row.append(tplEditor(c));
     // Symbol gửi Telegram của nhóm: luôn hiện ngay trên dòng nhóm (mặc định XAUUSD; để trống = mọi symbol).
     const sl=c.syms||['XAUUSD'];
+    const fields=el('div','tg-fields');
     const syr=el('div','tg-top tg-syms');syr.dataset.syms=c.id;
     const syi=el('input');syi.type='text';syi.maxLength=400;syi.spellcheck=false;syi.value=sl.join(', ');syi.placeholder='Để trống = mọi symbol';
     syi.setAttribute('aria-label','Symbol gửi Telegram của nhóm '+c.name);syi.dataset.k='syms';syi.title='Cách nhau bằng dấu phẩy, ví dụ XAUUSD,USDJPY,EURUSD. Để trống = gửi mọi symbol.';
     const syl=el('span','tg-sub','Đang gửi: '+(sl.length?sl.join(', '):'mọi symbol')+(c.syms_default?' (mặc định)':''));syl.dataset.symsNow=c.id;
     const saveSyms=()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{syms:syi.value}),syi.value.trim()?'Đã lưu symbol gửi Telegram của nhóm.':'Đã lưu: nhóm nhận mọi symbol.');
     syi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveSyms()}});
-    syr.append(el('span','tg-name','Symbol gửi Telegram'),syi,btn('Lưu symbol','primary',saveSyms),syl);row.append(syr);
+    syr.append(el('span','tg-name tg-fl','Symbol gửi Telegram'),syi,btn('Lưu symbol','primary',saveSyms),syl);fields.append(syr);
     // Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận của nhóm (mặc định https://t.me/oceansignalgood; để trống = không vẽ dải).
     const fr=el('div','tg-top tg-syms');fr.dataset.follow=c.id;
     const fi=el('input');fi.type='text';fi.maxLength=120;fi.spellcheck=false;fi.value=c.follow||'';fi.placeholder='Để trống = không vẽ dải cuối ảnh';
     fi.setAttribute('aria-label','Link theo dõi của nhóm '+c.name);fi.dataset.k='follow';fi.title='Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Hiện ở dải cuối ảnh tổng kết lợi nhuận gửi vào nhóm này.';
     const saveFollow=()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{follow:fi.value}),fi.value.trim()?'Đã lưu link theo dõi của nhóm.':'Đã lưu: ảnh gửi vào nhóm này không có dải link theo dõi.');
     fi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveFollow()}});
-    fr.append(el('span','tg-name','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',c.follow_default?'(mặc định)':''));row.append(fr);
+    fr.append(el('span','tg-name tg-fl','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',c.follow_default?'(mặc định)':'ở dải cuối ảnh tổng kết'));fields.append(fr);row.append(fields);
     if(!c.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(c.check));
     return row;
@@ -171,6 +174,13 @@
     const meta=data.fmt_meta;
     const box=el('div','tg-tpl');
     box.append(el('div','hint','Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.'));
+    // Chỗ trống: bấm để chèn vào ô mẫu đang gõ (ô gần nhất được chọn); danh sách đầy đủ kèm giải thích ở dưới.
+    let lastTa=null;
+    const chips=el('div','tg-toks');chips.append(el('span','hint','Bấm để chèn vào mẫu đang sửa:'));
+    for(const p of meta.placeholders){const b=el('button','tg-tok','{'+p.key+'}');b.type='button';b.title=p.text;
+      b.addEventListener('click',()=>{const ta=lastTa||box.querySelector('textarea');if(!ta)return;const a=ta.selectionStart==null?ta.value.length:ta.selectionStart,e=ta.selectionEnd==null?a:ta.selectionEnd,t='{'+p.key+'}';
+        ta.value=ta.value.slice(0,a)+t+ta.value.slice(e);ta.focus();try{ta.setSelectionRange(a+t.length,a+t.length)}catch{}ta.dispatchEvent(new Event('input'))});chips.append(b)}
+    box.append(chips);
     const ph=el('details','tg-ph');ph.append(el('summary','','Các chỗ trống dùng được'));
     const ul=el('ul','tg-res');for(const p of meta.placeholders)ul.append(el('li','','{'+p.key+'}: '+p.text));ph.append(ul);box.append(ph);
     for(const k of meta.kinds){
@@ -181,14 +191,15 @@
       top.append(el('span','tg-name',k.label),el('span','tg-badge '+(own?'own':'def'),own?'Mẫu riêng':'Mặc định'),el('span','tg-sp'));
       const ta=el('textarea','tg-ta');ta.rows=6;ta.maxLength=meta.template_max;ta.spellcheck=false;ta.setAttribute('aria-label','Mẫu '+k.label+' của nhóm '+c.name);
       ta.value=drafts[dk]!==undefined?drafts[dk]:(own?c.tpl[k.key]:k.default_template);
-      ta.addEventListener('input',()=>{drafts[dk]=ta.value});
+      ta.addEventListener('input',()=>{drafts[dk]=ta.value;cnt.textContent=ta.value.length+'/'+meta.template_max});ta.addEventListener('focus',()=>{lastTa=ta});
+      const cnt=el('span','tg-cnt',ta.value.length+'/'+meta.template_max);
       const slot=el('div','tg-prev-slot');
       top.append(btn('Xem trước','ghost',()=>previewInto(slot,{kind:k.key,template:ta.value})));
       top.append(btn('Lưu','primary',async()=>{const b={};b[k.key]=ta.value;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã lưu mẫu "'+k.label+'".'))delete drafts[dk],render()}));
       const rs=btn('Về mặc định','ghost',async()=>{if(!window.confirm('Bỏ mẫu riêng "'+k.label+'" của nhóm này, dùng lại định dạng mặc định?'))return;const b={};b[k.key]=null;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã về định dạng mặc định.'))delete drafts[dk],render()});
       if(!own)rs.disabled=true;
       top.append(rs);
-      blk.append(top,ta,slot);
+      blk.append(top,ta,cnt,slot);
       box.append(blk);
     }
     return box;
@@ -209,13 +220,17 @@
     const tz=el('select');tz.setAttribute('aria-label','Múi giờ của {time}');
     for(let h=-12;h<=14;h++){const o=el('option','','UTC'+(h>=0?'+':'')+h+(h===7?' (Việt Nam)':''));o.value=String(h*60);if(h*60===f.tz)o.selected=true;tz.append(o)}
     tzRow.append(tz);box.append(tzRow);
+    // Tên thương hiệu ở dòng cuối tin (thay cho tên indicator "OCEAN VIP by Duong"); trống = không ghi dòng này.
+    const brRow=el('label','tg-kw');brRow.append(el('span','tg-kw-l','Tên cuối tin'));
+    const br=el('input');br.type='text';br.id='tgBrand';br.maxLength=meta.brand_max||40;br.value=f.brand==null?(meta.brand_default||'OCEAN VIP'):f.brand;br.placeholder='để trống = không ghi dòng tên';br.setAttribute('aria-label','Tên thương hiệu cuối tin');
+    brRow.append(br);box.append(brRow,el('div','hint','Dòng chữ nghiêng cuối mỗi tin tín hiệu và chỗ trống {indicator} (mặc định OCEAN VIP). Tên này cũng hiện trên thanh trên cùng của trang bản cài.'));
     const bar=el('div','tg-top');
-    bar.append(btn('Lưu từ khóa','primary',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;act(()=>api('PATCH','/api/tg/format',{keywords:kw,tz:Number(tz.value)}),'Đã lưu từ khóa.')}));
+    bar.append(btn('Lưu từ khóa','primary',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;return act(()=>api('PATCH','/api/tg/format',{keywords:kw,tz:Number(tz.value),brand:br.value}),'Đã lưu từ khóa.')}));
     bar.append(btn('Về từ khóa mặc định','ghost',()=>{if(window.confirm('Dùng lại từ khóa mặc định cho mọi loại?'))act(()=>api('PATCH','/api/tg/format',{reset:true}),'Đã về từ khóa mặc định.')}));
     box.append(bar);
     const t=el('textarea','tg-ta');t.rows=2;t.spellcheck=false;t.placeholder='Dán một alert để thử, ví dụ: OCEAN VIP by Duong | SELL | TP 30% PROTECTED | XAUUSD | M3 | Entry: 3603.680 | SL: 3612.245';t.setAttribute('aria-label','Alert để thử nhận diện');t.id='tgTryAlert';
     const slot=el('div','tg-prev-slot');
-    const tb=el('div','tg-top');tb.append(btn('Thử nhận diện','ghost',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;previewInto(slot,{sample:t.value,keywords:kw})}));
+    const tb=el('div','tg-top');tb.append(btn('Thử nhận diện','ghost',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;previewInto(slot,{sample:t.value,keywords:kw,brand:br.value})}));
     box.append(t,tb,slot);
     return box;
   }

@@ -48,5 +48,40 @@ Admin vào trang quản lý → tab **Tín hiệu → Dọn dẹp tín hiệu**:
 - Nhật ký: `logs\update.log` (từng bước), `logs\update-setup.log` (bộ cài), `logs\update-rollback.log` (khi phải khôi phục).
 - Máy đang chạy bản chưa có tính năng này phải cài bản mới bằng tay **một lần**; từ đó trở đi tự cập nhật.
 
+### Lỗi "Cần quyền Administrator/SYSTEM" khi cập nhật từ 0.1.5 (sửa ở 0.1.6)
+Bản 0.1.5 trở về trước kiểm quyền bằng tên tài khoản `Administrator` thay vì nhóm Administrators. Server và trình cập nhật chạy bằng SYSTEM nên luôn bị từ chối (trên mọi Windows, không riêng Windows Server 2012 R2), và PowerShell in lỗi theo bảng mã OEM nên chữ Việt thành `?` (`C?n quy?n Administrator/SYSTEM`). Từ 0.1.6: kiểm theo SID (SYSTEM `S-1-5-18`, nhóm Administrators `S-1-5-32-544`), lỗi ghi kèm dòng ASCII để trang Cài đặt hiện đúng chữ, bỏ hàm cần .NET 4.6 (`ToUnixTimeMilliseconds`, 2012 R2 gốc chỉ có .NET 4.5).
+
+Máy đang chạy 0.1.5 không tự lên 0.1.6 được (trình cập nhật nằm trong bản 0.1.5), nên làm tay **đúng một lần**, không cần tải repo hay gỡ bản cũ. Dữ liệu, mã kết nối, cổng, khóa EA giữ nguyên. Mở PowerShell bằng quyền Administrator (chuột phải > Run as administrator), dán từng dòng:
+
+Cách A, dùng tệp Server đã tải và kiểm SHA-256 sẵn (trước đó bấm **Kiểm tra ngay** rồi **Cập nhật ngay** ở trang Cài đặt; báo lại lỗi trên là đúng, tệp vẫn đã nằm trong `updates`):
+```powershell
+$u = "$env:ProgramData\OceanRelay\updates"
+$job = Get-Content "$u\job.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+"Ban se cai: $($job.version)   tep: $($job.setup)"
+$got = (Get-FileHash -LiteralPath $job.setup -Algorithm SHA256).Hash.ToLower()
+if ($got -eq $job.sha256) { Start-Process -FilePath $job.setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$u\manual-setup.log`"" -Wait; 'DA CAI XONG' } else { 'SHA-256 KHONG KHOP: KHONG CAI' }
+(Invoke-RestMethod -UseBasicParsing "http://127.0.0.1:$($job.port)/api/health").version
+```
+Dòng 2 lỗi "Cannot find path ... job.json" nghĩa là Server chưa tải bản mới: dùng cách B.
+
+Cách B, tải thẳng từ GitHub Releases (đổi `0.1.6` nếu bản mới hơn; cổng 8090 là mặc định):
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+$ProgressPreference = 'SilentlyContinue'
+$v = '0.1.6'
+$d = "$env:ProgramData\OceanRelay\updates\manual"
+New-Item -ItemType Directory -Force $d | Out-Null
+$base = "https://github.com/tuannho0802/OceanVip-Indicator-Relay/releases/download/server-v$v"
+Invoke-WebRequest -UseBasicParsing "$base/OceanRelay-Setup.exe" -OutFile "$d\OceanRelay-Setup.exe"
+Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt" -OutFile "$d\SHA256SUMS.txt"
+$want = ((Get-Content "$d\SHA256SUMS.txt" | Where-Object { $_ -match 'OceanRelay-Setup\.exe' }) -split '\s+')[0]
+$got = (Get-FileHash -LiteralPath "$d\OceanRelay-Setup.exe" -Algorithm SHA256).Hash.ToLower()
+if ($want -and $got -eq $want.ToLower()) { Start-Process -FilePath "$d\OceanRelay-Setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$d\setup.log`"" -Wait; 'DA CAI XONG' } else { 'SHA-256 KHONG KHOP: KHONG CAI' }
+(Invoke-RestMethod -UseBasicParsing http://127.0.0.1:8090/api/health).version
+```
+Dòng `Invoke-WebRequest` báo "Could not create SSL/TLS secure channel": tải `OceanRelay-Setup.exe` và `SHA256SUMS.txt` bằng trình duyệt vào thư mục ở dòng 4 rồi chạy tiếp từ dòng 9.
+
+Dòng cuối in `0.1.6` là xong. Bộ cài chạy khoảng 1-2 phút, Server và Gateway tắt trong lúc đó; tín hiệu được kéo bù từ Worker. Log bộ cài: `manual-setup.log` (cách A) hoặc `setup.log` (cách B). Từ 0.1.6 trở đi tự cập nhật như bình thường.
+
 ## Gỡ
 `scripts\uninstall.ps1` gỡ tác vụ (cả Ocean Relay Updater), giữ dữ liệu.

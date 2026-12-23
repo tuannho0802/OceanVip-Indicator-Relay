@@ -114,7 +114,7 @@
     b.symbolFilter=$('fSyms').value.trim()===''?null:$('fSyms').value;
     b.gatewayPort=$('fPort').value.trim()===''?null:$('fPort').value.trim();
     b.retentionDays=$('fRet').value.trim()===''?null:$('fRet').value.trim();
-    post(b);
+    const p=post(b);if(window.oceanFx)window.oceanFx.busy($('btnSave'),p);
   });
   $('btnDisc').addEventListener('click',()=>{
     if(window.confirm('Ngắt kết nối Worker? Máy này sẽ không nhận tín hiệu cho tới khi bạn dán mã lại.'))post({connectCode:''});
