@@ -130,6 +130,22 @@
       row.append(f);
     }
     if(editing['t'+c.id])row.append(tplEditor(c));
+    // Symbol gửi Telegram của nhóm: luôn hiện ngay trên dòng nhóm (mặc định XAUUSD; để trống = mọi symbol).
+    const sl=c.syms||['XAUUSD'];
+    const syr=el('div','tg-top tg-syms');syr.dataset.syms=c.id;
+    const syi=el('input');syi.type='text';syi.maxLength=400;syi.spellcheck=false;syi.value=sl.join(', ');syi.placeholder='Để trống = mọi symbol';
+    syi.setAttribute('aria-label','Symbol gửi Telegram của nhóm '+c.name);syi.dataset.k='syms';syi.title='Cách nhau bằng dấu phẩy, ví dụ XAUUSD,USDJPY,EURUSD. Để trống = gửi mọi symbol.';
+    const syl=el('span','tg-sub','Đang gửi: '+(sl.length?sl.join(', '):'mọi symbol')+(c.syms_default?' (mặc định)':''));syl.dataset.symsNow=c.id;
+    const saveSyms=()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{syms:syi.value}),syi.value.trim()?'Đã lưu symbol gửi Telegram của nhóm.':'Đã lưu: nhóm nhận mọi symbol.');
+    syi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveSyms()}});
+    syr.append(el('span','tg-name','Symbol gửi Telegram'),syi,btn('Lưu symbol','primary',saveSyms),syl);row.append(syr);
+    // Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận của nhóm (mặc định https://t.me/oceansignalgood; để trống = không vẽ dải).
+    const fr=el('div','tg-top tg-syms');fr.dataset.follow=c.id;
+    const fi=el('input');fi.type='text';fi.maxLength=120;fi.spellcheck=false;fi.value=c.follow||'';fi.placeholder='Để trống = không vẽ dải cuối ảnh';
+    fi.setAttribute('aria-label','Link theo dõi của nhóm '+c.name);fi.dataset.k='follow';fi.title='Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Hiện ở dải cuối ảnh tổng kết lợi nhuận gửi vào nhóm này.';
+    const saveFollow=()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{follow:fi.value}),fi.value.trim()?'Đã lưu link theo dõi của nhóm.':'Đã lưu: ảnh gửi vào nhóm này không có dải link theo dõi.');
+    fi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveFollow()}});
+    fr.append(el('span','tg-name','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',c.follow_default?'(mặc định)':''));row.append(fr);
     if(!c.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(c.check));
     return row;
@@ -229,7 +245,8 @@
   $('tgChatForm').addEventListener('submit',async e=>{
     e.preventDefault();
     const body={name:$('tgChatName').value,chat_id:$('tgChatId').value,bot:$('tgChatBot').value||null,reply_prev:$('tgChatReply').checked,need_entry:$('tgChatNeedEntry')?$('tgChatNeedEntry').checked:true};
-    if(await act(()=>api('POST','/api/tg/chats',body),body.bot?'Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa.':'Đã thêm nhóm (chưa gán bot).')){$('tgChatName').value='';$('tgChatId').value=''}
+    if($('tgChatSyms'))body.syms=$('tgChatSyms').value;
+    if(await act(()=>api('POST','/api/tg/chats',body),body.bot?'Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa.':'Đã thêm nhóm (chưa gán bot).')){$('tgChatName').value='';$('tgChatId').value='';if($('tgChatSyms'))$('tgChatSyms').value='XAUUSD'}
   });
 
   // Chỉ tải khi trang Cài đặt đang mở (setup.js quyết định ai được xem). Nối thêm vào onData của setup.js, không thay thế.

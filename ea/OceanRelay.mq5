@@ -20,6 +20,9 @@
 //| SL lenh TP3 con lai doi ve gia TP1.                              |
 //| v0.8.0: QUAN LY VON (mac dinh TAT): lot theo % rui ro tu khoang  |
 //| SL (InpRiskPercent) + gioi han lo trong ngay (InpDailyLoss...).  |
+//| v0.9.0: LICH SU LENH DA DONG (dl=) + tien te tai khoan (cur=)    |
+//| de Server ve anh tong ket loi nhuan gui Telegram. Khong doi cach |
+//| vao lenh. EA cu van chay, chi khong co anh tong ket.             |
 //| BreakEven (tuy chon, mac dinh TAT): khi lenh TP1 (hoac TP2) chot |
 //| lai thi doi SL cac lenh con lai ve gan gia vao N don vi.         |
 //| EA chi noi chuyen voi Gateway/Server tren VPS (khong goi Worker).|
@@ -36,7 +39,7 @@
 
 #include <Trade\Trade.mqh>
 
-#define EA_VER "0.8.0"
+#define EA_VER "0.9.0"
 
 input string InpGateway = "http://127.0.0.1:47860";  // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int    InpPingSec = 2;                         // Nhip ping (giay, toi thieu 1)
@@ -675,6 +678,105 @@ string BuildPositions()
   }
 
 //+------------------------------------------------------------------+
+//| v0.9.0: lich su lenh da dong cho anh tong ket loi nhuan.         |
+//| Cac vi the co lenh ra trong ~26 gio qua (moi nhat truoc, toi da  |
+//| 100): ticket,symbol,side,vol,open,close,openUTC,closeUTC,profit, |
+//| ea; ea = 1 neu lenh vao co magic = InpMagic (lenh theo Indicator)|
+//| 0 = lenh tay hoac EA khac.                                       |
+//| profit = loi nhuan + swap + phi cua ca lenh vao va lenh ra.      |
+//| Gio doi ve UTC (gio san - do lech, lam tron 30 phut).            |
+//+------------------------------------------------------------------+
+int g_dealsN = 0;          // dem nhip ping: moi 15 nhip gui kem dl=
+int g_lastPosCount = -1;   // so vi the lan ping truoc: giam (vua dong lenh) thi gui dl= ngay
+
+long ServerUtcOffset()
+  {
+   long off = (long)TimeTradeServer() - (long)TimeGMT();
+   return (long)MathRound(off / 1800.0) * 1800;
+  }
+
+string BuildDeals()
+  {
+   datetime to = TimeTradeServer() + 3600;
+   datetime from = to - 27 * 3600;
+   if(!HistorySelect(from, to)) return "";
+   long off = ServerUtcOffset();
+   ulong ids[];
+   int nIds = 0;
+   int total = HistoryDealsTotal();
+   for(int i = total - 1; i >= 0 && nIds < 100; i--)
+     {
+      ulong dt = HistoryDealGetTicket(i);
+      if(dt == 0) continue;
+      long entry = HistoryDealGetInteger(dt, DEAL_ENTRY);
+      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY && entry != DEAL_ENTRY_INOUT) continue;
+      long ty = HistoryDealGetInteger(dt, DEAL_TYPE);
+      if(ty != DEAL_TYPE_BUY && ty != DEAL_TYPE_SELL) continue;
+      ulong pid = (ulong)HistoryDealGetInteger(dt, DEAL_POSITION_ID);
+      if(pid == 0) continue;
+      bool seen = false;
+      for(int k = 0; k < nIds; k++)
+         if(ids[k] == pid) { seen = true; break; }
+      if(seen) continue;
+      ArrayResize(ids, nIds + 1);
+      ids[nIds] = pid;
+      nIds++;
+     }
+   string s = "";
+   for(int k = 0; k < nIds; k++)
+     {
+      if(!HistorySelectByPosition(ids[k])) continue;
+      int n = HistoryDealsTotal();
+      string sym = "";
+      string side = "";
+      double inVol = 0, inPx = 0, outVol = 0, outPx = 0, profit = 0;
+      datetime tOpen = 0, tClose = 0;
+      int isEa = 0;
+      for(int j = 0; j < n; j++)
+        {
+         ulong dt = HistoryDealGetTicket(j);
+         if(dt == 0) continue;
+         long ty = HistoryDealGetInteger(dt, DEAL_TYPE);
+         if(ty != DEAL_TYPE_BUY && ty != DEAL_TYPE_SELL) continue;
+         long entry = HistoryDealGetInteger(dt, DEAL_ENTRY);
+         double v = HistoryDealGetDouble(dt, DEAL_VOLUME);
+         double px = HistoryDealGetDouble(dt, DEAL_PRICE);
+         datetime t = (datetime)HistoryDealGetInteger(dt, DEAL_TIME);
+         profit += HistoryDealGetDouble(dt, DEAL_PROFIT) + HistoryDealGetDouble(dt, DEAL_SWAP) + HistoryDealGetDouble(dt, DEAL_COMMISSION);
+         if(entry == DEAL_ENTRY_IN)
+           {
+            if(sym == "")
+              {
+               sym = HistoryDealGetString(dt, DEAL_SYMBOL);
+               side = (ty == DEAL_TYPE_BUY) ? "buy" : "sell";
+               if(HistoryDealGetInteger(dt, DEAL_MAGIC) == InpMagic) isEa = 1;
+              }
+            inPx += px * v;
+            inVol += v;
+            if(tOpen == 0 || t < tOpen) tOpen = t;
+           }
+         else
+           {
+            outPx += px * v;
+            outVol += v;
+            if(t > tClose) tClose = t;
+           }
+        }
+      if(outVol <= 0 || tClose == 0 || sym == "") continue;
+      int dg = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      if(dg <= 0) dg = 5;
+      string symOut = sym;
+      StringReplace(symOut, ",", "_");
+      StringReplace(symOut, ";", "_");
+      long oUtc = (tOpen > 0) ? ((long)tOpen - off) : 0;
+      long cUtc = (long)tClose - off;
+      s += StringFormat("%I64u,%s,%s,%.2f,%s,%s,%I64d,%I64d,%.2f,%d;", ids[k], symOut, side, outVol,
+            DoubleToString(inVol > 0 ? inPx / inVol : 0, dg), DoubleToString(outPx / outVol, dg), oUtc, cUtc, profit, isEa);
+     }
+   return s;
+  }
+
+//+------------------------------------------------------------------+
 void Ping()
   {
    string body = "";
@@ -692,6 +794,12 @@ void Ping()
    body += "conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "\n";
    body += "pos=" + BuildPositions() + "\n";
    body += "ord=" + BuildOrders() + "\n";
+   // Anh tong ket loi nhuan: tien te tai khoan + lenh da dong (moi 15 nhip, hoac ngay khi vua dong lenh).
+   body += "cur=" + AccountInfoString(ACCOUNT_CURRENCY) + "\n";
+   int posNow = PositionsTotal();
+   if(g_dealsN % 15 == 0 || (g_lastPosCount >= 0 && posNow < g_lastPosCount)) body += "dl=" + BuildDeals() + "\n";
+   g_lastPosCount = posNow;
+   g_dealsN++;
    if(g_pingN % 10 == 0) body += "cfg=" + BuildCfg() + "\n";
    g_pingN++;
    body += "acks=" + g_acks + "\n";

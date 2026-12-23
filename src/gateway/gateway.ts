@@ -84,6 +84,28 @@ const nz = (s: string | undefined): number | undefined => {
   return Number.isFinite(n) ? n : undefined
 }
 
+/** Một lệnh đã đóng EA báo trong `dl=` (ảnh tổng kết lợi nhuận). Dòng hỏng bị bỏ. Tối đa 200 lệnh mỗi ping. */
+/** `ea`: 1 = lệnh của EA (magic của EA = lệnh theo tín hiệu Indicator), 0 = lệnh tay / EA khác, null = EA không báo (trường thứ 10). */
+export type GwDeal = { ticket: number; symbol: string; side: 'buy' | 'sell'; volume: number; open: number | null; close: number | null; open_time: number | null; close_time: number; profit: number; ea: number | null }
+export function parseDeals(line: string): GwDeal[] {
+  const out: GwDeal[] = []
+  for (const part of line.split(';')) {
+    if (out.length >= 200) break
+    const f = part.split(',')
+    if (f.length < 9) continue
+    const [ticket, symbol, side, vol, open, close, ot, ct, profit, ea] = f.map((x) => x.trim()) as string[]
+    const tk = Number(ticket)
+    const cTime = Number(ct)
+    const p = Number(profit)
+    if (!Number.isSafeInteger(tk) || tk <= 0 || !Number.isInteger(cTime) || cTime <= 0 || !Number.isFinite(p)) continue
+    if (side !== 'buy' && side !== 'sell') continue
+    if (!symbol || symbol.length > 32) continue
+    const oTime = Number(ot)
+    out.push({ ticket: tk, symbol: symbol as string, side, volume: nz(vol) ?? 0, open: nz(open) ?? null, close: nz(close) ?? null, open_time: Number.isInteger(oTime) && oTime > 0 ? oTime : null, close_time: cTime, profit: p, ea: ea === '1' ? 1 : ea === '0' ? 0 : null })
+  }
+  return out
+}
+
 const clean = (s: string) => s.replace(/[|\n\r;,]/g, ' ').trim().slice(0, 40)
 const fmt = (n: number | null) => (n === null ? '' : String(n))
 
@@ -203,6 +225,8 @@ export class Gateway {
       })
     // Setup (input) của EA: EA chỉ gửi mỗi vài chục nhịp; ping không có `cfg` thì không gửi `setup` để Server giữ bản đã lưu.
     const setup = parseCfgLine(kv.cfg)
+    // Lệnh đã đóng (EA MT5 0.9.0 / MT4 0.8.0, mỗi ~30 giây): ticket,symbol,side,vol,open,close,openUTC,closeUTC,profit,ea;...
+    const deals = kv.dl !== undefined ? parseDeals(kv.dl) : undefined
 
     const r = await this.exchange(tid, login, acks, {
       tid, login, server,
@@ -216,6 +240,9 @@ export class Gateway {
       // Cảnh báo sức khỏe: Algo Trading bật (1)/tắt (0) và terminal còn kết nối sàn. EA đời cũ không gửi thì để undefined.
       algo: kv.algo === '1' ? true : kv.algo === '0' ? false : undefined,
       conn: kv.conn === '1' ? true : kv.conn === '0' ? false : undefined,
+      // Ảnh tổng kết lợi nhuận: tiền tệ tài khoản + lệnh đã đóng. EA đời cũ không gửi thì để undefined (Server giữ nguyên).
+      currency: kv.cur !== undefined && /^[A-Za-z]{2,8}$/.test(kv.cur.trim()) ? kv.cur.trim() : undefined,
+      deals,
     })
     return { status: r.status, text: r.lines.join('\n') }
   }

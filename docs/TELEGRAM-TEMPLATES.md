@@ -51,7 +51,7 @@ Test: `test/tg-templates.test.ts`, `test/tg-anchor.test.ts`, `test/tg-templates-
 | `{side}` `{side_vn}` | BUY/SELL · MUA/BÁN |
 | `{symbol}` `{tf}` (`{timeframe}`) | XAUUSD · M3 |
 | `{entry}` `{sl}` | giữ nguyên số chữ số thập phân của indicator |
-| `{tp1}` `{tp2}` `{tp3}` `{rr}` | chỉ có trong tin vào lệnh (R:R theo TP3) |
+| `{tp1}` `{tp2}` `{tp3}` `{rr}` | chỉ có trong tin vào lệnh (RR theo TP3, dạng gọn: 2, 1.5, 1.71) |
 | `{tp}` `{status}` | giá TP và chữ trạng thái trong tin cập nhật |
 | `{kind}` | tên loại, ví dụ "Chạm TP1" |
 | `{indicator}` | tên indicator |

@@ -32,3 +32,16 @@
 .tg-kw input,.tg-kw select{flex:1 1 240px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:13px "Segoe UI",system-ui,sans-serif}
 .setup .tg-kw input[type=text]{width:auto}
 .tg-ph summary{cursor:pointer;font-size:12px;color:var(--muted)}
+/* Ô symbol gửi Telegram trên từng nhóm */
+.tg-syms{flex-wrap:wrap;gap:6px;margin-top:4px}.tg-syms input{flex:1 1 220px;min-width:160px}
+/* Ảnh tổng kết lợi nhuận (profit.js) */
+.pf-f{display:flex;flex-direction:column;gap:3px;margin:6px 0}
+.pf-l{font-size:12px;font-weight:600}
+.pf-h{font-size:11px;color:var(--muted)}
+.pf-row{display:flex;flex-wrap:wrap;gap:10px}
+.pf-row>.pf-f{flex:1 1 180px}
+.pf-groups{display:flex;flex-direction:column;gap:6px}
+.pf-g{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:6px 8px;border:1px solid var(--line,#d8e3ec);border-radius:8px}
+.pf-gname{min-width:160px;font-weight:600!important}
+.pf-f textarea{width:100%;font:inherit;font-size:12px}
+.pf-img{display:block;max-width:100%;width:420px;margin-top:10px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.18)}

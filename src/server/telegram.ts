@@ -19,8 +19,15 @@ import {
   normalizeChatId,
   normalizeTgDoc,
   sameTgDoc,
+  followOf,
+  parseFollowInput,
+  parseTgSymsInput,
+  sameTgSyms,
   sanitizeTgDoc,
+  sanitizeFollow,
+  sanitizeTgSyms,
   tgRoutesOf,
+  tgSymsOf,
   tokenHint,
 } from '../shared/telegram'
 import { type AlertTarget, type HealthCfg, applyHealthEdit, defaultHealthCfg, sanitizeHealthCfg, sendAlertTest } from '../shared/health'
@@ -65,10 +72,14 @@ type ChatRow = {
   tpl_json: string | null
   /** 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry của cùng lệnh. */
   need_entry: number
+  /** Symbol gửi Telegram (JSON mảng, `[]` = mọi symbol). NULL = chưa từng đặt: mặc định chỉ XAUUSD. */
+  syms_json: string | null
+  /** Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận ('' = không vẽ). NULL = mặc định https://t.me/oceansignalgood. */
+  follow_url: string | null
 }
 
 export type TgBotView = { id: string; name: string; token_hint: string; username: string | null; bot_user_id: number | null; chats: number; check: TgCheck | null; token_ok: boolean }
-export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates }
+export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates; syms: string[]; syms_default: boolean; follow: string; follow_default: boolean }
 export type TgSyncView = { mode: 'worker' | 'local'; dirty: boolean; rev: number; at: number | null; error: string }
 export type TgResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
 
@@ -87,6 +98,10 @@ const SCHEMA: string[] = [
   // 2: mẫu tin riêng của từng nhóm + công tắc "cần tin Entry làm mốc" (docs/TELEGRAM-TEMPLATES.md). Từ khóa nhận diện nằm ở meta.tg_fmt.
   `ALTER TABLE tg_chats ADD COLUMN tpl_json TEXT;
    ALTER TABLE tg_chats ADD COLUMN need_entry INTEGER NOT NULL DEFAULT 1;`,
+  // 3: symbol gửi Telegram theo nhóm (NULL = mặc định chỉ XAUUSD).
+  `ALTER TABLE tg_chats ADD COLUMN syms_json TEXT;`,
+  // 4: link theo dõi ở dải cuối ảnh tổng kết lợi nhuận, riêng từng nhóm (NULL = mặc định).
+  `ALTER TABLE tg_chats ADD COLUMN follow_url TEXT;`,
 ]
 
 const SYNC_TIMEOUT_MS = 15_000
@@ -107,6 +122,19 @@ const parseTpl = (j: string | null): TgTemplates | undefined => {
   }
 }
 const withTpl = (t: TgTemplates | undefined): { tpl?: TgTemplates } => (t === undefined ? {} : { tpl: t })
+const parseSyms = (j: string | null): string[] | undefined => {
+  if (j === null) return undefined
+  try {
+    return sanitizeTgSyms(JSON.parse(j))
+  } catch {
+    return undefined
+  }
+}
+const withSyms = (x: string[] | undefined): { syms?: string[] } => (x === undefined ? {} : { syms: x })
+const withFollow = (j: string | null): { follow?: string } => {
+  const f = j === null ? undefined : sanitizeFollow(j)
+  return f === undefined ? {} : { follow: f }
+}
 const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
 
 export type TgDeps = {
@@ -206,7 +234,7 @@ export class TgService {
         chats: chats.map((c) =>
           c.deleted
             ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true as const }
-            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)) },
+            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)), ...withSyms(parseSyms(c.syms_json)), ...withFollow(c.follow_url) },
         ),
         ...this.healthPart(),
         ...(this.fmtStored() ? { fmt: this.fmtStored() as TgFormat } : {}),
@@ -310,7 +338,7 @@ export class TgService {
   }
 
   private chatView(c: ChatRow): TgChatView {
-    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {} }
+    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {}, syms: tgSymsOf(withSyms(parseSyms(c.syms_json))), syms_default: parseSyms(c.syms_json) === undefined, follow: followOf(withFollow(c.follow_url)), follow_default: withFollow(c.follow_url).follow === undefined }
   }
 
   // ------------------------------------------------------------------ sửa
@@ -394,10 +422,22 @@ export class TgService {
       if (typeof b.bot !== 'string' || !this.botRow(b.bot)) return { ok: false, status: 400, error: 'Bot được chọn không còn tồn tại. Tải lại trang.' }
       bot = b.bot
     }
+    let syms: string[] | null = null
+    if ('syms' in b) {
+      const sr = parseTgSymsInput(b.syms)
+      if (!sr.ok) return { ok: false, status: 400, error: sr.error }
+      syms = sr.value
+    }
+    let follow: string | null = null
+    if ('follow' in b) {
+      const fr = parseFollowInput(b.follow)
+      if (!fr.ok) return { ok: false, status: 400, error: fr.error }
+      follow = fr.value
+    }
     const id = newTgId('c')
     this.db
-      .prepare("INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,'{}')")
-      .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, flag(b.need_entry) === false ? 0 : 1, this.stamp(undefined))
+      .prepare("INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,'{}',?,?)")
+      .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, flag(b.need_entry) === false ? 0 : 1, this.stamp(undefined), syms === null ? null : JSON.stringify(syms), follow)
     this.changed()
     return { ok: true, id }
   }
@@ -426,12 +466,25 @@ export class TgService {
     const oldTpl = parseTpl(ex.tpl_json)
     const tp = 'tpl' in b ? applyTemplateEdit(oldTpl ?? {}, b.tpl) : { ok: true as const, value: oldTpl }
     if (!tp.ok) return { ok: false, status: 400, error: tp.error }
-    const same = name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && (!('tpl' in b) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value)))
+    const oldSyms = parseSyms(ex.syms_json)
+    let syms = oldSyms
+    if ('syms' in b) {
+      const sr = parseTgSymsInput(b.syms)
+      if (!sr.ok) return { ok: false, status: 400, error: sr.error }
+      syms = sr.value ?? undefined
+    }
+    let follow = ex.follow_url
+    if ('follow' in b) {
+      const fr = parseFollowInput(b.follow)
+      if (!fr.ok) return { ok: false, status: 400, error: fr.error }
+      follow = fr.value
+    }
+    const same = follow === ex.follow_url && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && (!('tpl' in b) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value))) && sameTgSyms(oldSyms, syms)
     if (same) return { ok: true, id, changed: false }
     const resetCheck = chatId !== ex.chat_id || bot !== ex.bot
     this.db
-      .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
-      .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), this.stamp(ex.updated), id)
+      .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
+      .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), syms === undefined ? null : JSON.stringify(syms), follow, this.stamp(ex.updated), id)
     this.changed()
     return { ok: true, id, changed: true }
   }
@@ -635,11 +688,14 @@ export class TgService {
       }
       if (!ex) {
         this.db
-          .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,?)')
-          .run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.need_entry === false ? 0 : 1, c.updated, c.tpl === undefined ? null : JSON.stringify(c.tpl))
+          .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.need_entry === false ? 0 : 1, c.updated, c.tpl === undefined ? null : JSON.stringify(c.tpl), c.syms === undefined ? null : JSON.stringify(c.syms), c.follow ?? null)
       } else {
         // Worker bản cũ không gửi `tpl`: giữ mẫu đang có trên VPS.
         if (c.tpl !== undefined) this.db.prepare('UPDATE tg_chats SET tpl_json = ? WHERE id = ?').run(JSON.stringify(c.tpl), c.id)
+        // Worker bản cũ không gửi `syms`: giữ danh sách symbol đang có trên VPS.
+        if (c.syms !== undefined) this.db.prepare('UPDATE tg_chats SET syms_json = ? WHERE id = ?').run(JSON.stringify(c.syms), c.id)
+        if (c.follow !== undefined) this.db.prepare('UPDATE tg_chats SET follow_url = ? WHERE id = ?').run(c.follow, c.id)
         const reset = ex.chat_id !== c.chat_id || ex.bot !== c.bot || ex.deleted === 1
         this.db
           .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)

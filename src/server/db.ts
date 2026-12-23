@@ -46,7 +46,29 @@ export type TerminalRow = {
   setup: string | null
   /** JSON array: lệnh chờ (Limit/Stop) của EA, gồm cả lệnh bù. */
   orders: string
+  /** Tiền tệ tài khoản (USD, USC...) do EA mới báo (`cur=`); null = EA đời cũ. */
+  currency?: string | null
 }
+
+/** Một lệnh đã đóng (vị thế) do EA báo, dùng cho ảnh tổng kết lợi nhuận. */
+export type DealRow = {
+  login: string
+  ticket: number
+  symbol: string
+  side: 'buy' | 'sell'
+  volume: number
+  open_price: number | null
+  close_price: number | null
+  open_time: number | null
+  close_time: number
+  profit: number
+  /** 1 = lệnh của EA (đúng magic của EA, tức lệnh theo tín hiệu Indicator), 0 = lệnh tay / EA khác, null = không rõ. */
+  ea: number | null
+  updated: number
+}
+export type DealIn = Omit<DealRow, 'login' | 'updated'>
+/** Giữ lịch sử lệnh đã đóng chừng này giây (đủ cho thống kê / challenge vài tháng). */
+export const DEALS_KEEP_SEC = 180 * 86400
 
 export type DeliveryRow = { signal_id: number; tid: string; result: string; at: number }
 
@@ -129,6 +151,23 @@ export const MIGRATIONS: string[] = [
    );`,
   // 6: bộ lọc symbol theo tài khoản MT do Worker đặt (đi cùng bộ input từ xa, cùng rev); NULL = Worker chưa đặt
   `ALTER TABLE params ADD COLUMN symbols TEXT;`,
+  // 7: lệnh đã đóng do EA báo (`dl=`, EA MT5 0.9.0 / MT4 0.8.0) cho ảnh tổng kết lợi nhuận + tiền tệ tài khoản (`cur=`).
+  //    Khóa theo (tài khoản, ticket vị thế): EA gửi lại cùng lệnh nhiều lần (đóng từng phần thì số liệu được cập nhật).
+  `ALTER TABLE terminals ADD COLUMN currency TEXT;
+   CREATE TABLE deals (
+     login TEXT NOT NULL,
+     ticket INTEGER NOT NULL,
+     symbol TEXT NOT NULL,
+     side TEXT NOT NULL,
+     volume REAL NOT NULL DEFAULT 0,
+     open_price REAL, close_price REAL,
+     open_time INTEGER, close_time INTEGER NOT NULL,
+     profit REAL NOT NULL,
+     ea INTEGER,
+     updated INTEGER NOT NULL,
+     PRIMARY KEY (login, ticket)
+   );
+   CREATE INDEX deals_close ON deals (login, close_time);`,
 ]
 
 /** Phiên bản schema hiện tại = số migration. Test dùng hằng này để khỏi phải sửa tay mỗi lần thêm migration. */
@@ -242,6 +281,7 @@ export class Store {
     positions?: string
     setup?: string
     orders?: string
+    currency?: string
   }): TerminalRow {
     const ex = this.db.prepare('SELECT * FROM terminals WHERE tid = ?').get(t.tid) as TerminalRow | undefined
     if (!ex) {
@@ -255,7 +295,7 @@ export class Store {
         `UPDATE terminals SET last_seen=?, login=COALESCE(?,login), server=COALESCE(?,server),
          balance=COALESCE(?,balance), equity=COALESCE(?,equity), margin=COALESCE(?,margin),
          free_margin=COALESCE(?,free_margin), ea_ver=COALESCE(?,ea_ver), positions=COALESCE(?,positions),
-         setup=COALESCE(?,setup), orders=COALESCE(?,orders) WHERE tid=?`,
+         setup=COALESCE(?,setup), orders=COALESCE(?,orders), currency=COALESCE(?,currency) WHERE tid=?`,
       )
       .run(
         t.now,
@@ -269,9 +309,52 @@ export class Store {
         t.positions ?? null,
         t.setup ?? null,
         t.orders ?? null,
+        t.currency ?? null,
         t.tid,
       )
     return this.db.prepare('SELECT * FROM terminals WHERE tid = ?').get(t.tid) as TerminalRow
+  }
+
+  /**
+   * Lưu các lệnh đã đóng EA báo (ghi đè theo ticket: đóng từng phần thì số liệu mới thay số cũ). Trả số dòng mới/đổi.
+   * Lệnh đóng quá DEALS_KEEP_SEC thì bỏ qua và dọn bớt dòng cũ.
+   */
+  upsertDeals(login: string, deals: readonly DealIn[], now: number): number {
+    if (deals.length === 0) return 0
+    let n = 0
+    const get = this.db.prepare('SELECT symbol, side, volume, open_price, close_price, close_time, profit, ea FROM deals WHERE login = ? AND ticket = ?')
+    const put = this.db.prepare(
+      `INSERT INTO deals (login, ticket, symbol, side, volume, open_price, close_price, open_time, close_time, profit, ea, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(login, ticket) DO UPDATE SET symbol=excluded.symbol, side=excluded.side, volume=excluded.volume, open_price=excluded.open_price,
+       close_price=excluded.close_price, open_time=excluded.open_time, close_time=excluded.close_time, profit=excluded.profit, ea=COALESCE(excluded.ea, deals.ea), updated=excluded.updated`,
+    )
+    this.db.exec('BEGIN')
+    try {
+      for (const d of deals) {
+        if (d.close_time < now - DEALS_KEEP_SEC) continue
+        const ex = get.get(login, d.ticket) as Pick<DealRow, 'symbol' | 'side' | 'volume' | 'open_price' | 'close_price' | 'close_time' | 'profit' | 'ea'> | undefined
+        if (ex && ex.symbol === d.symbol && ex.side === d.side && ex.volume === d.volume && ex.open_price === d.open_price && ex.close_price === d.close_price && ex.close_time === d.close_time && ex.profit === d.profit && (d.ea === null || ex.ea === d.ea)) continue
+        put.run(login, d.ticket, d.symbol, d.side, d.volume, d.open_price, d.close_price, d.open_time, d.close_time, d.profit, d.ea, now)
+        n++
+      }
+      if (n > 0) this.db.prepare('DELETE FROM deals WHERE close_time < ?').run(now - DEALS_KEEP_SEC)
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+    return n
+  }
+
+  /** Lệnh đã đóng của tài khoản trong (from, to], mới nhất trước. */
+  dealsBetween(login: string, from: number, to: number, limit = 500): DealRow[] {
+    return this.db.prepare('SELECT * FROM deals WHERE login = ? AND close_time > ? AND close_time <= ? ORDER BY close_time DESC, ticket DESC LIMIT ?').all(login, from, to, limit) as DealRow[]
+  }
+
+  /** Tài khoản này đã từng báo lệnh đã đóng chưa (EA mới) và lần gần nhất. */
+  dealsInfo(login: string): { count: number; last: number | null } {
+    const r = this.db.prepare('SELECT COUNT(*) AS c, MAX(close_time) AS m FROM deals WHERE login = ?').get(login) as { c: number; m: number | null }
+    return { count: r.c, last: r.m }
   }
 
   /**

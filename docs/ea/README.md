@@ -76,3 +76,5 @@ Khi lệnh **TP1** (hoặc **TP2**) của một tín hiệu chốt lời, EA d�
 | `InpBELockProfit` | false | false: SL phía lỗ (BUY: Entry−N, SELL: Entry+N). true: khóa lãi (BUY: Entry+N, SELL: Entry−N) |
 
 Quy tắc: chỉ kích hoạt khi lệnh trigger **đóng do chạm TP** (đóng do SL/tay thì bỏ qua); chỉ dời SL theo hướng có lợi, không bao giờ nới SL; mỗi tín hiệu làm một lần (Global Variable `OCEANBE_<login>_<ngày×10000+số>`, khởi động lại không làm lại; khóa có kèm ngày nên số thứ tự trùng giữa các ngày không bị nhầm); SL mới phải cách giá thị trường tối thiểu stops level, nếu chưa hợp lệ EA thử lại mỗi giây tối đa 300 lần; cần tài khoản hedging; không tác dụng khi `InpTP3Only=true`. Chưa biên dịch/chạy trên MT5 thật — thử trên DEMO.
+
+**Lịch sử lệnh đã đóng** (MT5 0.9.0 / MT4 0.8.0): ping đầy đủ gửi thêm `cur=` (tiền tệ tài khoản) và, mỗi 15 nhịp hoặc ngay khi số lệnh đang mở giảm, `dl=` với các lệnh đóng trong khoảng 26 giờ gần nhất (tối đa 100). Server dùng cho ảnh tổng kết lợi nhuận gửi Telegram ([../PROFIT-CARD.md](../PROFIT-CARD.md)). Không đổi cách vào lệnh, không thêm input. EA đời cũ vẫn chạy với Server mới, chỉ không có ảnh tổng kết.

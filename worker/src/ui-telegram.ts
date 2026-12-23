@@ -76,6 +76,7 @@ export const TG_JS = String.raw`
       h('button', { class: 'pri', type: 'submit', text: 'Lưu bot' })))
 
     add(out, h('h2', { text: 'Nhóm / kênh' }))
+    add(out, h('p', { class: 'muted', text: 'Symbol gửi Telegram: mỗi nhóm/kênh chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định XAUUSD; gõ thêm cách nhau bằng dấu phẩy (ví dụ XAUUSD,USDJPY,EURUSD); để trống = mọi symbol. Sửa ở đây hay ở bản cài trên VPS đều được.' }))
     if (d.chats.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có nhóm/kênh nào.' }))
     d.chats.forEach(function (c) {
       var card = h('div', { class: 'card', 'data-tg-chat': c.id },
@@ -92,6 +93,14 @@ export const TG_JS = String.raw`
           h('button', { 'data-act': 'tgEdit', 'data-k': 't' + c.id, text: 'Mẫu tin' + (Object.keys(c.tpl || {}).length ? ' (' + Object.keys(c.tpl || {}).length + ')' : '') }),
           h('button', { 'data-act': 'tgEdit', 'data-k': 'c' + c.id, text: 'Sửa' }),
           h('button', { class: 'dng', 'data-act': 'tgDelChat', 'data-id': c.id, 'data-name': c.name, text: 'Xóa' })),
+        h('form', { class: 'row', 'data-form': 'tgChatSyms', 'data-id': c.id, 'data-tg-syms': c.id },
+          h('label', { text: 'Symbol gửi Telegram', title: 'Cách nhau bằng dấu phẩy, ví dụ XAUUSD,USDJPY,EURUSD. Để trống = gửi mọi symbol.' }, h('input', { name: 'syms', value: (c.syms || ['XAUUSD']).join(', '), maxlength: 400, placeholder: 'Để trống = mọi symbol' })),
+          h('button', { class: 'pri', type: 'submit', text: 'Lưu symbol' }),
+          h('span', { class: 'muted', text: 'Đang gửi: ' + tgSymsLabel(c) })),
+        h('form', { class: 'row', 'data-form': 'tgChatFollow', 'data-id': c.id, 'data-tg-follow': c.id },
+          h('label', { text: 'Link theo dõi (dải cuối ảnh tổng kết)', title: 'Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Để trống = không vẽ dải cuối ảnh.' }, h('input', { name: 'follow', value: c.follow || '', maxlength: 120, placeholder: 'Để trống = không vẽ dải cuối ảnh' })),
+          h('button', { class: 'pri', type: 'submit', text: 'Lưu link' }),
+          c.follow_default ? h('span', { class: 'muted', text: '(mặc định)' }) : null),
         c.bot ? null : h('div', { class: 'warn', text: 'Chưa gán bot: nhóm này chưa nhận tín hiệu.' }))
       if (S.tg.edit['c' + c.id]) {
         add(card, h('form', { class: 'row', 'data-form': 'tgEditChat', 'data-id': c.id },
@@ -110,6 +119,7 @@ export const TG_JS = String.raw`
       h('label', { text: 'Bot' }, tgBotSelect(d, d.bots.length === 1 ? d.bots[0].id : null, { name: 'bot' })),
       h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', name: 'reply_prev', checked: true }), 'Trả lời tin cũ'),
       h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', name: 'need_entry', checked: true }), 'Cần tin Entry làm mốc'),
+      h('label', { text: 'Symbol gửi Telegram', title: 'Cách nhau bằng dấu phẩy. Để trống = mọi symbol.' }, h('input', { name: 'syms', value: 'XAUUSD', maxlength: 400, placeholder: 'Để trống = mọi symbol' })),
       h('button', { class: 'pri', type: 'submit', text: 'Thêm nhóm' })))
     if (d.fmt_meta) {
       add(out, h('h2', { text: 'Nhận diện loại thông báo (từ khóa)' }))
@@ -247,6 +257,22 @@ export const TG_JS = String.raw`
     call('DELETE', tgPath('/chats/' + t.getAttribute('data-id')), null).then(tgDone('Đã xóa nhóm khỏi danh sách'))
   }
   forms.tgAddBot = function (f) { call('POST', tgPath('/bots'), { name: val(f, 'name'), token: val(f, 'token') }).then(tgDone('Đã lưu bot. Bấm Kiểm tra để xem token đúng chưa')) }
+  function tgSymsLabel(c) {
+    var l = c.syms || ['XAUUSD']
+    return (l.length ? l.join(', ') : 'mọi symbol') + (c.syms_default ? ' (mặc định)' : '')
+  }
+  // Symbol gửi Telegram của một nhóm (ô luôn hiện trên thẻ nhóm). Để trống = mọi symbol.
+  // Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận của nhóm (ảnh do VPS vẽ; Worker lưu và đồng bộ).
+  forms.tgChatFollow = function (f) {
+    var id = f.getAttribute('data-id')
+    var v = val(f, 'follow')
+    call('PATCH', tgPath('/chats/' + id), { follow: v }).then(tgDone(v.trim() ? 'Đã lưu link theo dõi của nhóm' : 'Đã lưu: ảnh gửi vào nhóm này không có dải link theo dõi'))
+  }
+  forms.tgChatSyms = function (f) {
+    var id = f.getAttribute('data-id')
+    var v = val(f, 'syms')
+    call('PATCH', tgPath('/chats/' + id), { syms: v }).then(tgDone(v.trim() ? 'Đã lưu symbol gửi Telegram của nhóm' : 'Đã lưu: nhóm nhận mọi symbol'))
+  }
   forms.tgEditBot = function (f) {
     var id = f.getAttribute('data-id')
     var body = { name: val(f, 'name') }
@@ -256,7 +282,9 @@ export const TG_JS = String.raw`
   forms.tgAddChat = function (f) {
     var rp = f.elements.namedItem('reply_prev')
     var ne = f.elements.namedItem('need_entry')
-    call('POST', tgPath('/chats'), { name: tgNfc(val(f, 'name')), chat_id: val(f, 'chat_id'), bot: val(f, 'bot') || null, reply_prev: rp ? rp.checked : true, need_entry: ne ? ne.checked : true }).then(tgDone('Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa'))
+    var body = { name: tgNfc(val(f, 'name')), chat_id: val(f, 'chat_id'), bot: val(f, 'bot') || null, reply_prev: rp ? rp.checked : true, need_entry: ne ? ne.checked : true }
+    if (f.elements.namedItem('syms')) body.syms = val(f, 'syms')
+    call('POST', tgPath('/chats'), body).then(tgDone('Đã thêm nhóm. Bấm Kiểm tra để xem bot đã vào nhóm và đủ quyền chưa'))
   }
   forms.tgEditChat = function (f) {
     var id = f.getAttribute('data-id')

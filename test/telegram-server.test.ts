@@ -89,7 +89,7 @@ describe('bản cài: lưu bot + nhóm, gán bot, kiểm tra', () => {
     await req('POST', '/api/tg/chats', { name: 'Chưa gán', chat_id: '-1002' })
     const off = (await req('POST', '/api/tg/chats', { name: 'Tắt', chat_id: '-1003', bot: b1 })).json.id
     await req('PATCH', `/api/tg/chats/${off}`, { enabled: false })
-    expect(app.telegram.routes()).toEqual([{ chat: { id: a, name: 'Có bot', chat_id: '-1001', reply_prev: false, need_entry: true, tpl: {} }, bot: { id: b1, name: 'A', token: TOKEN } }])
+    expect(app.telegram.routes()).toEqual([{ chat: { id: a, name: 'Có bot', chat_id: '-1001', reply_prev: false, need_entry: true, tpl: {}, syms: ['XAUUSD'] }, bot: { id: b1, name: 'A', token: TOKEN } }])
     await req('PATCH', `/api/tg/chats/${a}`, { reply_prev: true })
     expect(app.telegram.routes()[0]?.chat.reply_prev).toBe(true)
   })

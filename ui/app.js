@@ -18,7 +18,7 @@ function signalCard(s,now){
   if(s.symbol)r.append(el('span','sym',s.symbol),el('span','tf',s.tf||''));
   if(s.src==='worker')r.append(el('span','src','qua Worker'));r.append(el('span','time','#'+s.id+' · '+ago(Math.max(0,now-s.received_at))+' trước'));c.append(r);
   if(s.kind==='entry'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP1 40%',s.tp1,'tp'),lv('TP2 80%',s.tp2,'tp'),lv('TP3 100%',s.tp3,'tp'));c.append(g);
-    if(s.rr)c.append(el('div','del','R:R theo TP3 ≈ 1 : '+s.rr.toFixed(2)))}
+    if(s.rr)c.append(el('div','del','RR theo TP3 ≈ 1:'+String(Math.round(s.rr*100)/100)))}
   else if(s.kind==='update'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP',s.tp,'tp'));c.append(g)}
   else{c.append(el('div','del','Lý do: '+(s.note||'')));c.append(el('div','raw',s.raw))}
   if(s.kind!=='unknown'){const L=latLine(s.lat);if(L)c.append(L)}

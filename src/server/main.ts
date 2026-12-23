@@ -127,6 +127,8 @@ const health = new HealthMonitor({
 })
 app.telegram.healthStatus = () => health.status()
 health.start()
+// Ảnh tổng kết lợi nhuận (định kỳ + chạm mốc) gửi vào các nhóm người dùng chọn.
+app.profit.start()
 lastSignalAt = () => {
   const r = app.store.recentSignals(1)[0]?.received_at ?? 0
   const t = Math.max(r, lastIngestSec)

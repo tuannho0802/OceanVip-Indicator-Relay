@@ -21,6 +21,9 @@
 //| (VD 23:00-05:00, 07:30-08:03) va quanh tin nhap tay (-30p/+5p).  |
 //| MT4 khong co lich kinh te: tin CPI/Fed/NFP nhap tay theo ngay gio|
 //| MAC DINH InpAllowTrading=false: chi theo doi, KHONG dat lenh.    |
+//| v0.8.0: LICH SU LENH DA DONG (dl=) + tien te tai khoan (cur=)    |
+//| de Server ve anh tong ket loi nhuan gui Telegram. Khong doi cach |
+//| vao lenh. EA cu van chay, chi khong co anh tong ket.             |
 //| v0.7.0: QUAN LY VON (mac dinh TAT): lot theo % rui ro tu khoang  |
 //| SL (InpRiskPercent) + gioi han lo trong ngay (InpDailyLoss...).  |
 //| Chua duoc bien dich tren MT4 that: thu tren DEMO truoc.          |
@@ -35,7 +38,7 @@
 
 #include <stdlib.mqh>
 
-#define EA_VER "0.7.0"
+#define EA_VER "0.8.0"
 
 input string InpGateway = "http://127.0.0.1:47860"; // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int InpPingSec = 2;                           // Nhip ping (giay, toi thieu 1)
@@ -548,6 +551,60 @@ string BuildPositions() {
 }
 
 //+------------------------------------------------------------------+
+//| v0.8.0: lich su lenh da dong cho anh tong ket loi nhuan.         |
+//| Lenh BUY/SELL dong trong ~26 gio qua (toi da 100):               |
+//| ticket,symbol,side,vol,open,close,openUTC,closeUTC,profit,ea;    |
+//| ea = 1 neu magic = InpMagic (lenh theo Indicator), 0 = lenh tay. |
+//| profit = loi nhuan + swap + phi. Gio doi ve UTC.                 |
+//+------------------------------------------------------------------+
+int g_dealsN = 0;        // dem nhip ping: moi 15 nhip gui kem dl=
+int g_lastPosCount = -1; // so lenh dang mo lan truoc: giam thi gui dl= ngay
+
+int CountOpenTrades() {
+    int c = 0;
+    for (int i = OrdersTotal() - 1; i >= 0; i--) {
+        if (!OrderSelect(i, SELECT_BY_POS, MODE_TRADES))
+            continue;
+        if (OrderType() == OP_BUY || OrderType() == OP_SELL)
+            c++;
+    }
+    return c;
+}
+
+string BuildDeals() {
+    string s = "";
+    datetime from = TimeCurrent() - 26 * 3600;
+    long off = (long)MathRound(((long)TimeCurrent() - (long)TimeGMT()) / 1800.0) * 1800;
+    int total = OrdersHistoryTotal();
+    int cnt = 0;
+    for (int i = total - 1; i >= 0 && cnt < 100; i--) {
+        if (!OrderSelect(i, SELECT_BY_POS, MODE_HISTORY))
+            continue;
+        int ty = OrderType();
+        if (ty != OP_BUY && ty != OP_SELL)
+            continue;
+        datetime tc = OrderCloseTime();
+        if (tc < from)
+            continue;
+        string sym0 = OrderSymbol();
+        int dg = (int)MarketInfo(sym0, MODE_DIGITS);
+        if (dg <= 0)
+            dg = 5;
+        string sym = sym0;
+        StringReplace(sym, ",", "_");
+        StringReplace(sym, ";", "_");
+        long oUtc = (long)OrderOpenTime() - off;
+        long cUtc = (long)tc - off;
+        s += StringFormat("%d,%s,%s,%.2f,%s,%s,%s,%s,%.2f,%d;", OrderTicket(), sym, (ty == OP_BUY) ? "buy" : "sell", OrderLots(),
+                          DoubleToString(OrderOpenPrice(), dg), DoubleToString(OrderClosePrice(), dg),
+                          IntegerToString(oUtc), IntegerToString(cUtc), OrderProfit() + OrderSwap() + OrderCommission(),
+                          (OrderMagicNumber() == InpMagic) ? 1 : 0);
+        cnt++;
+    }
+    return s;
+}
+
+//+------------------------------------------------------------------+
 void Ping() {
     string body = "";
     body += "login=" + (string)AccountInfoInteger(ACCOUNT_LOGIN) + "\n";
@@ -565,6 +622,13 @@ void Ping() {
     body += "conn=" + (TerminalInfoInteger(TERMINAL_CONNECTED) ? "1" : "0") + "\n";
     body += "pos=" + BuildPositions() + "\n";
     body += "ord=" + BuildOrders() + "\n";
+    // Anh tong ket loi nhuan: tien te tai khoan + lenh da dong (moi 15 nhip, hoac ngay khi vua dong lenh).
+    body += "cur=" + AccountCurrency() + "\n";
+    int posNow = CountOpenTrades();
+    if (g_dealsN % 15 == 0 || (g_lastPosCount >= 0 && posNow < g_lastPosCount))
+        body += "dl=" + BuildDeals() + "\n";
+    g_lastPosCount = posNow;
+    g_dealsN++;
     if (g_pingN % 10 == 0)
         body += "cfg=" + BuildCfg() + "\n";
     g_pingN++;

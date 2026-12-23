@@ -19,7 +19,8 @@ export const defaultTgResolver: TgResolver = {
         thread: null,
         token: r.bot.token,
         reply: r.chat.reply_prev !== false,
-        symbols: [],
+        // Symbol gửi Telegram của nhóm (mặc định chỉ XAUUSD; [] = mọi symbol).
+        symbols: Array.isArray(r.chat.syms) ? r.chat.syms : ['XAUUSD'],
         needEntry: r.chat.need_entry !== false,
         ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
         ...(r.fmt ? { fmt: r.fmt } : {}),

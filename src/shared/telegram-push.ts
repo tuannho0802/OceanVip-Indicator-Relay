@@ -1,5 +1,6 @@
-import { type Parsed, dedupeKey, parseAlert, riskReward } from './parse'
+import { type Parsed, dedupeKey, fmtRR, parseAlert, riskReward } from './parse'
 import type { TgFormat, TgTemplates } from './tg-format'
+import { normSymbol } from './symbols'
 
 /**
  * Đẩy tín hiệu sang Telegram: phần dùng chung cho Server (VPS, đường chính) và Worker (đường dự phòng).
@@ -102,8 +103,9 @@ export const tgEligible = (p: Parsed): p is Exclude<Parsed, { kind: 'unknown' }>
 export function symbolAllowed(route: Pick<TgRoute, 'symbols'>, symbol: string | null): boolean {
   if (route.symbols.length === 0) return true
   if (!symbol) return false
-  const s = symbol.toUpperCase()
-  return route.symbols.some((x) => x.trim().toUpperCase() === s)
+  // Bỏ tiền tố sàn TradingView (`OANDA:XAUUSD` = `XAUUSD`), không phân biệt hoa/thường.
+  const s = normSymbol(symbol)
+  return route.symbols.some((x) => normSymbol(x) === s)
 }
 
 /** Khóa chống trùng giống Server (parse.ts), để Worker không tạo hai lượt giao cho cùng một alert bị TradingView gửi lại. */
@@ -129,7 +131,7 @@ export function buildMessage(raw: string, p: Parsed, delaySec = 0): string | nul
     lines.push(`TP1: <code>${num('tp1', p.tp1)}</code>`)
     lines.push(`TP2: <code>${num('tp2', p.tp2)}</code>`)
     lines.push(`TP3: <code>${num('tp3', p.tp3)}</code>`)
-    lines.push(`R:R 1:${riskReward(p).toFixed(2)}`)
+    lines.push(`RR: 1:${fmtRR(riskReward(p))}`)
   } else {
     const icon = isSl(p.status) ? '🛑' : isTp(p.status) ? '🎯' : 'ℹ️'
     lines.push(`${icon} <b>${escapeHtml(p.status.slice(0, 60))}</b> · ${p.side ? `${p.side.toUpperCase()} ` : ''}${escapeHtml(p.symbol)} · ${escapeHtml(p.tf)}`)
@@ -186,6 +188,42 @@ export async function tgSend(fetchFn: typeof fetch, token: string, body: Record<
     // Lỗi trước khi có phản hồi: có thể Telegram đã nhận rồi mới rớt mạng.
     return { kind: 'unknown', error: (e as Error)?.name === 'TimeoutError' ? 'timeout' : 'network' }
   }
+  return readOutcome(res, String(body.chat_id))
+}
+
+/**
+ * Gửi một ảnh PNG kèm chữ (sendPhoto, multipart). Dùng cho ảnh tổng kết lợi nhuận. `caption` là HTML của Telegram (tối đa 1024 ký tự).
+ * Kết quả cùng kiểu với tgSend.
+ */
+export async function tgSendPhoto(
+  fetchFn: typeof fetch,
+  token: string,
+  chatId: string,
+  png: Uint8Array,
+  caption: string,
+  opts: { thread?: number | null; timeoutMs?: number; filename?: string } = {},
+): Promise<TgOutcome> {
+  if (!TOKEN_RE.test(token)) return { kind: 'fatal', error: 'bad_token_format' }
+  if (!CHAT_RE.test(chatId)) return { kind: 'fatal', error: 'bad_chat_id' }
+  const form = new FormData()
+  form.set('chat_id', chatId)
+  if (opts.thread !== undefined && opts.thread !== null) form.set('message_thread_id', String(opts.thread))
+  if (caption) {
+    form.set('caption', caption)
+    form.set('parse_mode', 'HTML')
+  }
+  form.set('photo', new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }), opts.filename ?? 'ket-qua.png')
+  let res: Response
+  try {
+    res = await fetchFn(`${TG_API}/bot${token}/sendPhoto`, { method: 'POST', body: form, signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) })
+  } catch (e) {
+    return { kind: 'unknown', error: (e as Error)?.name === 'TimeoutError' ? 'timeout' : 'network' }
+  }
+  return readOutcome(res, chatId)
+}
+
+/** Đọc phản hồi của sendMessage/sendPhoto thành TgOutcome. */
+async function readOutcome(res: Response, chatId: string): Promise<TgOutcome> {
   let j: { ok?: unknown; result?: { message_id?: unknown; chat?: { id?: unknown } }; error_code?: unknown; description?: unknown; parameters?: { retry_after?: unknown; migrate_to_chat_id?: unknown } } = {}
   try {
     j = (await res.json()) as typeof j
@@ -196,7 +234,7 @@ export async function tgSend(fetchFn: typeof fetch, token: string, body: Record<
   }
   if (res.ok && j.ok === true && typeof j.result?.message_id === 'number') {
     const cid = j.result.chat?.id
-    return { kind: 'ok', messageId: j.result.message_id, chat: typeof cid === 'number' || typeof cid === 'string' ? String(cid) : String(body.chat_id) }
+    return { kind: 'ok', messageId: j.result.message_id, chat: typeof cid === 'number' || typeof cid === 'string' ? String(cid) : chatId }
   }
   const code = typeof j.error_code === 'number' ? j.error_code : res.status
   const mig = j.parameters?.migrate_to_chat_id

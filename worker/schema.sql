@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS tg_chats (
   check_json TEXT,
   tpl_json TEXT,                             -- mẫu tin riêng của nhóm (JSON), NULL = chưa đặt (khớp migrations/0015_tg_templates.sql)
   need_entry INTEGER NOT NULL DEFAULT 1,     -- 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry làm mốc
+  syms_json TEXT,                            -- symbol gửi Telegram (JSON mảng, '[]' = mọi symbol), NULL = mặc định chỉ XAUUSD (0016_tg_symbols.sql)
+  follow_url TEXT,                           -- link theo dõi ở dải cuối ảnh tổng kết ('' = không vẽ), NULL = mặc định (0016_tg_symbols.sql)
   PRIMARY KEY (server, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tg_chats_chat ON tg_chats (server, chat_id) WHERE deleted = 0;

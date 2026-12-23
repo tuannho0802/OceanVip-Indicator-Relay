@@ -12,6 +12,7 @@
 
 import { type HealthCfg, pickHealth, sanitizeHealthCfg } from './health'
 import { type TgFormat, type TgTemplates, mergeTgFormat, sameTemplates, sanitizeTemplates, sanitizeTgFormat } from './tg-format'
+import { normSymbol, parseSymbolList } from './symbols'
 
 export const TG_API = 'https://api.telegram.org'
 /** Token BotFather: `<id bot>:<chuỗi bí mật>` (phần bí mật hiện là 35 ký tự; để rộng cho thay đổi sau này). */
@@ -30,7 +31,11 @@ export type TgBotDoc = { id: string; name: string; token: string; updated: numbe
  * `{}` = nhóm dùng định dạng mặc định cho mọi loại.
  */
 /** `need_entry: false` = nhóm nhận cả tin cập nhật không có tin Entry làm mốc (vắng = bật kiểm tra mốc, mặc định). */
-export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false }
+/**
+ * `syms`: các symbol nhóm nhận (`[]` = mọi symbol). Vắng = chưa từng đặt (hoặc bên gửi là bản cũ): dùng mặc định DEFAULT_TG_SYMS (chỉ XAUUSD).
+ */
+/** `follow`: link theo dõi ở dải cuối ảnh tổng kết lợi nhuận của nhóm ('' = không vẽ dải). Vắng = mặc định DEFAULT_FOLLOW_URL. */
+export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false; syms?: string[]; follow?: string }
 /** `fmt`: từ khóa nhận diện loại thông báo + múi giờ của cả phạm vi (VPS). Vắng = mặc định / bên gửi là bản cũ. */
 /** `health`: cấu hình cảnh báo sức khỏe hệ thống (src/shared/health.ts), đi cùng bản đồng bộ để sửa ở VPS hay Worker đều được. Bản cũ không có. */
 export type TgDoc = { v: 1; bots: TgBotDoc[]; chats: TgChatDoc[]; health?: HealthCfg; fmt?: TgFormat }
@@ -50,9 +55,79 @@ export type TgCheck = {
   migrated_to?: string
 }
 
-export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
+export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[] }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
 
 export const emptyTgDoc = (): TgDoc => ({ v: 1, bots: [], chats: [] })
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Symbol gửi sang Telegram theo nhóm (mặc định chỉ XAUUSD)
+
+/** Nhóm chưa từng đặt symbol thì chỉ nhận các symbol này (yêu cầu 23/12/2026: mặc định chỉ gửi XAUUSD sang Telegram). */
+export const DEFAULT_TG_SYMS: readonly string[] = ['XAUUSD']
+export const MAX_TG_SYMS = 30
+
+/** Đọc danh sách symbol từ dữ liệu lạ (mạng, DB). undefined = vắng/hỏng (dùng mặc định). `[]` = mọi symbol. */
+export function sanitizeTgSyms(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || v.length > MAX_TG_SYMS * 2) return undefined
+  const r = parseSymbolList(v.filter((x) => typeof x === 'string'))
+  return r.ok ? r.value.slice(0, MAX_TG_SYMS) : undefined
+}
+
+/**
+ * Ô "Symbol gửi Telegram" người dùng gõ: "XAUUSD,USDJPY,EURUSD", mảng. Để trống (hoặc ALL/*) = mọi symbol.
+ * `null` hoặc chữ "mặc định" = về mặc định (chỉ XAUUSD).
+ */
+export function parseTgSymsInput(v: unknown): { ok: true; value: string[] | null } | { ok: false; error: string } {
+  if (v === null) return { ok: true, value: null }
+  if (typeof v === 'string' && /^\s*(m[aặ]c [dđ][iị]nh|default)\s*$/i.test(v)) return { ok: true, value: null }
+  const r = parseSymbolList(v)
+  if (!r.ok) return r
+  if (r.value.length > MAX_TG_SYMS) return { ok: false, error: `Tối đa ${MAX_TG_SYMS} symbol cho một nhóm.` }
+  return { ok: true, value: r.value }
+}
+
+/** Link theo dõi mặc định ở dải cuối ảnh tổng kết lợi nhuận (yêu cầu 23/12/2026). */
+export const DEFAULT_FOLLOW_URL = 'https://t.me/oceansignalgood'
+const FOLLOW_RE = /^https:\/\/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(\/[A-Za-z0-9._~\-/?=&%+#@:]*)?$/
+/** Đọc link theo dõi đã lưu (mạng, DB): URL https hợp lệ hoặc '' (không vẽ dải). undefined = vắng/hỏng. */
+export function sanitizeFollow(v: unknown): string | undefined {
+  if (v === '') return ''
+  return typeof v === 'string' && v.length <= 120 && FOLLOW_RE.test(v) ? v : undefined
+}
+/**
+ * Ô "Link theo dõi" người dùng gõ: https://t.me/kenh, t.me/kenh, @kenh (thành https://t.me/kenh) hoặc trang web; để trống = không vẽ dải cuối ảnh.
+ * `null` hoặc chữ "mặc định" = về mặc định.
+ */
+export function parseFollowInput(v: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (v === null) return { ok: true, value: null }
+  if (typeof v !== 'string') return { ok: false, error: 'Link theo dõi không hợp lệ.' }
+  let t = v.trim()
+  if (/^(m[aặ]c [dđ][iị]nh|default)$/i.test(t)) return { ok: true, value: null }
+  if (t === '') return { ok: true, value: '' }
+  if (/^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(t)) t = `https://t.me/${t.slice(1)}`
+  if (/^http:\/\//i.test(t)) t = `https://${t.slice(7)}`
+  if (!/^https:\/\//i.test(t)) t = `https://${t}`
+  t = t.replace(/^https:\/\//i, 'https://')
+  if (t.length > 120 || !FOLLOW_RE.test(t)) return { ok: false, error: 'Link theo dõi không đúng. Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc https://tenmien.com (tối đa 120 ký tự).' }
+  return { ok: true, value: t }
+}
+export const followOf = (c: { follow?: string }): string => (c.follow ?? DEFAULT_FOLLOW_URL)
+
+/** Danh sách đang áp cho nhóm (vắng = mặc định). */
+export const tgSymsOf = (c: { syms?: string[] }): string[] => (c.syms ?? [...DEFAULT_TG_SYMS])
+/** Dạng chữ để hiện: "XAUUSD, BTCUSD" hoặc "ALL". */
+export const tgSymsText = (list: readonly string[]): string => (list.length === 0 ? 'ALL' : list.join(', '))
+/** Hai danh sách có giống nhau không (không phân biệt thứ tự). */
+export const sameTgSyms = (a: readonly string[] | undefined, b: readonly string[] | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
+
+/** Symbol của tín hiệu có nằm trong danh sách của nhóm không. `[]` = mọi symbol. Bỏ tiền tố sàn (`OANDA:XAUUSD`), không phân biệt hoa/thường. */
+export function tgSymbolAllowed(list: readonly string[], symbol: string | null | undefined): boolean {
+  if (list.length === 0) return true
+  if (!symbol) return false
+  const s = normSymbol(symbol)
+  return list.some((x) => normSymbol(x) === s)
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -149,7 +224,9 @@ export function sanitizeTgDoc(input: unknown): TgDoc {
     if (!name || !chatId) continue
     const bot = typeof c.bot === 'string' && TG_ID_RE.test(c.bot) && c.bot.startsWith('b_') ? c.bot : null
     const tpl = sanitizeTemplates(c.tpl)
-    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}) })
+    const syms = sanitizeTgSyms(c.syms)
+    const follow = sanitizeFollow(c.follow)
+    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}) })
     seen.add(c.id)
   }
   const health = sanitizeHealthCfg(input.health)
@@ -212,9 +289,14 @@ export function mergeTgDocs(primary: TgDoc, other: TgDoc, now: number): TgDoc {
   const pc = new Map(primary.chats.map((c) => [c.id, c]))
   const oc = new Map(other.chats.map((c) => [c.id, c]))
   const chats = pick(primary.chats, other.chats).map((c) => {
-    if (c.deleted || c.tpl !== undefined) return c
+    if (c.deleted) return c
     const alt = pc.get(c.id) === c ? oc.get(c.id) : pc.get(c.id)
-    return alt && !alt.deleted && alt.tpl !== undefined ? { ...c, tpl: alt.tpl } : c
+    let out = c
+    if (c.tpl === undefined && alt && !alt.deleted && alt.tpl !== undefined) out = { ...out, tpl: alt.tpl }
+    // Symbol Telegram: bản thắng đến từ bản cũ chưa biết `syms` thì giữ danh sách của bên kia.
+    if (c.syms === undefined && alt && !alt.deleted && alt.syms !== undefined) out = { ...out, syms: alt.syms }
+    if (c.follow === undefined && alt && !alt.deleted && alt.follow !== undefined) out = { ...out, follow: alt.follow }
+    return out
   })
   // Cấu hình cảnh báo: bản mới hơn thắng; bản cài đời cũ không gửi `health` thì giữ bản đang có (không bị xóa mất).
   const health = pickHealth(primary.health, other.health)
@@ -237,7 +319,7 @@ export function tgRoutesOf(doc: TgDoc): TgRoute[] {
     const b = bots.get(c.bot)
     if (!b) continue
     out.push({
-      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}) },
+      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}), syms: tgSymsOf(c) },
       bot: { id: b.id, name: b.name, token: b.token },
       ...(doc.fmt ? { fmt: doc.fmt } : {}),
     })

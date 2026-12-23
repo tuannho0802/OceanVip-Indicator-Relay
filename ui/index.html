@@ -134,8 +134,11 @@
         <select id="tgChatBot" aria-label="Bot của nhóm"></select>
         <label class="tg-inl"><input id="tgChatReply" type="checkbox" checked> Trả lời tin cũ</label>
         <label class="tg-inl" title="Tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó"><input id="tgChatNeedEntry" type="checkbox" checked> Cần tin Entry làm mốc</label>
+        <label class="tg-inl" for="tgChatSyms">Symbol gửi</label>
+        <input id="tgChatSyms" type="text" maxlength="400" spellcheck="false" value="XAUUSD" placeholder="Để trống = mọi symbol" title="Cách nhau bằng dấu phẩy, ví dụ XAUUSD,USDJPY,EURUSD. Để trống = gửi mọi symbol." aria-label="Symbol gửi Telegram">
         <button class="btn primary sm" type="submit">Thêm nhóm</button>
       </form>
+      <p class="hint"><b>Symbol gửi Telegram</b>: mỗi nhóm/kênh chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định <b>XAUUSD</b>; gõ thêm cách nhau bằng dấu phẩy (ví dụ <code>XAUUSD,USDJPY,EURUSD</code>); để trống = mọi symbol. Sửa ở đây hay ở Worker đều được.</p>
       <p class="hint">Lấy chat ID: thêm bot vào nhóm trước (kênh: thêm bot làm quản trị và bật quyền Đăng bài). Mở nhóm trên web.telegram.org/a, chat ID là phần sau dấu # trên thanh địa chỉ (supergroup và kênh có dạng -100…). Kênh công khai có thể nhập @tên_kênh. Ghi sai thì nút Kiểm tra sẽ báo. Nhóm thường được nâng lên supergroup thì đổi chat ID: bấm Kiểm tra là tự cập nhật.</p>
       <h3 class="tg-h">Nhận diện loại thông báo (từ khóa)</h3>
       <div id="tgFmt"></div>
@@ -144,6 +147,13 @@
       <p class="hint">Bot báo vào nhóm bạn chọn khi VPS hoặc terminal mất liên lạc, Algo Trading bị tắt, hoặc gửi tín hiệu sang Telegram bị lỗi; báo thêm một tin khi đã hồi phục. Nên dùng một nhóm riêng cho quản trị. Sự cố chập chờn không báo lặp quá một lần mỗi 15 phút. Cấu hình tự đồng bộ với Worker.</p>
       <div id="tgHealth"></div>
       <div class="msg sm" id="hcMsg" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card tg" id="pfCard">
+      <h2>Ảnh tổng kết lợi nhuận</h2>
+      <p class="hint">Chọn một tài khoản trên VPS làm mốc. Bot gửi ảnh kết quả các lệnh đã đóng vào nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ, vào 00:00, 06:00, 12:00, 18:00) và ngay khi lãi trong X giờ gần nhất đạt mốc (mặc định 1% tài khoản trong 12 giờ). Cần EA MT5 0.9.0 / MT4 0.8.0 trở lên (EA báo lịch sử lệnh đã đóng). Nút <b>Xem trước</b> không gửi gì.</p>
+      <div id="pfBody"></div>
+      <div class="msg sm" id="pfMsg" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card" id="updCard" hidden>
@@ -172,6 +182,7 @@
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
 <script src="/telegram.js"></script>
+<script src="/profit.js"></script>
 <script src="/health.js"></script>
 <script src="/update.js"></script>
 </body>

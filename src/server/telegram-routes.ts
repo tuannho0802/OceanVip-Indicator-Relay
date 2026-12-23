@@ -5,7 +5,7 @@ import type { LocalTgResolver } from './telegram-push'
 /** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
 export type TgManagerLike = {
   routes(): {
-    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates }
+    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[] }
     bot: { id: string; name?: string; token: string } | null
     fmt?: TgFormat
   }[]
@@ -30,7 +30,8 @@ export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgRe
         thread: null,
         token: r.bot.token,
         reply: r.chat.reply_prev !== false,
-        symbols: [],
+        // Symbol gửi Telegram của nhóm (mặc định chỉ XAUUSD; [] = mọi symbol).
+        symbols: Array.isArray(r.chat.syms) ? r.chat.syms : ['XAUUSD'],
         needEntry: r.chat.need_entry !== false,
         ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
         ...(r.fmt ? { fmt: r.fmt } : {}),

@@ -18,8 +18,15 @@ import {
   normalizeChatId,
   normalizeTgDoc,
   sameTgDoc,
+  followOf,
+  parseFollowInput,
+  parseTgSymsInput,
+  sameTgSyms,
   sanitizeTgDoc,
+  sanitizeFollow,
+  sanitizeTgSyms,
   tgRoutesOf,
+  tgSymsOf,
   tokenHint,
 } from '../../src/shared/telegram'
 import { type HealthCfg, sanitizeHealthCfg } from '../../src/shared/health'
@@ -67,6 +74,10 @@ type ChatRow = {
   check_json: string | null
   tpl_json: string | null
   need_entry: number
+  /** Symbol gửi Telegram (JSON mảng; `[]` = mọi symbol). NULL = chưa từng đặt: mặc định chỉ XAUUSD. */
+  syms_json: string | null
+  /** Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận ('' = không vẽ). NULL = mặc định. Ảnh do VPS vẽ; Worker chỉ lưu và đồng bộ. */
+  follow_url: string | null
 }
 
 const err = (code: number, error: string, message: string): Response => json(code, { ok: false, error, message })
@@ -76,6 +87,14 @@ const parseTpl = (j: string | null): TgTemplates | undefined => {
     return sanitizeTemplates(JSON.parse(j)) ?? {}
   } catch {
     return {}
+  }
+}
+const parseSyms = (j: string | null | undefined): string[] | undefined => {
+  if (j === null || j === undefined) return undefined
+  try {
+    return sanitizeTgSyms(JSON.parse(j))
+  } catch {
+    return undefined
   }
 }
 const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
@@ -131,12 +150,12 @@ async function botRows(env: Env, server: string, all = false): Promise<BotRow[]>
   return (await env.DB.prepare(`SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<BotRow>()).results
 }
 async function chatRows(env: Env, server: string, all = false): Promise<ChatRow[]> {
-  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
+  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
 }
 const botRow = (env: Env, server: string, id: string) =>
   env.DB.prepare('SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<BotRow>()
 const chatRow = (env: Env, server: string, id: string) =>
-  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
+  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
 
 // Cấu hình cảnh báo sức khỏe (đi cùng bản đồng bộ Telegram): lưu ở bảng kv, khóa `hcfg:<server>` (không cần migration). Xem health.ts.
 export const healthCfgKey = (server: string): string => `hcfg:${server}`
@@ -180,6 +199,8 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
         ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true }
         : (() => {
             const tpl = parseTpl(c.tpl_json)
+            const syms = parseSyms(c.syms_json)
+            const follow = c.follow_url === null || c.follow_url === undefined ? undefined : sanitizeFollow(c.follow_url)
             return {
               id: c.id,
               name: c.name,
@@ -190,6 +211,8 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
               updated: c.updated,
               ...(c.need_entry === 0 ? { need_entry: false as const } : {}),
               ...(tpl !== undefined ? { tpl } : {}),
+              ...(syms !== undefined ? { syms } : {}),
+              ...(follow !== undefined ? { follow } : {}),
             }
           })(),
     )
@@ -259,10 +282,13 @@ async function writeTgDoc(env: Env, server: string, doc: TgDoc): Promise<void> {
     const reset = !ex || ex.deleted === 1 || ex.chat_id !== c.chat_id || ex.bot !== c.bot
     // `tpl` vắng (bản gộp từ VPS cũ, không bên nào có mẫu): giữ cột cũ.
     const tplJson = c.tpl !== undefined ? JSON.stringify(c.tpl) : (ex?.tpl_json ?? null)
+    // `syms` vắng (VPS bản cũ): giữ danh sách symbol đang có.
+    const symsJson = c.syms !== undefined ? JSON.stringify(c.syms) : (ex?.syms_json ?? null)
+    const followUrl = c.follow !== undefined ? c.follow : (ex?.follow_url ?? null)
     await env.DB.prepare(
-      `INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, updated, tpl_json, need_entry) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server, id) DO UPDATE SET name = excluded.name, chat_id = excluded.chat_id, bot = excluded.bot, reply_prev = excluded.reply_prev, enabled = excluded.enabled, updated = excluded.updated, tpl_json = excluded.tpl_json, need_entry = excluded.need_entry, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''}`,
+      `INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, updated, tpl_json, need_entry, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server, id) DO UPDATE SET name = excluded.name, chat_id = excluded.chat_id, bot = excluded.bot, reply_prev = excluded.reply_prev, enabled = excluded.enabled, updated = excluded.updated, tpl_json = excluded.tpl_json, need_entry = excluded.need_entry, syms_json = excluded.syms_json, follow_url = excluded.follow_url, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''}`,
     )
-      .bind(server, c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, tplJson, c.need_entry === false ? 0 : 1)
+      .bind(server, c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, tplJson, c.need_entry === false ? 0 : 1, symsJson, followUrl)
       .run()
   }
   for (const id of exChats.keys()) await env.DB.prepare('DELETE FROM tg_chats WHERE server = ? AND id = ?').bind(server, id).run()
@@ -430,6 +456,10 @@ async function view(env: Env, server: string): Promise<Record<string, unknown>> 
         title: c.title,
         check: parseCheck(c.check_json),
         tpl: parseTpl(c.tpl_json) ?? {},
+        syms: tgSymsOf({ syms: parseSyms(c.syms_json) } as { syms?: string[] }),
+        syms_default: parseSyms(c.syms_json) === undefined,
+        follow: followOf({ follow: c.follow_url === null || c.follow_url === undefined ? undefined : sanitizeFollow(c.follow_url) }),
+        follow_default: c.follow_url === null || c.follow_url === undefined,
       })),
   }
 }
@@ -593,9 +623,21 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       if (typeof body.bot !== 'string' || !TG_ID_RE.test(body.bot) || !(await botRow(env, server, body.bot))) return err(400, 'no_bot', 'Bot được chọn không còn tồn tại. Tải lại trang.')
       bot = body.bot
     }
+    let syms: string[] | null = null
+    if ('syms' in body) {
+      const sr = parseTgSymsInput(body.syms)
+      if (!sr.ok) return err(400, 'bad_symbols', sr.error)
+      syms = sr.value
+    }
+    let follow: string | null = null
+    if ('follow' in body) {
+      const fr = parseFollowInput(body.follow)
+      if (!fr.ok) return err(400, 'bad_follow', fr.error)
+      follow = fr.value
+    }
     const cid = newTgId('c')
-    await env.DB.prepare("INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json) VALUES (?,?,?,?,?,?,?,?,?,'{}')")
-      .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, flag(body.need_entry) === false ? 0 : 1, stamp(now))
+    await env.DB.prepare("INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,'{}',?,?)")
+      .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, flag(body.need_entry) === false ? 0 : 1, stamp(now), syms === null ? null : JSON.stringify(syms), follow)
       .run()
     return changed({ id: cid })
   }
@@ -643,10 +685,23 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       const tp = 'tpl' in body ? applyTemplateEdit(oldTpl ?? {}, body.tpl) : { ok: true as const, value: oldTpl }
       if (!tp.ok) return err(400, 'bad_template', tp.error)
       const sameTpl = !('tpl' in body) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value))
-      if (name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl) return json(200, { ok: true, id, changed: false })
+      const oldSyms = parseSyms(ex.syms_json)
+      let syms = oldSyms
+      if ('syms' in body) {
+        const sr = parseTgSymsInput(body.syms)
+        if (!sr.ok) return err(400, 'bad_symbols', sr.error)
+        syms = sr.value ?? undefined
+      }
+      let follow = ex.follow_url ?? null
+      if ('follow' in body) {
+        const fr = parseFollowInput(body.follow)
+        if (!fr.ok) return err(400, 'bad_follow', fr.error)
+        follow = fr.value
+      }
+      if (follow === (ex.follow_url ?? null) && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl && sameTgSyms(oldSyms, syms)) return json(200, { ok: true, id, changed: false })
       const reset = chatId !== ex.chat_id || bot !== ex.bot
-      await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
-        .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), stamp(now, ex.updated), server, id)
+      await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
+        .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), syms === undefined ? null : JSON.stringify(syms), follow, stamp(now, ex.updated), server, id)
         .run()
       return changed({ id, changed: true })
     }

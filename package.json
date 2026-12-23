@@ -1,6 +1,6 @@
 {
   "name": "ocean-relay",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "engines": {
@@ -21,6 +21,7 @@
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
     "@types/jsdom": "^21.1.7",
     "@types/node": "^22.10.0",
     "esbuild": "^0.28.2",

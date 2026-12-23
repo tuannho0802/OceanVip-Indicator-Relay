@@ -129,6 +129,12 @@ export function dedupeKey(p: EntrySignal | UpdateSignal): string {
 }
 
 /** R:R theo TP3 (chỉ để hiển thị). */
+/** R:R để hiện cho người đọc: tối đa 2 chữ số thập phân, bỏ số 0 thừa (2 → "2", 1.5 → "1.5", 1.714 → "1.71"). */
+export function fmtRR(v: number): string {
+  if (!Number.isFinite(v)) return '0'
+  return String(Math.round(v * 100) / 100)
+}
+
 export function riskReward(p: EntrySignal): number {
   const risk = Math.abs(p.entry - p.sl)
   return risk === 0 ? 0 : Math.abs(p.tp3 - p.entry) / risk

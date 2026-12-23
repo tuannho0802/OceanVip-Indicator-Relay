@@ -18,6 +18,7 @@ import { GW_WAIT_MAX_MS, GwVersion } from './gw-wait'
 import type { SetupController } from './setup'
 import type { EaFlags } from './health'
 import { TgService } from './telegram'
+import { ProfitReport, sanitizeDeals } from './profit-report'
 import type { TunnelStatus } from './tunnel'
 import type { IngestResult, WorkerItem } from './worker-sync'
 
@@ -117,6 +118,8 @@ export type AppDeps = {
   onParamsChanged?: () => void
   /** Chỉ để test: thay bộ gọi Telegram/Worker của phần Telegram. */
   telegramFetch?: typeof fetch
+  /** Chỉ để test: thay bộ đổi SVG → PNG của ảnh tổng kết lợi nhuận. */
+  renderPng?: (svg: string) => Promise<Uint8Array>
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
   /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
@@ -136,6 +139,8 @@ export type App = {
   applyParams: (items: ParamsItem[]) => boolean
   /** Bot + nhóm Telegram (lưu, gán, kiểm tra, đồng bộ với Worker). */
   telegram: TgService
+  /** Ảnh tổng kết lợi nhuận gửi Telegram. */
+  profit: ProfitReport
   /** Phiên bản "có gì mới cho EA" mà Gateway chờ qua /api/gw/wait (EA hỏi nhanh). */
   gwVersion: GwVersion
   /** EA báo trong mỗi ping: Algo Trading bật/tắt, terminal còn kết nối sàn không (bộ theo dõi sức khỏe đọc, xem health.ts). */
@@ -172,6 +177,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   /** Gateway báo về qua /api/gw/config: lúc báo, cổng đang nghe thật (0 = chưa nghe được) và lỗi nếu có. Chỉ để trang Cài đặt hiển thị. */
   const gwLink = { at: 0, port: 0, error: '' }
   const telegram = new TgService(store.db, { cfg, clock, log, fetchFn: deps.telegramFetch })
+  // Ảnh tổng kết lợi nhuận gửi Telegram (tài khoản mốc, định kỳ / chạm mốc). main.ts gọi profit.start().
+  const profit = new ProfitReport(store, telegram, { clock, log, fetchFn: deps.telegramFetch, render: deps.renderPng, symbolMap: () => cfg.symbolMap })
   /** Báo Gateway (đang chờ /api/gw/wait) rằng câu trả lời /api/gw/ping có thể đã đổi: EA hỏi nhanh sẽ lấy ngay. */
   const gwVersion = new GwVersion()
   const eaFlags: EaFlags = new Map()
@@ -432,7 +439,16 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         // Cấu hình (input) và lệnh chờ của EA: EA đời cũ không gửi thì giữ nguyên giá trị đã lưu (COALESCE).
         setup: setupJson,
         orders: Array.isArray(b.orders) ? JSON.stringify(sanitizeOrders(b.orders)) : undefined,
+        currency: typeof b.currency === 'string' && /^[A-Za-z]{2,8}$/.test(b.currency) ? b.currency : undefined,
       })
+      // Lệnh đã đóng (EA MT5 0.9.0 / MT4 0.8.0): lưu cho ảnh tổng kết lợi nhuận. Lỗi ở đây không được làm hỏng nhịp ping.
+      if (Array.isArray(b.deals) && t.login && LOGIN_RE.test(t.login)) {
+        try {
+          store.upsertDeals(t.login, sanitizeDeals(b.deals), now)
+        } catch (e) {
+          log.warn(`deals: lưu lệnh đã đóng lỗi: ${String((e as Error)?.message ?? e).slice(0, 120)}`)
+        }
+      }
       // Cảnh báo sức khỏe: EA đời mới báo Algo Trading và kết nối sàn (Gateway chuyển `algo`/`conn`); EA cũ không báo thì không có cờ.
       if (typeof b.algo === 'boolean' || typeof b.conn === 'boolean') {
         eaFlags.set(tid, { algo: typeof b.algo === 'boolean' ? b.algo : undefined, conn: typeof b.conn === 'boolean' ? b.conn : undefined, at: now })
@@ -634,6 +650,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
 
     // Telegram: trang Cài đặt (chỉ từ chính VPS) và Worker báo đổi cấu hình (/api/tg/notify, ký HMAC). Xem telegram.ts.
     if (await telegram.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
+    // Ảnh tổng kết lợi nhuận: cấu hình, xem trước, gửi ngay (chỉ từ chính VPS). Xem profit-report.ts.
+    if (await profit.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
 
     // Xóa bớt log tín hiệu đã xong: chỉ từ chính VPS (cùng điều kiện trang Cài đặt), POST + x-ocean-setup + JSON.
     // Body: {mode:'older', days:1..3650} (xóa cũ hơn N ngày) hoặc {mode:'all'} (xóa mọi tín hiệu đã xong). Tín hiệu còn hạn giao cho EA luôn được giữ.
@@ -718,7 +736,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     })
   })
   return {
-    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, gwVersion, eaFlags, latency,
-    close: () => { telegram.stop(); gwVersion.close(); server.close(); store.db.close() },
+    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency,
+    close: () => { telegram.stop(); profit.stop(); gwVersion.close(); server.close(); store.db.close() },
   }
 }

@@ -1,4 +1,4 @@
-import { type Parsed, parseAlert, riskReward } from './parse'
+import { type Parsed, fmtRR, parseAlert, riskReward } from './parse'
 import { TG_LATE_NOTE_SEC, buildMessage, escapeHtml } from './telegram-push'
 
 /**
@@ -238,7 +238,7 @@ export const TG_PLACEHOLDERS: { key: string; text: string }[] = [
   { key: 'tp2', text: 'TP2 (chỉ có trong tin vào lệnh)' },
   { key: 'tp3', text: 'TP3 (chỉ có trong tin vào lệnh)' },
   { key: 'tp', text: 'Giá TP trong tin cập nhật' },
-  { key: 'rr', text: 'R:R theo TP3, ví dụ 2.00 (tin vào lệnh)' },
+  { key: 'rr', text: 'R:R theo TP3, ví dụ 2 hoặc 1.5 (tin vào lệnh)' },
   { key: 'status', text: 'Trạng thái indicator gửi, ví dụ TP1 HIT (tin cập nhật)' },
   { key: 'kind', text: 'Tên loại thông báo, ví dụ Chạm TP1' },
   { key: 'indicator', text: 'Tên indicator' },
@@ -257,7 +257,7 @@ export function defaultTemplate(kind: TgKind): string {
       'TP1: <code>{tp1}</code>',
       'TP2: <code>{tp2}</code>',
       'TP3: <code>{tp3}</code>',
-      'R:R 1:{rr}',
+      'RR: 1:{rr}',
       '<i>{indicator}</i>',
     ].join('\n')
   }
@@ -297,7 +297,7 @@ export function templateVars(raw: string, p: Exclude<Parsed, { kind: 'unknown' }
     tp2: p.kind === 'entry' ? num('tp2', p.tp2) : '',
     tp3: p.kind === 'entry' ? num('tp3', p.tp3) : '',
     tp: p.kind === 'update' ? num('tp', p.tp) : '',
-    rr: p.kind === 'entry' ? riskReward(p).toFixed(2) : '',
+    rr: p.kind === 'entry' ? fmtRR(riskReward(p)) : '',
     status: p.kind === 'update' ? [...nfcText(p.status)].slice(0, 60).join('') : '',
     kind: TG_KIND_LABEL[kind],
     indicator: [...nfcText(p.indicator)].slice(0, 80).join(''),
