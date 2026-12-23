@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Gateway } from '../src/gateway/gateway'
 import { type App, createApp } from '../src/server/app'
 import { EA_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 // Cột "Terminal MT5": thứ tự thẻ cố định khi EA ping/rớt/nối lại, lệnh mặc định thu gọn và nhớ trạng thái mở/gọn.
 let app: App
@@ -19,8 +20,8 @@ beforeEach(async () => {
     await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
     base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
-afterEach(() => {
-    for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+    await closePages(windows)
     app.close()
 })
 
@@ -34,6 +35,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 async function render(store?: Record<string, string>): Promise<{ doc: Document; w: W }> {
     const dom = new JSDOM(readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/, ''), { runScripts: 'outside-only', url: `${base}/` })
     const w = dom.window as unknown as W
+    trackPage(w)
     for (const [k, v] of Object.entries(store ?? {})) w.localStorage.setItem(k, v)
     w.fetch = ((u: string, o?: RequestInit) => fetch(`${base}${u}`, o)) as typeof fetch
     w.eval(readFileSync('ui/app.js', 'utf8'))

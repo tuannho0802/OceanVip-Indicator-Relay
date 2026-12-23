@@ -1,8 +1,16 @@
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import type { ServerConfig } from '../src/server/config'
 import type { D1Like, D1Stmt } from '../worker/src/handler'
+
+/**
+ * Đọc tệp nguồn của repo (EA .mq4/.mq5, workflow, tài liệu) để test soi nội dung dạng chữ: bỏ BOM và đổi CRLF → LF.
+ * Trên Windows, git (core.autocrlf=true, mặc định của runner windows-latest) checkout tệp với CRLF, nên mọi test
+ * tìm '}\n', tách theo '\n' hay khớp regex nhiều dòng phải đọc qua hàm này để chạy giống hệt trên Linux.
+ */
+export const readSource = (file: string): string => readFileSync(file, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 
 export const EA_KEY = 'ea-key-0123456789abcdefghij'
 export const WEBHOOK_KEY = 'webhook-key-1234567890'

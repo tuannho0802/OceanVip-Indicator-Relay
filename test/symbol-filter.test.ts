@@ -131,7 +131,7 @@ describe('trang Cài đặt: lưu bộ lọc symbol theo tài khoản', () => {
       writeSettings(file, { symbolFilter: { abc: ['X'] } as never })
       expect(readSettings(file)).toEqual({})
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

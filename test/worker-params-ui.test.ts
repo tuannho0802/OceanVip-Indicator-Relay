@@ -4,14 +4,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { deriveServerKey } from '../src/shared/connect'
 import { type Env, handle } from '../worker/src/handler'
 import { SYNC_KEY, WEBHOOK_KEY, fakeD1 } from './helpers'
+import { closePages, trackPage } from './dom'
 
 /** Form "Tuỳ chỉnh input" trên trang Worker: nhóm Lọc giờ hiện hai thẻ khung + thanh 24 giờ (không còn xếp xen kẽ trong lưới 2 cột). */
 const WORKER = 'https://relay.example.workers.dev'
 const VPS = 'bot-a21-cabc'
 const LOGIN = '6128952'
 const windows: { close: () => void }[] = []
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
 })
 const stubFetch = (async () => new Response('{"ok":true}', { status: 200 })) as typeof fetch
 const ctx = { waitUntil: (_p: Promise<unknown>) => {} }
@@ -47,6 +48,7 @@ async function open(env: Env) {
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)?.[1] ?? ''
   const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
   const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean; Event: typeof Event }
+  trackPage(w)
   let cookie = ''
   w.confirm = () => true
   w.fetch = (async (u: string, o: RequestInit = {}) => {

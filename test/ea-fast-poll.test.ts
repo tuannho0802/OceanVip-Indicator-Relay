@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Gateway, POLL_FALLBACK_MS } from '../src/gateway/gateway'
 import { type App, createApp } from '../src/server/app'
 import { GW_WAIT_MAX_WAITERS, GwVersion } from '../src/server/gw-wait'
-import { EA_KEY, WEBHOOK_KEY, baseCfg } from './helpers'
+import { EA_KEY, WEBHOOK_KEY, baseCfg, readSource } from './helpers'
 
 /**
  * EA hỏi nhanh: Server báo phiên bản "có gì mới" qua /api/gw/wait (long-poll), Gateway trả ping nhẹ /v1/poll từ bộ nhớ
@@ -268,7 +267,7 @@ describe('Gateway HTTP: EA mới và EA cũ cùng chạy', () => {
   })
 })
 
-const EAS = { mq5: readFileSync('ea/OceanRelay.mq5', 'utf8'), mq4: readFileSync('ea/OceanRelay.mq4', 'utf8') }
+const EAS = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
 
 describe.each(Object.entries(EAS))('EA %s: hỏi nhanh', (_name, src) => {
   it('có input hỏi nhanh 250 ms (0 = tắt) và timeout ngắn riêng', () => {

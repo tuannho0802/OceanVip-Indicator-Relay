@@ -19,6 +19,7 @@ import {
   releaseAssetUrl,
 } from '../src/server/updater'
 import { baseCfg } from './helpers'
+import { closePage, trackPage } from './dom'
 
 const REPO = DEFAULT_UPDATE_REPO
 const noop = () => {}
@@ -37,7 +38,7 @@ const tmp = (p: string) => {
   return d
 }
 afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const SETUP = Buffer.from('MZ-fake-OceanRelay-Setup-0.2.0-'.repeat(50))
@@ -444,6 +445,7 @@ describe('/api/update trên Server', () => {
     const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/#setup`, pretendToBeVisual: true })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void }
+    trackPage(w)
     w.fetch = ((p: string, o: RequestInit = {}) => fetch(`${base}${p}`, o)) as typeof fetch
     const doc = dom.window.document
     ;(doc.getElementById('setupView') as HTMLElement).hidden = false
@@ -459,7 +461,7 @@ describe('/api/update trên Server', () => {
     const file = path.join(dataDir, 'update-settings.json')
     await waitFor(() => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).checkHours === 24)
     expect(JSON.parse(readFileSync(path.join(dataDir, 'update-settings.json'), 'utf8')).checkHours).toBe(24)
-    w.close()
+    await closePage(w)
     u.stop()
   })
 })

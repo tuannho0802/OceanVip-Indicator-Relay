@@ -9,6 +9,7 @@ import { SetupController } from '../src/server/setup'
 import { readSettings } from '../src/server/settings'
 import { deriveServerKey, encodeConnectCode } from '../src/shared/connect'
 import { EA_KEY, SYNC_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 let dir = ''
 let app: App
@@ -29,16 +30,17 @@ beforeEach(async () => {
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
   app.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 async function open(hash: string, extraHeaders: Record<string, string> = {}) {
   const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/${hash}`, pretendToBeVisual: true })
   const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean }
+  trackPage(w)
   w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, { ...o, headers: { ...(o.headers as Record<string, string>), ...extraHeaders } })) as typeof fetch
   w.eval(readFileSync('ui/app.js', 'utf8'))
   w.eval(readFileSync('ui/setup.js', 'utf8'))

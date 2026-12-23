@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -331,44 +331,59 @@ describe('Nâng cấp SQLite của bản cài từ mọi phiên bản cũ', () =
     return tables.map((t) => `${t}(${(db.prepare(`PRAGMA table_info(${t})`).all() as { name: string; type: string }[]).map((c) => `${c.name}:${c.type}`).join(',')})`)
   }
   let dir = ''
+  // Mọi kết nối SQLite mở trong test đều được ghi lại và đóng ở afterEach, kể cả khi test hỏng giữa chừng: trên Windows,
+  // kết nối còn mở giữ khóa tệp .db/-wal/-shm và rmSync ném EBUSY, che mất lỗi thật của test.
+  let handles: { close: () => void }[] = []
+  const track = <T extends { close: () => void }>(db: T): T => (handles.push(db), db)
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'ocean-upgrade-'))
+    handles = []
   })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  afterEach(() => {
+    for (const h of handles.splice(0).reverse()) {
+      try { h.close() } catch { /* đã đóng */ }
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
 
   it('mỗi phiên bản schema 1..N-1 nâng lên N: giữ dữ liệu, cấu trúc giống hệt cài mới, mở lại không chạy migration lần hai', () => {
     const fresh = new Store(path.join(dir, 'fresh.db'))
+    track(fresh.db)
     const want = shape(fresh.db)
     fresh.db.close()
     for (let v = 1; v < SCHEMA_VERSION; v++) {
       const file = path.join(dir, `v${v}.db`)
-      const old = new DatabaseSync(file)
+      const old = track(new DatabaseSync(file))
       for (let i = 0; i < v; i++) old.exec(MIGRATIONS[i] as string)
       old.exec(`PRAGMA user_version = ${v}`)
       old.prepare("INSERT INTO signals (received_at, dedupe, kind, raw) VALUES (1, 'k', 'entry', 'raw')").run()
       old.prepare("INSERT INTO terminals (tid, first_seen, last_seen, cursor) VALUES ('t', 1, 1, 0)").run()
       old.close()
       const st = new Store(file)
+      track(st.db)
       expect((st.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION)
       expect(shape(st.db)).toEqual(want)
       expect(st.recentSignals(5)).toMatchObject([{ raw: 'raw', src: 'hook', wid: null }])
       expect(st.terminals()).toMatchObject([{ tid: 't', orders: '[]', positions: '[]' }])
       st.db.close()
       // Mở lại: không lỗi (ALTER TABLE chạy lần hai sẽ ném "duplicate column").
-      new Store(file).db.close()
+      track(new Store(file).db).close()
     }
   })
 
   it('migration hỏng giữa chừng thì quay lui, user_version giữ nguyên (lần sau chạy lại được)', () => {
     const file = path.join(dir, 'broken.db')
-    const old = new DatabaseSync(file)
+    const old = track(new DatabaseSync(file))
     old.exec(MIGRATIONS[0] as string)
     old.exec('PRAGMA user_version = 1')
     // Bảng meta đã có sẵn (người dùng tự tạo / bản lỗi) → migration 2 hỏng ở CREATE TABLE meta.
     old.exec('CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)')
     old.close()
+    // Store mở hỏng phải tự đóng kết nối của nó (nếu không, trên Windows tệp bị khóa tới khi tiến trình thoát).
     expect(() => new Store(file)).toThrow()
-    const db = new DatabaseSync(file)
+    // Đã đóng thật: kết nối WAL còn mở thì tệp -wal/-shm vẫn nằm đó.
+    expect(existsSync(`${file}-wal`) || existsSync(`${file}-shm`)).toBe(false)
+    const db = track(new DatabaseSync(file))
     expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(1)
     expect((db.prepare('PRAGMA table_info(signals)').all() as { name: string }[]).some((c) => c.name === 'wid')).toBe(false)
     db.close()

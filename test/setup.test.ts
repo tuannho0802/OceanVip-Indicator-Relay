@@ -58,7 +58,7 @@ describe('settings: tệp và cấu hình', () => {
   beforeEach(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'ocean-set-'))
   })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
   it('ghi rồi đọc lại; tệp thiếu hoặc hỏng thì coi như chưa cài đặt (không ném)', () => {
     const f = path.join(dir, 'settings.json')
@@ -161,7 +161,7 @@ describe('trang Cài đặt: API, bảo mật và áp dụng ngay', () => {
   afterEach(() => {
     runtime.stop()
     app.close()
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
   it('chưa cài đặt: GET /api/setup báo chưa kết nối, /api/info báo cần cài đặt', async () => {

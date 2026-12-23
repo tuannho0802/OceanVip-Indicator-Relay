@@ -1,12 +1,12 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { TRANSIENT_RC, isIncompleteResult, makeupWindow, parseCfgLine } from '../src/shared/makeup'
+import { readSource } from './helpers'
 
 /**
  * EA (MQL4/MQL5) không biên dịch được trong CI, nên test này giữ "hợp đồng" giữa EA và Server ở mức văn bản:
  * khóa cfg mà Server đọc, dòng ord/cfg trong ping, danh sách mã lỗi tạm thời và định dạng ack bù lệnh.
  */
-const EAS = { mq5: readFileSync('ea/OceanRelay.mq5', 'utf8'), mq4: readFileSync('ea/OceanRelay.mq4', 'utf8') }
+const EAS = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
 
 describe.each(Object.entries(EAS))('EA %s', (_name, src) => {
   it('có input bù lệnh (mặc định TẮT) và báo khóa Server cần trong cfg', () => {

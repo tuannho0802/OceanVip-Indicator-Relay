@@ -126,7 +126,7 @@ describe('cổng Gateway: đổi trên trang Cài đặt, Gateway tự chuyển'
   afterEach(() => {
     gw.stop()
     app.close()
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
   it('/api/gw/config cần khóa EA; chưa đặt cổng thì Server không ép cổng (gatewayPort null)', async () => {

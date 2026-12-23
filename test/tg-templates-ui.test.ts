@@ -10,6 +10,7 @@ import { EA_KEY, baseCfg } from './helpers'
 import { TOKEN, fail, fakeTelegram, me, ok } from './tg-fake'
 import { type Env, handle } from '../worker/src/handler'
 import { SYNC_KEY, fakeD1 } from './helpers'
+import { closePages, trackPage } from './dom'
 
 let dir = ''
 let app: App
@@ -28,16 +29,17 @@ beforeEach(async () => {
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
   app.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 async function open(hash: string, extraHeaders: Record<string, string> = {}) {
   const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/${hash}`, pretendToBeVisual: true })
   const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean; Event: typeof Event }
+  trackPage(w)
   w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, { ...o, headers: { ...(o.headers as Record<string, string>), ...extraHeaders } })) as typeof fetch
   w.confirm = () => true
   w.eval(readFileSync('ui/app.js', 'utf8'))
@@ -139,6 +141,7 @@ describe('trang Worker: tab Telegram có mẫu tin, mốc Entry, từ khóa', ()
     const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)?.[1] ?? ''
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const ww = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean; Event: typeof Event }
+    trackPage(ww)
     windows.push(ww)
     ww.confirm = () => true
     ww.fetch = (async (u: string, o: RequestInit = {}) => handle(new Request(`${WORKER}${u}`, { ...o, headers: { ...(o.headers as object), origin: WORKER, cookie } }), env, ctx, { now: () => now, fetchFn })) as typeof fetch

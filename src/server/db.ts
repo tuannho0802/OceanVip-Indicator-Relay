@@ -138,18 +138,25 @@ export class Store {
   readonly db: DatabaseSyncType
   constructor(file: string) {
     this.db = new DatabaseSync(file)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
-    const row = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-    for (let v = row.user_version; v < MIGRATIONS.length; v++) {
-      this.db.exec('BEGIN')
-      try {
-        this.db.exec(MIGRATIONS[v] as string)
-        this.db.exec(`PRAGMA user_version = ${v + 1}`)
-        this.db.exec('COMMIT')
-      } catch (e) {
-        this.db.exec('ROLLBACK')
-        throw e
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
+      const row = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
+      for (let v = row.user_version; v < MIGRATIONS.length; v++) {
+        this.db.exec('BEGIN')
+        try {
+          this.db.exec(MIGRATIONS[v] as string)
+          this.db.exec(`PRAGMA user_version = ${v + 1}`)
+          this.db.exec('COMMIT')
+        } catch (e) {
+          this.db.exec('ROLLBACK')
+          throw e
+        }
       }
+    } catch (e) {
+      // Mở hỏng (migration lỗi, tệp hỏng): đóng kết nối trước khi ném lỗi. Trên Windows, kết nối còn mở giữ khóa tệp
+      // .db/-wal/-shm, khiến không xóa hay đổi tên được tệp (EBUSY) cho tới khi tiến trình thoát.
+      try { this.db.close() } catch { /* đã đóng */ }
+      throw e
     }
   }
 

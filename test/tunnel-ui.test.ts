@@ -8,6 +8,7 @@ import { type App, createApp } from '../src/server/app'
 import { SetupController } from '../src/server/setup'
 import type { TunnelStatus } from '../src/server/tunnel'
 import { EA_KEY, SYNC_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 /** Giao diện Server luôn hiện đúng tunnel đang chạy: đang tạo → thông (địa chỉ) → rớt (địa chỉ cũ chết) → địa chỉ MỚI, tự cập nhật, không cần F5. */
 let dir = ''
@@ -27,16 +28,17 @@ beforeEach(async () => {
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
   app.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 async function open(hash: string) {
   const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/${hash}`, pretendToBeVisual: true })
   const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void }
+  trackPage(w)
   w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, o)) as typeof fetch
   w.eval(readFileSync('ui/app.js', 'utf8'))
   w.eval(readFileSync('ui/setup.js', 'utf8'))

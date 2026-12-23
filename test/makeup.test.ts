@@ -10,6 +10,7 @@ import { SCHEMA_VERSION, Store } from '../src/server/db'
 import { type App, createApp } from '../src/server/app'
 import { MAX_MAKEUP_SEC, isIncompleteResult, makeupWindow, parseCfgLine, sanitizeOrders, sanitizeSetup } from '../src/shared/makeup'
 import { EA_KEY, WEBHOOK_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 const BUY =
   'OCEAN VIP by Duong | BUY ENTRY | XAUUSD | M15 | Entry: 4100.000 | SL: 4092.000 | TP1 40%: 4106.400 | TP2 80%: 4112.800 | TP3 100%: 4116.000'
@@ -197,8 +198,8 @@ describe('/api/state hiện setup và lệnh chờ của EA', () => {
     await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
     base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
   })
-  afterEach(() => {
-    for (const w of windows.splice(0)) w.close()
+  afterEach(async () => {
+    await closePages(windows)
     app.close()
   })
 
@@ -209,6 +210,7 @@ describe('/api/state hiện setup và lệnh chờ của EA', () => {
   async function render(): Promise<Document> {
     const dom = new JSDOM(readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/, ''), { runScripts: 'outside-only', url: `${base}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void }
+    trackPage(w)
     w.fetch = ((u: string, o?: RequestInit) => fetch(`${base}${u}`, o)) as typeof fetch
     w.eval(readFileSync('ui/app.js', 'utf8'))
     await new Promise((r) => setTimeout(r, 400))

@@ -7,6 +7,7 @@ import { type Env, handle } from '../worker/src/handler'
 import { decryptToken, tgRoutes } from '../worker/src/telegram'
 import { SYNC_KEY, fakeD1 } from './helpers'
 import { BOT_ID, TOKEN, fail, fakeTelegram, me, ok } from './tg-fake'
+import { closePages, trackPage } from './dom'
 
 const WORKER = 'https://relay.example.workers.dev'
 const ADMIN_PW = 'admin-initial-pass'
@@ -165,8 +166,8 @@ describe('Worker: bot + nhóm Telegram theo VPS', () => {
 
 describe('Worker: tab Telegram trên trang quản lý (giao diện thật)', () => {
   const windows: { close: () => void }[] = []
-  afterEach(() => {
-    for (const w of windows.splice(0)) w.close()
+  afterEach(async () => {
+    await closePages(windows)
   })
 
   it('thêm bot, thêm nhóm có gán bot, bấm Kiểm tra: hiện kết quả tiếng Việt, token không xuất hiện trên trang', async () => {
@@ -175,6 +176,7 @@ describe('Worker: tab Telegram trên trang quản lý (giao diện thật)', () 
     const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)?.[1] ?? ''
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean; Event: typeof Event }
+    trackPage(w)
     windows.push(w)
     w.confirm = () => true
     w.fetch = (async (u: string, o: RequestInit = {}) =>

@@ -3,11 +3,12 @@ import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type Env, handle } from '../worker/src/handler'
 import { SYNC_KEY, WEBHOOK_KEY, fakeD1 } from './helpers'
+import { closePages, trackPage } from './dom'
 
 const WORKER = 'https://relay.example.workers.dev'
 const windows: { close: () => void }[] = []
-afterEach(() => {
-    for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+    await closePages(windows)
 })
 
 /** Mở trang quản lý thật của Worker trong jsdom; fetch của trang được nối thẳng vào mã Worker (kèm cookie như trình duyệt). */
@@ -22,6 +23,7 @@ async function open(env: Env, fetchFn?: typeof fetch) {
     expect(script.length).toBeGreaterThan(1000)
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean; Event: typeof Event; document: Document }
+    trackPage(w)
     let cookie = ''
     w.confirm = () => true
     w.fetch = (async (u: string, o: RequestInit = {}) => {

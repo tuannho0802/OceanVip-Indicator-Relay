@@ -8,6 +8,7 @@ import { type App, createApp } from '../src/server/app'
 import { SetupController } from '../src/server/setup'
 import { parseAlert } from '../src/shared/parse'
 import { EA_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 const SELL =
   'OCEAN VIP by Duong | SELL ENTRY | XAUUSD | M3 | Entry: 4118.000 | SL: 4125.970 | TP1 40%: 4111.624 | TP2 80%: 4105.248 | TP3 100%: 4102.060'
@@ -26,10 +27,10 @@ beforeEach(async () => {
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
   app.close()
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const nowSec = () => Math.floor(Date.now() / 1000)
@@ -40,6 +41,7 @@ async function open(extraHeaders: Record<string, string> = {}, confirmAnswer = t
   const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/`, pretendToBeVisual: true })
   const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean }
+  trackPage(w)
   w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, { ...o, headers: { ...(o.headers as Record<string, string>), ...extraHeaders } })) as typeof fetch
   w.confirm = () => confirmAnswer
   w.eval(readFileSync('ui/app.js', 'utf8'))

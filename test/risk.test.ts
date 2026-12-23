@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type App, createApp } from '../src/server/app'
 import { isIncompleteResult, sanitizeSetup } from '../src/shared/makeup'
 import { G_RISK, REMOTE_PARAMS, paramsLine, pickSetup, sanitizePatch, validateParamsLine } from '../src/shared/params'
 import { RISK_ACKS, dailyLoss, dayStart, floorVol, latchActive, lossPerLot, riskLegLot, riskOpenPrice } from '../src/shared/risk'
-import { EA_KEY, baseCfg } from './helpers'
+import { EA_KEY, baseCfg, readSource } from './helpers'
 
 /**
  * Lot theo % rủi ro + giới hạn lỗ trong ngày.
@@ -151,7 +150,7 @@ describe('input từ xa nhóm Quản lý vốn', () => {
 })
 
 describe('EA (MQ5 + MQ4) khớp bản tham chiếu', () => {
-    const EAS = { mq5: readFileSync('ea/OceanRelay.mq5', 'utf8'), mq4: readFileSync('ea/OceanRelay.mq4', 'utf8') }
+    const EAS = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
     for (const [name, src] of Object.entries(EAS)) {
         it(`${name}: mặc định TẮT (lot cố định như cũ, không giới hạn lỗ)`, () => {
             expect(src).toMatch(/input double\s+InpRiskPercent\s*=\s*0\.0;/)

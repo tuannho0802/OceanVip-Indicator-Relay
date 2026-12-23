@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { type Env, handle } from '../worker/src/handler'
-import { SYNC_KEY, WEBHOOK_KEY, fakeD1 } from './helpers'
+import { SYNC_KEY, WEBHOOK_KEY, fakeD1, readSource } from './helpers'
 
 const WORKER = 'https://relay.example.workers.dev'
 const schema = () => readFileSync('worker/schema.sql', 'utf8')
@@ -104,7 +104,7 @@ describe('overview: bộ cài và Webhook chung', () => {
 
 describe('workflow deploy nạp secret từ GitHub (thiết lập không cần CLI)', () => {
   it('có bước nạp ADMIN_PASSWORD / SYNC_KEY / WEBHOOK_KEY với kiểm tra độ dài, nằm SAU bước deploy', () => {
-    const y = readFileSync('.github/workflows/deploy.yml', 'utf8')
+    const y = readSource('.github/workflows/deploy.yml')
     for (const n of ['ADMIN_PASSWORD', 'SYNC_KEY', 'WEBHOOK_KEY']) expect(y).toContain(`secrets.${n}`)
     expect(y).toContain('put SYNC_KEY 32')
     expect(y).toContain('put ADMIN_PASSWORD 8')

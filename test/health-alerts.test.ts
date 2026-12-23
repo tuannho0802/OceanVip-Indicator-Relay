@@ -22,6 +22,7 @@ import { type TgDoc, mergeTgDocs, sanitizeTgDoc } from '../src/shared/telegram'
 import { type Env, handle } from '../worker/src/handler'
 import { cronHealth } from '../worker/src/health'
 import { EA_KEY, SYNC_KEY, baseCfg, fakeD1 } from './helpers'
+import { closePage, trackPage } from './dom'
 
 /** Telegram KHÔNG BAO GIỜ được gọi thật: mọi request tới api.telegram.org đi vào bản giả này. */
 const TOKEN = '7123456789:AAEhBP0av28lTtrb3XjVbWPAbzzRgN8Ab3x'
@@ -463,6 +464,7 @@ describe('Worker: VPS mất liên lạc, gửi Telegram lỗi/ứ, cấu hình �
     const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)?.[1] ?? ''
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; Event: typeof Event }
+    trackPage(w)
     w.fetch = (async (u: string, o: RequestInit = {}) => handle(new Request(`${WORKER}${u}`, { ...o, headers: { ...(o.headers as object), origin: WORKER, cookie: admin } }), env, ctx, { now: () => now, fetchFn })) as typeof fetch
     w.eval(script)
     const doc = dom.window.document
@@ -489,7 +491,7 @@ describe('Worker: VPS mất liên lạc, gửi Telegram lỗi/ứ, cấu hình �
       await until(() => tg.sent.length === 1, 'tin thử')
       expect(doc.getElementById('toast')?.textContent).toContain('Đã gửi tin thử')
     } finally {
-      w.close()
+      await closePage(w)
     }
   })
 })
@@ -515,6 +517,7 @@ describe('trang Cài đặt (VPS): phần Cảnh báo hệ thống (giao diện 
     const html = readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '')
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: `${base}/#setup`, pretendToBeVisual: true })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: () => boolean }
+    trackPage(w)
     w.fetch = ((u: string, o: RequestInit = {}) => fetch(`${base}${u}`, o)) as typeof fetch
     w.confirm = () => true
     const doc = dom.window.document
@@ -542,9 +545,9 @@ describe('trang Cài đặt (VPS): phần Cảnh báo hệ thống (giao diện 
       expect(tg.sent).toHaveLength(1)
       expect(doc.documentElement.outerHTML).not.toContain(TOKEN.split(':')[1])
     } finally {
-      w.close()
+      await closePage(w)
       app.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

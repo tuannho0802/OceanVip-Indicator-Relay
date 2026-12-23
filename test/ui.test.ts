@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Gateway } from '../src/gateway/gateway'
 import { type App, createApp } from '../src/server/app'
 import { EA_KEY, WEBHOOK_KEY, baseCfg } from './helpers'
+import { closePages, trackPage } from './dom'
 
 const SELL =
     'OCEAN VIP by Duong | SELL ENTRY | XAUUSD | M3 | Entry: 4118.000 | SL: 4125.970 | TP1 40%: 4111.624 | TP2 80%: 4105.248 | TP3 100%: 4102.060'
@@ -19,15 +20,16 @@ beforeEach(async () => {
     base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
 })
 const windows: { close: () => void }[] = []
-afterEach(() => {
+afterEach(async () => {
     // Đóng cửa sổ jsdom SAU khi đã kiểm tra: close() xóa sạch DOM nên không được gọi trong render().
-    for (const w of windows.splice(0)) w.close()
+    await closePages(windows)
     app.close()
 })
 
 async function render(): Promise<Document> {
     const dom = new JSDOM(readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/, ''), { runScripts: 'outside-only', url: `${base}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void }
+    trackPage(w)
     w.fetch = ((u: string, o?: RequestInit) => fetch(`${base}${u}`, o)) as typeof fetch
     w.eval(readFileSync('ui/app.js', 'utf8'))
     await new Promise((r) => setTimeout(r, 400))

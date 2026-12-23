@@ -5,12 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createApp } from '../src/server/app'
 import { type Env, handle } from '../worker/src/handler'
 import { EA_KEY, SYNC_KEY, WEBHOOK_KEY, baseCfg, fakeD1 } from './helpers'
+import { closePages, trackPage } from './dom'
 
 // Giao diện hiện độ trễ từng chặng + cảnh báo lệch giờ: trang của VPS và trang quản lý của Worker (jsdom, mã thật).
 const WORKER = 'https://relay.example.workers.dev'
 const windows: { close: () => void }[] = []
-afterEach(() => {
-  for (const w of windows.splice(0)) w.close()
+afterEach(async () => {
+  await closePages(windows)
 })
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const BUY = 'OCEAN VIP by Duong | BUY ENTRY | XAUUSD | M3 | Entry: 4094.540 | SL: 4088.700 | TP1 40%: 4099.212 | TP2 80%: 4103.884 | TP3 100%: 4106.220'
@@ -33,6 +34,7 @@ describe('trang VPS: độ trễ và lệch giờ', () => {
 
       const dom = new JSDOM(readFileSync('ui/index.html', 'utf8').replace(/<script[^>]*><\/script>/, ''), { runScripts: 'outside-only', url: `${base}/` })
       const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void }
+      trackPage(w)
       w.fetch = ((u: string, o?: RequestInit) => fetch(`${base}${u}`, o)) as typeof fetch
       w.eval(readFileSync('ui/app.js', 'utf8'))
       windows.push(w)
@@ -69,6 +71,7 @@ describe('trang quản lý Worker: độ trễ và lệch giờ', () => {
       INSERT INTO kv (k, v) VALUES ('push:vps-a', '{"at":${now},"ok":true,"tries":1,"status":200,"error":null,"ms":350,"skew_ms":125000,"skew_at":${now}}');`)
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; Event: typeof Event }
+    trackPage(w)
     let cookie = ''
     w.fetch = (async (u: string, o: RequestInit = {}) => {
       const r = await handle(new Request(`${WORKER}${u}`, { ...o, headers: { ...(o.headers as object), origin: WORKER, ...(cookie ? { cookie } : {}) } }), env, ctx)

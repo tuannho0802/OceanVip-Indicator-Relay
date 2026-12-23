@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import worker from '../worker/src/index'
 import { type Env, handle } from '../worker/src/handler'
 import { SYNC_KEY, WEBHOOK_KEY, fakeD1 } from './helpers'
+import { closePages, trackPage } from './dom'
 
 const WORKER = 'https://relay.example.workers.dev'
 const ADMIN_PW = 'admin-initial-pass'
@@ -184,8 +185,8 @@ describe('Xóa thủ công', () => {
 
 describe('Giao diện tab Tín hiệu', () => {
   const windows: { close: () => void }[] = []
-  afterEach(() => {
-    for (const w of windows.splice(0)) w.close()
+  afterEach(async () => {
+    await closePages(windows)
   })
 
   async function openAs(username: string, password: string) {
@@ -194,6 +195,7 @@ describe('Giao diện tab Tín hiệu', () => {
     const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(page)?.[1] ?? ''
     const dom = new JSDOM(page.replace(/<script[\s\S]*<\/script>/, ''), { runScripts: 'outside-only', url: `${WORKER}/` })
     const w = dom.window as unknown as { fetch: typeof fetch; eval: (s: string) => unknown; close: () => void; confirm: (m: string) => boolean; Event: typeof Event }
+    trackPage(w)
     let cookie = ''
     const confirms: string[] = []
     w.confirm = (m: string) => (confirms.push(m), true)

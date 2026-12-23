@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { PARAM_KEYS, REMOTE_PARAMS, checkParam, paramsLine, parseValuesJson, pickSetup, sanitizeParamsItem, sanitizePatch, validateParamsLine } from '../src/shared/params'
 import { sanitizeAccountReports } from '../src/shared/switch'
+import { readSource } from './helpers'
 
 /**
  * Tuỳ chỉnh input EA từ xa — phần dùng chung: danh sách cho phép, kiểm giá trị, dòng P| gửi cho EA,
@@ -134,7 +134,7 @@ describe('báo cáo tài khoản có setup', () => {
 })
 
 describe('EA không lệch khỏi danh sách cho phép (MQ5 + MQ4)', () => {
-    const ea = { mq5: readFileSync('ea/OceanRelay.mq5', 'utf8'), mq4: readFileSync('ea/OceanRelay.mq4', 'utf8') }
+    const ea = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
 
     for (const [name, src] of Object.entries(ea)) {
         it(`${name}: RvSet chỉ chứa khóa của danh sách, khoảng giá trị khớp, và không có InpAllowTrading`, () => {
