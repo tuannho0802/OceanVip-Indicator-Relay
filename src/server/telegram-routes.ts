@@ -1,0 +1,30 @@
+import { CHAT_RE, TOKEN_RE, type TgRoute } from '../shared/telegram-push'
+import type { LocalTgResolver } from './telegram-push'
+
+/** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
+export type TgManagerLike = {
+  routes(): { chat: { id: string; name?: string; chat_id: string; reply_prev: boolean }; bot: { id: string; name?: string; token: string } | null }[]
+  migrateChat(id: string, newChatId: string): unknown
+}
+
+/**
+ * Cầu nối duy nhất giữa đường đẩy Telegram trên VPS và phần quản lý bot/nhóm (thread khác). Chỉ đọc `routes()` (chat bật, có bot, chưa xóa)
+ * và chỉ gọi `migrateChat` khi Telegram báo nhóm đã lên siêu nhóm. Chưa có phần quản lý thì không có nhóm nào (đường đẩy đứng yên).
+ */
+export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgResolver {
+  return {
+    routes(): TgRoute[] {
+      const m = get()
+      if (!m) return []
+      const out: TgRoute[] = []
+      for (const r of m.routes()) {
+        if (!r?.chat || !r.bot || !TOKEN_RE.test(r.bot.token) || !CHAT_RE.test(r.chat.chat_id)) continue
+        out.push({ group: r.chat.id, chat: r.chat.chat_id, thread: null, token: r.bot.token, reply: r.chat.reply_prev !== false, symbols: [] })
+      }
+      return out
+    },
+    migrate(group: string, newChat: string): void {
+      get()?.migrateChat(group, newChat)
+    },
+  }
+}

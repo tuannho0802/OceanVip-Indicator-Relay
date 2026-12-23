@@ -3,6 +3,8 @@ import { signBody } from '../../src/shared/hmac'
 import type { ParamsItem } from '../../src/shared/params'
 import type { SwitchItem } from '../../src/shared/switch'
 import type { Ctx, Env } from './handler'
+import { type TgResolver, fastFailover, planTelegram } from './telegram-push'
+import { defaultTgResolver } from './telegram-routes'
 
 /** Lưu tín hiệu vào hàng đợi D1 rồi đẩy về các VPS được giao. Dùng chung cho webhook thật và nút "Gửi thử". */
 
@@ -372,11 +374,20 @@ export async function storeAndDeliver(
     env: Env,
     ctx: Ctx,
     fetchFn: typeof fetch,
-    a: { raw: string; owner: number | null; hook: number | null; targets: string[]; now: number; retryMs?: readonly number[] },
+    a: { raw: string; owner: number | null; hook: number | null; targets: string[]; now: number; retryMs?: readonly number[]; tg?: TgResolver; tgWaitMs?: number },
 ): Promise<number | null> {
     const row = await env.DB.prepare('INSERT INTO signals (created, raw, owner, hook) VALUES (?, ?, ?, ?) RETURNING id').bind(a.now, a.raw, a.owner, a.hook).first<{ id: number }>()
     if (!row) return null
     for (const t of a.targets) await env.DB.prepare('INSERT OR IGNORE INTO deliveries (sid, server, pushed) VALUES (?, ?, 0)').bind(row.id, t).run()
+    // Telegram: tạo lượt giao TRƯỚC khi đẩy về VPS (VPS giữ chỗ ngay khi nhận được tín hiệu). Lỗi ở đây không được làm hỏng việc giao cho EA.
+    let tgPlanned = 0
+    try {
+        tgPlanned = await planTelegram(env, a.tg ?? defaultTgResolver, row.id, a.raw, a.targets, a.now)
+    } catch {
+        tgPlanned = 0
+    }
     for (const t of a.targets) ctx.waitUntil(push(env, t, row.id, a.now, a.raw, a.now, fetchFn, a.retryMs))
+    // Dự phòng nhanh: VPS không giữ chỗ trong TG_FAST_GRACE_SEC giây (VPS sập, tunnel chết) thì Worker tự gửi; còn sót thì Cron mỗi phút lo.
+    if (tgPlanned > 0 && (a.tgWaitMs ?? 0) >= 0) ctx.waitUntil(fastFailover(env, a.tg ?? defaultTgResolver, fetchFn, row.id, a.now, a.tgWaitMs))
     return row.id
 }

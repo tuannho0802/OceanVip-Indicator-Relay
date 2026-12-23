@@ -1,5 +1,6 @@
 import { decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT } from '../shared/defaults'
+import { type SymbolList, formatSymbolFilterMap, formatSymbolList } from '../shared/symbols'
 import { ConfigError, type ServerConfig, loadConfig } from './config'
 import type { Logger } from './log'
 import { DEFAULT_RETENTION_DAYS } from './retention'
@@ -17,6 +18,10 @@ export type SetupView = {
   accounts: string[]
   symbolMap: Record<string, string> | null
   tfs: string[] | null
+  /** Lọc symbol theo tài khoản của bản cài, dạng chữ để điền lại ô nhập ("900001: XAUUSD,USDJPY" mỗi dòng); '' = nhận mọi symbol. */
+  symbolFilter: string
+  /** Tài khoản mà Worker đang đặt bộ lọc symbol (Worker thắng bản cài): { login: "XAUUSD,USDJPY" | "ALL" }. */
+  remoteSymbols: Record<string, string>
   /** Cổng Gateway hiện hành (EA nối tới) và cổng mặc định, để trang Cài đặt ghi đúng địa chỉ cho Allow WebRequest. */
   gatewayPort: number
   defaultGatewayPort: number
@@ -36,6 +41,8 @@ export type SetupDeps = {
   log: Logger
   /** Dựng lại các phần sống (Worker, tunnel) theo cfg mới; trả kết quả liên lạc thử với Worker. */
   apply: () => Promise<WorkerCheck | null>
+  /** Bộ lọc symbol Worker đang đặt theo tài khoản (để trang Cài đặt cho biết tài khoản nào đang do Worker quyết định). */
+  remoteSymbols?: () => Record<string, SymbolList>
 }
 
 /**
@@ -60,6 +67,8 @@ export class SetupController {
       accounts: [...cfg.accounts],
       symbolMap: cfg.symbolMap,
       tfs: cfg.tfs,
+      symbolFilter: formatSymbolFilterMap(cfg.symbolFilter),
+      remoteSymbols: Object.fromEntries(Object.entries(this.d.remoteSymbols?.() ?? {}).map(([k, v]) => [k, formatSymbolList(v)])),
       gatewayPort: cfg.gatewayPort,
       defaultGatewayPort: DEFAULT_GW_PORT,
       retentionDays: cfg.retentionDays,

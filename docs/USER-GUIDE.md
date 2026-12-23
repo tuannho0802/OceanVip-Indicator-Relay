@@ -16,7 +16,7 @@ Bạn có một VPS Windows chạy MT5 và một tài khoản do người quản
 4. Bấm **Lưu và kiểm tra kết nối**. Vài giây sau trang báo "Đã kết nối Worker thành công" (hoặc nói rõ lý do nếu chưa được). Có hiệu lực ngay, không phải khởi động lại gì.
 
 ## Đổi cài đặt sau này (không cần cài lại)
-Mở **Start Menu › OCEAN Relay › Cài đặt OCEAN Relay**, hoặc vào http://127.0.0.1:8090/#setup, hoặc bấm nút **⚙ Cài đặt** trên trang chính. Ở đó bạn có thể đổi mã kết nối, tài khoản MT5, đổi tên symbol cho khớp sàn (ví dụ `XAUUSD=GOLD`) và chọn khung giờ nhận tín hiệu, và đổi **Cổng Gateway** (xem bên dưới). Cài đặt được giữ nguyên khi bạn nâng cấp bộ cài.
+Mở **Start Menu › OCEAN Relay › Cài đặt OCEAN Relay**, hoặc vào http://127.0.0.1:8090/#setup, hoặc bấm nút **⚙ Cài đặt** trên trang chính. Ở đó bạn có thể đổi mã kết nối, tài khoản MT5, đổi tên symbol cho khớp sàn (ví dụ `XAUUSD=GOLD`) và chọn khung giờ nhận tín hiệu, chọn **symbol nhận tín hiệu theo từng tài khoản** (mục Nâng cao, ví dụ dòng `900001: XAUUSD, USDJPY`; để trống = mọi symbol; Worker đặt cho tài khoản nào thì theo Worker), và đổi **Cổng Gateway** (xem bên dưới). Cài đặt được giữ nguyên khi bạn nâng cấp bộ cài.
 
 Trang Cài đặt **chỉ mở được ngay trên VPS này**. Người xem từ xa (qua địa chỉ công khai) chỉ thấy tín hiệu, không thấy nút Cài đặt.
 

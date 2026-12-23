@@ -10,6 +10,8 @@
  *  - Ghi đè là tập con: khóa không có trong bộ ghi đè thì EA dùng đúng input người dùng đặt trên EA.
  */
 
+import { type SymbolList, sanitizeSymbols } from './symbols'
+
 export type ParamType = 'bool' | 'int' | 'num'
 export type ParamSpec = {
   key: string
@@ -159,8 +161,12 @@ export function parseValuesJson(j: string | null | undefined): ParamValues {
   }
 }
 
-/** Một lệnh tham số: Worker → Server (đẩy `/api/params` hoặc kèm trong `/api/pull`). */
-export type ParamsItem = { login: string; rev: number; values: ParamValues; at: number }
+/**
+ * Một lệnh tham số: Worker → Server (đẩy `/api/params` hoặc kèm trong `/api/pull`).
+ * `symbols` (đi cùng kênh này, cùng `rev`): bộ lọc symbol Worker đặt cho tài khoản (`[]` = ALL); null/thiếu = Worker chưa đặt,
+ * VPS dùng bộ lọc của bản cài. Không đi xuống EA (Server tự lọc trước khi giao), xem src/shared/symbols.ts.
+ */
+export type ParamsItem = { login: string; rev: number; values: ParamValues; at: number; symbols?: SymbolList | null }
 
 /** Trùng LOGIN_RE của switch.ts (không import để tránh vòng phụ thuộc: switch.ts dùng pickSetup của file này). */
 const LOGIN_RE = /^\d{1,20}$/
@@ -171,7 +177,8 @@ export function sanitizeParamsItem(v: unknown): ParamsItem | null {
   const o = v as Record<string, unknown>
   if (typeof o.login !== 'string' || !LOGIN_RE.test(o.login)) return null
   if (!isInt(o.rev, 1, MAX_PARAM_REV) || !isInt(o.at, 0, 4_102_444_800)) return null
-  return { login: o.login, rev: o.rev, values: sanitizeValues(o.values), at: o.at }
+  const symbols = sanitizeSymbols(o.symbols)
+  return { login: o.login, rev: o.rev, values: sanitizeValues(o.values), at: o.at, ...(symbols !== null ? { symbols } : {}) }
 }
 
 export function sanitizeParamsItems(v: unknown, max = 40): ParamsItem[] {

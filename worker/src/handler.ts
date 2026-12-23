@@ -4,6 +4,8 @@ import { appRoute, ensureAdmin } from './app'
 import { FAST_POLL_SEC, broadcastTargets, hookTargets, lockedAmong, normalizeOrigin, pollHint, serverKey, storeAndDeliver } from './deliver'
 import { pendingParams, pendingSwitches, reportAccounts } from './ea'
 import { json } from './http'
+import { tgPullRev, tgSyncRoute } from './telegram'
+import { type TgResolver, claimForVps, doneFromVps } from './telegram-push'
 import { appPage, helpPage } from './ui'
 
 /**
@@ -86,7 +88,15 @@ async function readCapped(req: Request, max: number): Promise<string | null> {
   return new TextDecoder().decode(all)
 }
 
-type Deps = { now?: () => number; fetchFn?: typeof fetch; /** Chỉ test dùng: chờ giữa các lần thử đẩy (mặc định PUSH_RETRY_MS). */ retryMs?: readonly number[] }
+type Deps = {
+  now?: () => number
+  fetchFn?: typeof fetch
+  /** Chỉ test dùng: chờ giữa các lần thử đẩy (mặc định PUSH_RETRY_MS). */
+  retryMs?: readonly number[]
+  /** Chỉ test dùng: nguồn nhóm Telegram giả và thời gian chờ trước khi Worker tự gửi Telegram (mặc định TG_FAST_GRACE_SEC). */
+  tg?: TgResolver
+  tgWaitMs?: number
+}
 
 export async function handle(req: Request, env: Env, ctx: Ctx, deps: Deps = {}): Promise<Response> {
   try {
@@ -138,7 +148,7 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
         targets = await broadcastTargets(env)
       }
     }
-    const id = await storeAndDeliver(env, ctx, fetchFn, { raw, owner: hook?.owner ?? null, hook: hook?.id ?? null, targets, now, retryMs: deps.retryMs })
+    const id = await storeAndDeliver(env, ctx, fetchFn, { raw, owner: hook?.owner ?? null, hook: hook?.id ?? null, targets, now, retryMs: deps.retryMs, tg: deps.tg, tgWaitMs: deps.tgWaitMs })
     if (id === null) return json(500, { error: 'store_failed' })
     if (hook) ctx.waitUntil(env.DB.prepare('UPDATE hooks SET last_used = ?, hits = hits + 1 WHERE id = ?').bind(now, hook.id).run())
     // Dọn tín hiệu cũ do Cron Trigger mỗi ngày làm (retention.ts), theo số ngày Admin chọn ở tab Tín hiệu.
@@ -146,7 +156,7 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
   }
 
   // 2) Server ↔ Worker: header x-ocean-server = Server ID, Bearer = khóa riêng của Server đó (suy ra từ SYNC_KEY gốc).
-  if (p === '/api/pull' || p === '/api/ack' || p === '/api/tunnel' || p === '/api/accounts') {
+  if (p === '/api/pull' || p === '/api/ack' || p === '/api/tunnel' || p === '/api/accounts' || p === '/api/telegram' || p.startsWith('/api/tgpush/')) {
     if (!env.SYNC_KEY) return json(503, { error: 'sync_disabled' })
     const server = (req.headers.get('x-ocean-server') ?? '').trim().toLowerCase()
     if (server !== '' && !SERVER_ID_RE.test(server)) return json(400, { error: 'bad_server_id' })
@@ -174,7 +184,9 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
       // Bộ input EA ghi đè mà đường đẩy chưa tới được VPS: gửi kèm, cùng cách với công tắc.
       const params = await pendingParams(env, server)
       const poll = (await pollHint(env, server, url, now)) ?? (switches.some((x) => now - x.at < 900) || params.some((x) => now - x.at < 900) ? FAST_POLL_SEC : null)
-      return json(200, { now, tunnel: url, ...(poll !== null ? { poll } : {}), ...(switches.length > 0 ? { switches } : {}), ...(params.length > 0 ? { params } : {}), items: rows.map((r) => ({ wid: r.id, age: Math.max(0, now - r.created), raw: r.raw })) })
+      // Rev cấu hình Telegram của VPS này (VPS so với bản đang giữ, cũ hơn thì tải lại: telegram.ts).
+      const tgRev = await tgPullRev(env, server)
+      return json(200, { now, tunnel: url, ...(tgRev !== null ? { tg_rev: tgRev } : {}), ...(poll !== null ? { poll } : {}), ...(switches.length > 0 ? { switches } : {}), ...(params.length > 0 ? { params } : {}), items: rows.map((r) => ({ wid: r.id, age: Math.max(0, now - r.created), raw: r.raw })) })
     }
 
     if (p === '/api/ack' && req.method === 'POST') {
@@ -200,6 +212,21 @@ async function route(req: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Resp
         return json(400, { error: 'bad_json' })
       }
       return reportAccounts(env, server, b, now)
+    }
+
+    // Đồng bộ bot + nhóm Telegram giữa VPS và Worker (telegram.ts).
+    if (p === '/api/telegram') return tgSyncRoute(req, env, server, now)
+    // Đẩy Telegram: VPS giữ chỗ trước khi gửi và báo kết quả sau khi gửi (telegram-push.ts).
+    if ((p === '/api/tgpush/claim' || p === '/api/tgpush/done') && req.method === 'POST') {
+      const raw = await req.text()
+      if (raw.length > 64 * 1024) return json(413, { error: 'too_large' })
+      let b: unknown
+      try {
+        b = JSON.parse(raw)
+      } catch {
+        return json(400, { error: 'bad_json' })
+      }
+      return p === '/api/tgpush/claim' ? claimForVps(env, server, b, now) : doneFromVps(env, server, b, now)
     }
 
     if (p === '/api/tunnel' && req.method === 'POST') {

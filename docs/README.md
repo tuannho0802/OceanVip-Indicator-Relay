@@ -17,6 +17,8 @@ Không có đăng nhập; giao diện công khai, chỉ đọc. Bảo mật nằ
 | [CICD.md](CICD.md) | GitHub Actions: `[deploy]` cho Worker, `[release-server]` cho bộ cài |
 | [CHANGELOG.md](CHANGELOG.md) | Thay đổi theo từng bản (Server / EA) |
 | [VPS-TEST.md](VPS-TEST.md) | Kiểm thử thủ công bộ cài, Quick Tunnel, giao diện trên VPS |
+| [TELEGRAM.md](TELEGRAM.md) | Bot + nhóm Telegram: lưu token/chat ID, gán bot, nút Kiểm tra, đồng bộ VPS ⇄ Worker |
+| [TELEGRAM-PUSH.md](TELEGRAM-PUSH.md) | Đẩy tín hiệu sang Telegram: VPS chính, Worker dự phòng, chống trùng, trả lời tin cũ |
 
 ## Tài liệu theo thư mục
 | Thư mục | Tài liệu |

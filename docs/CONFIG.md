@@ -11,6 +11,7 @@ Người dùng cuối không phải sửa tệp env: trang **Cài đặt** (http
 | `accounts` | `OCEAN_ACCOUNTS` | `[]` = mọi tài khoản |
 | `symbolMap` | `OCEAN_SYMBOL_MAP` của Gateway | Server gửi xuống Gateway qua mỗi ping nên Gateway áp dụng ngay; thiếu = dùng `gateway.env` |
 | `tfs` | `OCEAN_TFS` của Gateway | `[]` = mọi khung giờ; thiếu = dùng `gateway.env` |
+| `symbolFilter` | (chỉ trên giao diện) | Lọc symbol theo tài khoản MT: `{ "900001": ["XAUUSD","USDJPY"], "*": ["XAUUSD"] }`; `[]` = ALL; thiếu = nhận mọi symbol. Worker đặt cho tài khoản nào thì Worker thắng. Xem mục Lọc symbol trong `docs/PROTOCOL.md` |
 | `gatewayPort` | `OCEAN_GW_PORT` | Cổng Gateway cho EA |
 | `retentionDays` | `OCEAN_RETENTION_DAYS` | Số ngày giữ tín hiệu đã xong (0 = không tự xóa) |
 

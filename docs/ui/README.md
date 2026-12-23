@@ -3,6 +3,7 @@
 Tĩnh, không đăng nhập, không build: `index.html` + `app.css` + `app.js` + `setup.js`. Gói phát hành chép sang `web/`.
 
 - Poll `/api/state` và `/api/info` mỗi 2 giây; hiện tín hiệu, R:R theo TP3, kết quả giao từng terminal, huy hiệu Worker.
+- **Cột Terminal MT5**: thứ tự cố định theo lần kết nối đầu tiên (`ORDER BY first_seen, tid`), terminal mất kết nối vẫn giữ chỗ (thẻ mờ, "mất Xm"). Mỗi lần poll chỉ dựng lại thẻ có dữ liệu đổi (khóa `key` từ `/api/state`), giữ vị trí cuộn ngang của bảng. Bảng lệnh đang mở và lệnh chờ mặc định **thu gọn** (dòng tóm tắt số lệnh · Buy/Sell · tổng lot · P/L); trạng thái mở/gọn và mục Setup nhớ theo từng terminal trong `localStorage` (`ocean.termui.v1`). Test: `test/ui-terminals.test.ts`.
 - Toàn bộ dữ liệu vào DOM qua `textContent` (không `innerHTML`) → body alert lạ không thể chèn HTML.
 - Không script nội tuyến để CSP `default-src 'self'` chặt.
 - Tự theo giao diện sáng/tối của hệ thống.

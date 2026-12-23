@@ -44,6 +44,7 @@ main#setupView{display:block}
 .setup-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .setup h1{font-size:20px;margin:6px 0}.lead{color:var(--muted);margin:0 0 14px}
 .setup input[type=text]{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:13px ui-monospace,Consolas,monospace}
+.setup textarea{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:13px ui-monospace,Consolas,monospace;resize:vertical;box-sizing:border-box}
 .setup input:focus-visible,.btn:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .setup label{display:block;margin:12px 0 6px;font-weight:600}
 .hint{color:var(--muted);font-size:12px;margin:6px 0 0}
@@ -63,3 +64,14 @@ details.mt4{margin-top:14px}details.mt4 summary{cursor:pointer;font-weight:600}
 .chip.on{color:var(--buy);border-color:var(--buy)}.chip.off{color:var(--muted)}
 .setup-det{margin-top:8px}.setup-det summary{cursor:pointer;font-size:12px;color:var(--muted);font-weight:600}
 .setup-det td:first-child{color:var(--muted)}
+.card.term.off{opacity:.72}
+details.fold{margin-top:8px}
+details.fold>summary.fold-sum{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--line);border-radius:9px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+details.fold>summary.fold-sum::-webkit-details-marker{display:none}
+details.fold>summary.fold-sum::before{content:"▸";color:var(--accent)}
+details.fold[open]>summary.fold-sum::before{content:"▾"}
+details.fold>summary.fold-sum::after{content:"Xem";margin-left:auto;color:var(--accent);font-weight:600}
+details.fold[open]>summary.fold-sum::after{content:"Thu gọn"}
+details.fold>summary.fold-sum b{color:var(--text);font-weight:600}
+details.fold>summary.fold-sum:hover{border-color:var(--accent)}
+details.fold>summary.fold-sum:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

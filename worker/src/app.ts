@@ -4,6 +4,7 @@ import { ONLINE_SEC, hookTargets, normalizeOrigin, probeServer, readDiags, store
 import { dropServerEa, dropUserEa, eaRoute } from './ea'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
+import { dropServerTg, tgRoute } from './telegram'
 import { MAX_RETENTION_DAYS, getRetentionDays, lastRun, purge, setRetentionDays, stats } from './retention'
 
 /**
@@ -210,6 +211,7 @@ async function dropServer(env: Env, id: string, now: number): Promise<void> {
   await env.DB.prepare('DELETE FROM deliveries WHERE server = ?').bind(id).run()
   await env.DB.prepare('UPDATE hooks SET server = NULL WHERE server = ?').bind(id).run()
   await dropServerEa(env, id)
+  await dropServerTg(env, id)
   await env.DB.prepare('DELETE FROM servers WHERE id = ?').bind(id).run()
 }
 
@@ -220,7 +222,7 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
   const m = req.method
   const parts = p.split('/').filter(Boolean) // ['api', 'servers', ':id', 'code']
   const head = parts[1] ?? ''
-  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea'].includes(head)) return null
+  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea', 'tg'].includes(head)) return null
 
   // Chống CSRF: yêu cầu ghi từ trình duyệt phải cùng nguồn (cookie còn SameSite=Strict).
   if (m !== 'GET' && m !== 'HEAD') {
@@ -292,6 +294,9 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
 
   // ---- Bật/tắt EA từ xa theo tài khoản MT + cấp quyền (ea.ts) ----
   if (head === 'ea') return eaRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req), { now, fetchFn: deps.fetchFn })
+
+  // ---- Bot + nhóm Telegram theo VPS (telegram.ts) ----
+  if (head === 'tg') return tgRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req), { now, fetchFn: deps.fetchFn, ctx })
 
   // ---- Dọn tín hiệu: cấu hình tự dọn (chỉ Admin đổi) và xóa thủ công (Admin: của mọi người; User: của mình) ----
   if (head === 'signals' && parts[2] === 'retention') {

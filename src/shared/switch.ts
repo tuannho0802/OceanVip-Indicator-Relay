@@ -8,6 +8,7 @@
  */
 
 import { pickSetup } from './params'
+import { type SymbolList, sanitizeSymbols } from './symbols'
 
 /** Số tài khoản MT4/MT5: chỉ gồm chữ số. */
 export const LOGIN_RE = /^\d{1,20}$/
@@ -29,6 +30,8 @@ export type AccountReport = {
   params_rev?: number
   ea_rev?: number
   setup?: Record<string, string>
+  /** Bộ lọc symbol do bản cài trên VPS đặt cho tài khoản này (`[]` = ALL); không có = bản cài không đặt. Chỉ để Worker hiển thị. */
+  vps_symbols?: SymbolList
 }
 
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
@@ -76,6 +79,10 @@ export function sanitizeAccountReports(v: unknown): AccountReport[] {
     if (o.setup !== undefined && o.setup !== null && typeof o.setup === 'object' && !Array.isArray(o.setup)) {
       const clean = pickSetup(o.setup as Record<string, string>)
       if (Object.keys(clean).length > 0) rep.setup = clean
+    }
+    if (o.vps_symbols !== undefined) {
+      const vs = sanitizeSymbols(o.vps_symbols)
+      if (vs) rep.vps_symbols = vs
     }
     out.push(rep)
   }

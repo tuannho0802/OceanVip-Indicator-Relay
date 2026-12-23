@@ -1,0 +1,607 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { DatabaseSync } from 'node:sqlite'
+import { SKEW_SEC, safeEqual, signBody } from '../shared/hmac'
+import {
+  MAX_TG_BOTS,
+  MAX_TG_CHATS,
+  TG_ID_RE,
+  TG_TOMBSTONE_SEC,
+  type TgCheck,
+  type TgDoc,
+  type TgRoute,
+  botIdOfToken,
+  checkTgBot,
+  checkTgChat,
+  cleanTgName,
+  cleanToken,
+  mergeTgDocs,
+  newTgId,
+  normalizeChatId,
+  normalizeTgDoc,
+  sameTgDoc,
+  sanitizeTgDoc,
+  tgRoutesOf,
+  tokenHint,
+} from '../shared/telegram'
+import type { ServerConfig } from './config'
+import type { Logger } from './log'
+
+/**
+ * Bot và nhóm Telegram trên bản cài (VPS): lưu token + tên, chat ID + tên, gán bot cho chat, công tắc từng chat, nút Kiểm tra,
+ * và đồng bộ hai chiều với Worker (Worker giữ bản chính khi VPS có kết nối Worker; xem docs/TELEGRAM.md).
+ *
+ * Bảng nằm trong cùng tệp SQLite của Server nhưng có phiên bản riêng (`meta.tg_schema`), không đụng danh sách migration của db.ts.
+ * Token chỉ nằm ở Server: API cho trình duyệt chỉ trả `token_hint`.
+ */
+
+type BotRow = { id: string; name: string; token: string; username: string | null; bot_user_id: number | null; updated: number; deleted: number; check_at: number; check_json: string | null }
+type ChatRow = {
+  id: string
+  name: string
+  chat_id: string
+  bot: string | null
+  reply_prev: number
+  enabled: number
+  updated: number
+  deleted: number
+  chat_type: string | null
+  title: string | null
+  check_at: number
+  check_json: string | null
+}
+
+export type TgBotView = { id: string; name: string; token_hint: string; username: string | null; bot_user_id: number | null; chats: number; check: TgCheck | null; token_ok: boolean }
+export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; chat_type: string | null; title: string | null; check: TgCheck | null }
+export type TgSyncView = { mode: 'worker' | 'local'; dirty: boolean; rev: number; at: number | null; error: string }
+export type TgResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
+
+const SCHEMA: string[] = [
+  `CREATE TABLE tg_bots (
+     id TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL, username TEXT, bot_user_id INTEGER,
+     updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, check_at INTEGER NOT NULL DEFAULT 0, check_json TEXT
+   );
+   CREATE TABLE tg_chats (
+     id TEXT PRIMARY KEY, name TEXT NOT NULL, chat_id TEXT NOT NULL, bot TEXT,
+     reply_prev INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1,
+     updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+     chat_type TEXT, title TEXT, check_at INTEGER NOT NULL DEFAULT 0, check_json TEXT
+   );
+   CREATE UNIQUE INDEX tg_chats_chat ON tg_chats (chat_id) WHERE deleted = 0;`,
+]
+
+const SYNC_TIMEOUT_MS = 15_000
+const parseCheck = (j: string | null): TgCheck | null => {
+  if (!j) return null
+  try {
+    return JSON.parse(j) as TgCheck
+  } catch {
+    return null
+  }
+}
+const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
+
+export type TgDeps = {
+  cfg: ServerConfig
+  clock: () => number
+  log: Logger
+  /** Gọi Telegram và Worker (test thay bằng bản giả). */
+  fetchFn?: typeof fetch
+}
+
+export type TgHttpHelpers = {
+  json: (res: ServerResponse, code: number, body: unknown) => void
+  readBody: (req: IncomingMessage, max?: number) => Promise<string>
+  /** Người gọi đang ngồi trên chính VPS (điều kiện trang Cài đặt). */
+  local: boolean
+}
+
+export class TgService {
+  private chain: Promise<unknown> = Promise.resolve()
+  private kickTimer: NodeJS.Timeout | null = null
+  /** Lần gần nhất Worker báo (qua /api/pull hoặc /api/tg/notify) rev bản Telegram của nó. */
+  private remoteRev = 0
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly d: TgDeps,
+  ) {
+    this.db.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)')
+    const v = Number(this.meta('tg_schema') ?? '0')
+    for (let i = v; i < SCHEMA.length; i++) {
+      this.db.exec('BEGIN')
+      try {
+        this.db.exec(SCHEMA[i] as string)
+        this.setMeta('tg_schema', String(i + 1))
+        this.db.exec('COMMIT')
+      } catch (e) {
+        this.db.exec('ROLLBACK')
+        throw e
+      }
+    }
+    this.prune()
+  }
+
+  private get now(): number {
+    return this.d.clock()
+  }
+  private get f(): typeof fetch {
+    return this.d.fetchFn ?? fetch
+  }
+  private meta(k: string): string | null {
+    const r = this.db.prepare('SELECT v FROM meta WHERE k = ?').get(k) as { v: string } | undefined
+    return r?.v ?? null
+  }
+  private setMeta(k: string, v: string): void {
+    this.db.prepare('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v)
+  }
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN')
+    try {
+      const r = fn()
+      this.db.exec('COMMIT')
+      return r
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+
+  private prune(): void {
+    const cut = this.now - TG_TOMBSTONE_SEC
+    this.db.prepare('DELETE FROM tg_bots WHERE deleted = 1 AND updated < ?').run(cut)
+    this.db.prepare('DELETE FROM tg_chats WHERE deleted = 1 AND updated < ?').run(cut)
+  }
+
+  /** Mốc `updated` cho một lần sửa: luôn lớn hơn mốc cũ để sửa hai lần trong cùng một giây vẫn thắng khi gộp. */
+  private stamp(prev: number | undefined): number {
+    return Math.max(this.now, (prev ?? 0) + 1)
+  }
+
+  private botRow(id: string): BotRow | undefined {
+    return this.db.prepare('SELECT * FROM tg_bots WHERE id = ? AND deleted = 0').get(id) as BotRow | undefined
+  }
+  private chatRow(id: string): ChatRow | undefined {
+    return this.db.prepare('SELECT * FROM tg_chats WHERE id = ? AND deleted = 0').get(id) as ChatRow | undefined
+  }
+
+  // ------------------------------------------------------------------ đọc
+
+  /** Bản đồng bộ đầy đủ (có token và tombstone). Chỉ dùng phía Server, không bao giờ trả cho trình duyệt. */
+  doc(): TgDoc {
+    const bots = this.db.prepare('SELECT * FROM tg_bots ORDER BY id').all() as BotRow[]
+    const chats = this.db.prepare('SELECT * FROM tg_chats ORDER BY id').all() as ChatRow[]
+    return normalizeTgDoc(
+      {
+        v: 1,
+        bots: bots.map((b) => (b.deleted ? { id: b.id, name: '', token: '', updated: b.updated, deleted: true as const } : { id: b.id, name: b.name, token: b.token, updated: b.updated })),
+        chats: chats.map((c) =>
+          c.deleted
+            ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true as const }
+            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated },
+        ),
+      },
+      this.now,
+    )
+  }
+
+  /** Các chat sẽ nhận tín hiệu (đang bật, có bot). Dành cho đường đẩy tín hiệu sang Telegram. */
+  routes(): TgRoute[] {
+    return tgRoutesOf(this.doc())
+  }
+
+  syncView(): TgSyncView {
+    const at = Number(this.meta('tg_sync_at') ?? '0')
+    return { mode: this.d.cfg.workerUrl ? 'worker' : 'local', dirty: this.meta('tg_dirty') === '1', rev: Number(this.meta('tg_rev') ?? '0'), at: at > 0 ? at : null, error: this.meta('tg_sync_error') ?? '' }
+  }
+
+  view(): { sync: TgSyncView; bots: TgBotView[]; chats: TgChatView[]; limits: { bots: number; chats: number } } {
+    const bots = this.db.prepare('SELECT * FROM tg_bots WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id').all() as BotRow[]
+    const chats = this.db.prepare('SELECT * FROM tg_chats WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id').all() as ChatRow[]
+    const used = new Map<string, number>()
+    for (const c of chats) if (c.bot) used.set(c.bot, (used.get(c.bot) ?? 0) + 1)
+    return {
+      sync: this.syncView(),
+      limits: { bots: MAX_TG_BOTS, chats: MAX_TG_CHATS },
+      bots: bots.map((b) => ({ id: b.id, name: b.name, token_hint: tokenHint(b.token), username: b.username, bot_user_id: b.bot_user_id ?? botIdOfToken(b.token), chats: used.get(b.id) ?? 0, check: parseCheck(b.check_json), token_ok: true })),
+      chats: chats.map((c) => this.chatView(c)),
+    }
+  }
+
+  private chatView(c: ChatRow): TgChatView {
+    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json) }
+  }
+
+  // ------------------------------------------------------------------ sửa
+
+  private conflictText(chatId: string, exceptId: string | null): string | null {
+    const ex = this.db.prepare('SELECT c.name, b.name AS bot_name FROM tg_chats c LEFT JOIN tg_bots b ON b.id = c.bot AND b.deleted = 0 WHERE c.chat_id = ? AND c.deleted = 0 AND c.id <> ?').get(chatId, exceptId ?? '') as
+      | { name: string; bot_name: string | null }
+      | undefined
+    if (!ex) return null
+    return `Chat ID ${chatId} đã có trong danh sách ("${ex.name}"${ex.bot_name ? `, bot "${ex.bot_name}"` : ''}). Mỗi nhóm chỉ gắn một bot: sửa dòng đó thay vì thêm mới.`
+  }
+
+  private tokenTaken(token: string, exceptId: string | null): string | null {
+    const ex = this.db.prepare('SELECT name FROM tg_bots WHERE token = ? AND deleted = 0 AND id <> ?').get(token, exceptId ?? '') as { name: string } | undefined
+    return ex ? `Token này đã được lưu với tên "${ex.name}".` : null
+  }
+
+  createBot(b: Record<string, unknown>): TgResult {
+    const name = cleanTgName(b.name)
+    const token = cleanToken(b.token)
+    if (!name) return { ok: false, status: 400, error: 'Nhập tên để nhận ra bot (ví dụ: Bot tín hiệu VIP).' }
+    if (!token) return { ok: false, status: 400, error: 'Token không đúng dạng. Token lấy ở BotFather, dạng 123456789:AAE… (số, dấu hai chấm, rồi khoảng 35 ký tự).' }
+    const live = (this.db.prepare('SELECT COUNT(*) AS c FROM tg_bots WHERE deleted = 0').get() as { c: number }).c
+    if (live >= MAX_TG_BOTS) return { ok: false, status: 400, error: `Tối đa ${MAX_TG_BOTS} bot.` }
+    const taken = this.tokenTaken(token, null)
+    if (taken) return { ok: false, status: 409, error: taken }
+    const id = newTgId('b')
+    this.db.prepare('INSERT INTO tg_bots (id, name, token, bot_user_id, updated) VALUES (?,?,?,?,?)').run(id, name, token, botIdOfToken(token), this.stamp(undefined))
+    this.changed()
+    return { ok: true, id }
+  }
+
+  updateBot(id: string, b: Record<string, unknown>): TgResult {
+    const ex = this.botRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có bot này (có thể vừa bị xóa ở Worker).' }
+    const name = 'name' in b ? cleanTgName(b.name) : ex.name
+    if (!name) return { ok: false, status: 400, error: 'Tên bot không được để trống.' }
+    let token = ex.token
+    if (typeof b.token === 'string' && b.token.trim() !== '') {
+      const t = cleanToken(b.token)
+      if (!t) return { ok: false, status: 400, error: 'Token mới không đúng dạng (123456789:AAE…). Để trống nếu không đổi token.' }
+      const taken = this.tokenTaken(t, id)
+      if (taken) return { ok: false, status: 409, error: taken }
+      token = t
+    }
+    const tokenChanged = token !== ex.token
+    if (name === ex.name && !tokenChanged) return { ok: true, id, changed: false }
+    this.db
+      .prepare(`UPDATE tg_bots SET name = ?, token = ?, updated = ?${tokenChanged ? ', username = NULL, bot_user_id = ?, check_at = 0, check_json = NULL' : ''} WHERE id = ?`)
+      .run(...((tokenChanged ? [name, token, this.stamp(ex.updated), botIdOfToken(token), id] : [name, token, this.stamp(ex.updated), id]) as never[]))
+    if (tokenChanged) this.db.prepare('UPDATE tg_chats SET check_at = 0, check_json = NULL WHERE bot = ?').run(id)
+    this.changed()
+    return { ok: true, id, changed: true }
+  }
+
+  deleteBot(id: string): TgResult {
+    const ex = this.botRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có bot này.' }
+    const freed = this.tx(() => {
+      const rows = this.db.prepare('SELECT id, updated FROM tg_chats WHERE bot = ? AND deleted = 0').all(id) as { id: string; updated: number }[]
+      for (const r of rows) this.db.prepare('UPDATE tg_chats SET bot = NULL, updated = ?, check_at = 0, check_json = NULL WHERE id = ?').run(this.stamp(r.updated), r.id)
+      // Tombstone: xóa token ngay, chỉ giữ ID + mốc để bên kia (Worker) xóa theo.
+      this.db.prepare("UPDATE tg_bots SET deleted = 1, name = '', token = '', username = NULL, check_json = NULL, updated = ? WHERE id = ?").run(this.stamp(ex.updated), id)
+      return rows.length
+    })
+    this.changed()
+    return { ok: true, id, unassigned: freed }
+  }
+
+  createChat(b: Record<string, unknown>): TgResult {
+    const name = cleanTgName(b.name)
+    const chatId = normalizeChatId(b.chat_id)
+    if (!name) return { ok: false, status: 400, error: 'Nhập tên để nhận ra nhóm/kênh (ví dụ: Nhóm VIP XAUUSD).' }
+    if (!chatId) return { ok: false, status: 400, error: 'Chat ID không đúng. Dùng số (nhóm/kênh thường bắt đầu bằng -100…, chat riêng là số dương) hoặc @tên_kênh công khai.' }
+    const live = (this.db.prepare('SELECT COUNT(*) AS c FROM tg_chats WHERE deleted = 0').get() as { c: number }).c
+    if (live >= MAX_TG_CHATS) return { ok: false, status: 400, error: `Tối đa ${MAX_TG_CHATS} nhóm/kênh.` }
+    const conflict = this.conflictText(chatId, null)
+    if (conflict) return { ok: false, status: 409, error: conflict }
+    let bot: string | null = null
+    if (b.bot !== undefined && b.bot !== null && b.bot !== '') {
+      if (typeof b.bot !== 'string' || !this.botRow(b.bot)) return { ok: false, status: 400, error: 'Bot được chọn không còn tồn tại. Tải lại trang.' }
+      bot = b.bot
+    }
+    const id = newTgId('c')
+    this.db
+      .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?)')
+      .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, this.stamp(undefined))
+    this.changed()
+    return { ok: true, id }
+  }
+
+  updateChat(id: string, b: Record<string, unknown>): TgResult {
+    const ex = this.chatRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có nhóm/kênh này (có thể vừa bị xóa ở Worker).' }
+    const name = 'name' in b ? cleanTgName(b.name) : ex.name
+    if (!name) return { ok: false, status: 400, error: 'Tên nhóm/kênh không được để trống.' }
+    const chatId = 'chat_id' in b ? normalizeChatId(b.chat_id) : ex.chat_id
+    if (!chatId) return { ok: false, status: 400, error: 'Chat ID không đúng. Dùng số (-100…) hoặc @tên_kênh công khai.' }
+    if (chatId !== ex.chat_id) {
+      const conflict = this.conflictText(chatId, id)
+      if (conflict) return { ok: false, status: 409, error: conflict }
+    }
+    let bot = ex.bot
+    if ('bot' in b) {
+      if (b.bot === null || b.bot === '') bot = null
+      else if (typeof b.bot !== 'string' || !this.botRow(b.bot)) return { ok: false, status: 400, error: 'Bot được chọn không còn tồn tại. Tải lại trang.' }
+      else bot = b.bot
+    }
+    const rp = 'reply_prev' in b ? flag(b.reply_prev) : ex.reply_prev === 1
+    const en = 'enabled' in b ? flag(b.enabled) : ex.enabled === 1
+    if (rp === null || en === null) return { ok: false, status: 400, error: 'Công tắc phải là bật/tắt.' }
+    const same = name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1)
+    if (same) return { ok: true, id, changed: false }
+    const resetCheck = chatId !== ex.chat_id || bot !== ex.bot
+    this.db
+      .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
+      .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, this.stamp(ex.updated), id)
+    this.changed()
+    return { ok: true, id, changed: true }
+  }
+
+  deleteChat(id: string): TgResult {
+    const ex = this.chatRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có nhóm/kênh này.' }
+    this.db
+      .prepare("UPDATE tg_chats SET deleted = 1, name = '', chat_id = '', bot = NULL, check_json = NULL, updated = ? WHERE id = ?")
+      .run(this.stamp(ex.updated), id)
+    this.changed()
+    return { ok: true, id }
+  }
+
+  /** Nhóm đã lên supergroup (Telegram trả migrate_to_chat_id): đổi chat ID, giữ nguyên mọi thứ khác. Đường gửi tin cũng gọi hàm này. */
+  migrateChat(id: string, newChatId: string): boolean {
+    const ex = this.chatRow(id)
+    const n = normalizeChatId(newChatId)
+    if (!ex || !n || n === ex.chat_id || this.conflictText(n, id)) return false
+    this.db.prepare('UPDATE tg_chats SET chat_id = ?, updated = ? WHERE id = ?').run(n, this.stamp(ex.updated), id)
+    this.d.log.info(`telegram: chat "${ex.name}" đổi chat ID ${ex.chat_id} -> ${n} (nhóm lên supergroup)`)
+    this.changed()
+    return true
+  }
+
+  // ------------------------------------------------------------------ kiểm tra (không gửi tin)
+
+  async checkBot(id: string): Promise<TgResult> {
+    const ex = this.botRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có bot này.' }
+    const check = await checkTgBot(this.f, ex.token, this.now)
+    // Chỉ lưu kết quả nếu bot vẫn còn và token không đổi trong lúc chờ Telegram.
+    this.db
+      .prepare('UPDATE tg_bots SET check_at = ?, check_json = ?, username = COALESCE(?, username), bot_user_id = COALESCE(?, bot_user_id) WHERE id = ? AND token = ? AND deleted = 0')
+      .run(check.at, JSON.stringify(check), check.bot?.username ?? null, check.bot?.id ?? null, id, ex.token)
+    return { ok: true, check }
+  }
+
+  async checkChat(id: string): Promise<TgResult> {
+    const ex = this.chatRow(id)
+    if (!ex) return { ok: false, status: 404, error: 'Không có nhóm/kênh này.' }
+    if (!ex.bot) return { ok: false, status: 400, error: 'Nhóm này chưa gán bot. Chọn bot rồi bấm Kiểm tra.' }
+    const bot = this.botRow(ex.bot)
+    if (!bot) return { ok: false, status: 400, error: 'Bot của nhóm này không còn. Chọn bot khác.' }
+    const check = await checkTgChat(this.f, bot.token, ex.chat_id, this.now)
+    let migrated = false
+    if (check.migrated_to && this.migrateChat(id, check.migrated_to)) migrated = true
+    else if (check.migrated_to) check.items.push({ key: 'migrate_conflict', ok: null, text: `Chat ID mới ${check.migrated_to} đã có ở dòng khác nên chưa tự đổi. Xóa dòng trùng rồi kiểm tra lại.` })
+    this.db
+      .prepare('UPDATE tg_chats SET check_at = ?, check_json = ?, chat_type = COALESCE(?, chat_type), title = COALESCE(?, title) WHERE id = ? AND deleted = 0')
+      .run(check.at, JSON.stringify(check), check.chat?.type ?? null, check.chat?.title ?? null, id)
+    if (check.bot) this.db.prepare('UPDATE tg_bots SET username = ?, bot_user_id = ? WHERE id = ? AND token = ?').run(check.bot.username, check.bot.id, bot.id, bot.token)
+    const row = this.chatRow(id)
+    return { ok: true, check, migrated, chat: row ? this.chatView(row) : null }
+  }
+
+  // ------------------------------------------------------------------ đồng bộ với Worker
+
+  /** Có thay đổi tại VPS: đánh dấu chưa đồng bộ và (nếu có Worker) gửi lên sớm. */
+  private changed(): void {
+    this.setMeta('tg_dirty', '1')
+    this.kick()
+  }
+
+  private target(): string {
+    return `${this.d.cfg.workerUrl}|${this.d.cfg.serverId}`
+  }
+
+  /** Gộp các lần gọi trong 300 ms rồi đồng bộ một lần (chạy nối đuôi, không bao giờ hai lần chồng nhau). */
+  kick(force = false): void {
+    if (!this.d.cfg.workerUrl || !this.d.cfg.syncKey) return
+    if (force) this.forceFetch = true
+    if (this.kickTimer) return
+    this.kickTimer = setTimeout(() => {
+      this.kickTimer = null
+      void this.syncNow().catch(() => undefined)
+    }, 300)
+    this.kickTimer.unref()
+  }
+  private forceFetch = false
+
+  /** Worker báo rev bản Telegram của nó (kèm mỗi lần kéo bù). */
+  onPull(data: { tg_rev?: unknown }): void {
+    const r = data.tg_rev
+    if (typeof r === 'number' && Number.isInteger(r) && r >= 0) this.remoteRev = r
+    const fresh = this.meta('tg_target') !== this.target()
+    if (fresh || this.meta('tg_dirty') === '1' || this.remoteRev > Number(this.meta('tg_rev') ?? '0')) this.kick()
+  }
+
+  private headers(): Record<string, string> {
+    const { cfg } = this.d
+    return { authorization: `Bearer ${cfg.syncKey}`, 'content-type': 'application/json', ...(cfg.serverId ? { 'x-ocean-server': cfg.serverId } : {}) }
+  }
+
+  /** Một lượt đồng bộ: có sửa tại chỗ (hoặc Worker mới) thì gửi lên để Worker gộp; ngược lại tải bản mới hơn về. */
+  syncNow(): Promise<boolean> {
+    const p = this.chain.then(() => this.doSync())
+    this.chain = p.catch(() => undefined)
+    return p
+  }
+
+  private async doSync(): Promise<boolean> {
+    const { cfg, log } = this.d
+    if (!cfg.workerUrl || !cfg.syncKey) return false
+    const target = this.target()
+    // Đổi sang Worker/Server ID khác (dán mã kết nối mới): coi như chưa đồng bộ lần nào, gửi bản đang có lên để gộp.
+    if (this.meta('tg_target') !== target) {
+      this.setMeta('tg_rev', '0')
+      const d = this.doc()
+      if (d.bots.length + d.chats.length > 0) this.setMeta('tg_dirty', '1')
+    }
+    const dirty = this.meta('tg_dirty') === '1'
+    const rev = Number(this.meta('tg_rev') ?? '0')
+    const force = this.forceFetch
+    this.forceFetch = false
+    if (!dirty && !force && this.remoteRev <= rev && this.meta('tg_target') === target) return true
+    const sent = this.doc()
+    try {
+      const res = await this.f(`${cfg.workerUrl}/api/telegram`, {
+        method: dirty ? 'PUT' : 'GET',
+        headers: this.headers(),
+        ...(dirty ? { body: JSON.stringify({ base_rev: rev, doc: sent }) } : {}),
+        signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+      })
+      if (!res.ok) {
+        await res.body?.cancel()
+        throw new Error(res.status === 404 ? 'Worker chưa có tính năng Telegram (cập nhật Worker)' : res.status === 503 ? 'Worker chưa đặt SYNC_KEY' : `HTTP ${res.status}`)
+      }
+      const j = (await res.json()) as { rev?: unknown; doc?: unknown }
+      const newRev = typeof j.rev === 'number' && Number.isInteger(j.rev) && j.rev >= 0 ? j.rev : null
+      if (newRev === null) throw new Error('Worker trả dữ liệu không đọc được')
+      const remote = sanitizeTgDoc(j.doc)
+      this.tx(() => {
+        // Trong lúc chờ Worker người dùng có thể vừa sửa tiếp: gộp phần sửa mới vào bản Worker trả về, phần đó còn chờ gửi.
+        const local = this.doc()
+        const merged = mergeTgDocs(remote, local, this.now)
+        const stillDirty = !sameTgDoc(merged, remote, this.now) && !sameTgDoc(local, sent, this.now)
+        this.replaceDoc(stillDirty ? merged : remote)
+        this.setMeta('tg_rev', String(newRev))
+        this.setMeta('tg_dirty', stillDirty ? '1' : '0')
+        this.setMeta('tg_target', target)
+        this.setMeta('tg_sync_at', String(this.now))
+        this.setMeta('tg_sync_error', '')
+      })
+      this.remoteRev = Math.max(this.remoteRev, newRev)
+      log.info(`telegram: đã đồng bộ với Worker (rev ${newRev}${dirty ? ', đã gửi thay đổi trên VPS' : ''})`)
+      if (this.meta('tg_dirty') === '1') this.kick()
+      return true
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e).slice(0, 160)
+      this.setMeta('tg_sync_error', (e as Error)?.name === 'TimeoutError' ? 'Worker không trả lời (timeout)' : msg)
+      log.warn(`telegram: đồng bộ với Worker lỗi: ${msg} (thử lại ở lần kéo bù sau)`)
+      return false
+    }
+  }
+
+  /** Thay toàn bộ bằng `doc` (bản Worker đã gộp), giữ lại kết quả Kiểm tra của những bản ghi không đổi bot/token/chat ID. */
+  private replaceDoc(doc: TgDoc): void {
+    const keepBots = new Set<string>()
+    for (const b of doc.bots) {
+      keepBots.add(b.id)
+      const ex = this.db.prepare('SELECT * FROM tg_bots WHERE id = ?').get(b.id) as BotRow | undefined
+      if (b.deleted) {
+        if (ex) this.db.prepare("UPDATE tg_bots SET deleted = 1, name = '', token = '', username = NULL, check_json = NULL, updated = ? WHERE id = ?").run(b.updated, b.id)
+        else this.db.prepare("INSERT INTO tg_bots (id, name, token, updated, deleted) VALUES (?, '', '', ?, 1)").run(b.id, b.updated)
+        continue
+      }
+      if (!ex) this.db.prepare('INSERT INTO tg_bots (id, name, token, bot_user_id, updated) VALUES (?,?,?,?,?)').run(b.id, b.name, b.token, botIdOfToken(b.token), b.updated)
+      else if (ex.token !== b.token || ex.deleted)
+        this.db.prepare('UPDATE tg_bots SET name = ?, token = ?, updated = ?, deleted = 0, username = NULL, bot_user_id = ?, check_at = 0, check_json = NULL WHERE id = ?').run(b.name, b.token, b.updated, botIdOfToken(b.token), b.id)
+      else this.db.prepare('UPDATE tg_bots SET name = ?, updated = ? WHERE id = ?').run(b.name, b.updated, b.id)
+    }
+    // Chat: tombstone trước (giải phóng chat_id), rồi chat sống (tránh vướng chỉ mục UNIQUE khi hai chat đổi chỗ chat ID cho nhau).
+    const keepChats = new Set(doc.chats.map((c) => c.id))
+    this.db.prepare('UPDATE tg_chats SET deleted = 2 WHERE deleted = 0').run()
+    for (const c of doc.chats) {
+      const ex = this.db.prepare('SELECT * FROM tg_chats WHERE id = ?').get(c.id) as ChatRow | undefined
+      if (c.deleted) {
+        if (ex) this.db.prepare("UPDATE tg_chats SET deleted = 1, name = '', chat_id = '', bot = NULL, check_json = NULL, updated = ? WHERE id = ?").run(c.updated, c.id)
+        else this.db.prepare("INSERT INTO tg_chats (id, name, chat_id, updated, deleted) VALUES (?, '', '', ?, 1)").run(c.id, c.updated)
+        continue
+      }
+      if (!ex) {
+        this.db.prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, updated) VALUES (?,?,?,?,?,?,?)').run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated)
+      } else {
+        const reset = ex.chat_id !== c.chat_id || ex.bot !== c.bot || ex.deleted === 1
+        this.db
+          .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
+          .run(c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, c.id)
+      }
+    }
+    // Bản ghi Worker không còn nhắc tới (tombstone đã hết hạn ở Worker): xóa hẳn.
+    for (const r of this.db.prepare('SELECT id FROM tg_chats').all() as { id: string }[]) if (!keepChats.has(r.id)) this.db.prepare('DELETE FROM tg_chats WHERE id = ?').run(r.id)
+    for (const r of this.db.prepare('SELECT id FROM tg_bots').all() as { id: string }[]) if (!keepBots.has(r.id)) this.db.prepare('DELETE FROM tg_bots WHERE id = ?').run(r.id)
+  }
+
+  // ------------------------------------------------------------------ HTTP
+
+  /**
+   * /api/tg/... cho trang Cài đặt (chỉ từ chính VPS) và /api/tg/notify cho Worker (ký HMAC như /api/switch).
+   * Trả true nếu đã xử lý yêu cầu.
+   */
+  async http(req: IncomingMessage, res: ServerResponse, p: string, h: TgHttpHelpers): Promise<boolean> {
+    if (p !== '/api/tg' && !p.startsWith('/api/tg/')) return false
+    const m = req.method ?? 'GET'
+    const send = (r: TgResult) => (r.ok ? h.json(res, 200, r) : h.json(res, r.status, { ok: false, error: r.error }))
+
+    if (p === '/api/tg/notify') {
+      const { cfg } = this.d
+      if (m !== 'POST') return h.json(res, 405, { error: 'method_not_allowed' }), true
+      if (!cfg.syncKey) return h.json(res, 503, { error: 'worker_disabled' }), true
+      let body: string
+      try {
+        body = await h.readBody(req, 1024)
+      } catch {
+        return h.json(res, 413, { error: 'too_large' }), true
+      }
+      const ts = Number(req.headers['x-ocean-ts'])
+      const sig = String(req.headers['x-ocean-sig'] ?? '')
+      if (!Number.isInteger(ts) || Math.abs(this.now - ts) > SKEW_SEC) return h.json(res, 401, { error: 'bad_time' }), true
+      if (!safeEqual(sig, await signBody(cfg.syncKey, ts, body))) return h.json(res, 401, { error: 'bad_sig' }), true
+      let rev = 0
+      try {
+        const j = JSON.parse(body) as { rev?: unknown }
+        if (typeof j.rev === 'number' && Number.isInteger(j.rev) && j.rev >= 0) rev = j.rev
+      } catch {
+        return h.json(res, 400, { error: 'bad_json' }), true
+      }
+      this.remoteRev = Math.max(this.remoteRev, rev)
+      this.kick(true)
+      return h.json(res, 200, { ok: true }), true
+    }
+
+    if (!h.local) return h.json(res, 403, { error: 'local_only' }), true
+    if (m !== 'GET' && (req.headers['x-ocean-setup'] !== '1' || !String(req.headers['content-type'] ?? '').startsWith('application/json'))) {
+      return h.json(res, 400, { error: 'bad_request' }), true
+    }
+    let body: Record<string, unknown> = {}
+    if (m === 'POST' || m === 'PATCH') {
+      try {
+        const t = await h.readBody(req, 4096)
+        const v: unknown = t.trim() === '' ? {} : JSON.parse(t)
+        if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('x')
+        body = v as Record<string, unknown>
+      } catch {
+        return h.json(res, 400, { ok: false, error: 'Dữ liệu gửi lên không đọc được.' }), true
+      }
+    }
+    const parts = p.split('/').filter(Boolean) // ['api','tg','bots',':id','check']
+    const kind = parts[2]
+    const id = parts[3]
+    const act = parts[4]
+    if (parts.length > 5 || (id !== undefined && !TG_ID_RE.test(id))) return h.json(res, 404, { error: 'not_found' }), true
+
+    if (parts.length === 2 && m === 'GET') return h.json(res, 200, this.view()), true
+    if (kind === 'sync' && parts.length === 3 && m === 'POST') {
+      this.kick(true)
+      return h.json(res, 200, { ok: true, sync: this.syncView() }), true
+    }
+    if (kind === 'bots') {
+      if (id === undefined && m === 'POST') return send(this.createBot(body)), true
+      if (id !== undefined && act === undefined && m === 'PATCH') return send(this.updateBot(id, body)), true
+      if (id !== undefined && act === undefined && m === 'DELETE') return send(this.deleteBot(id)), true
+      if (id !== undefined && act === 'check' && m === 'POST') return send(await this.checkBot(id)), true
+    }
+    if (kind === 'chats') {
+      if (id === undefined && m === 'POST') return send(this.createChat(body)), true
+      if (id !== undefined && act === undefined && m === 'PATCH') return send(this.updateChat(id, body)), true
+      if (id !== undefined && act === undefined && m === 'DELETE') return send(this.deleteChat(id)), true
+      if (id !== undefined && act === 'check' && m === 'POST') return send(await this.checkChat(id)), true
+    }
+    return h.json(res, 404, { error: 'not_found' }), true
+  }
+
+  stop(): void {
+    if (this.kickTimer) clearTimeout(this.kickTimer)
+    this.kickTimer = null
+  }
+}

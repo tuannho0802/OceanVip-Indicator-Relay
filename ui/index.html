@@ -6,6 +6,7 @@
 <title>OCEAN Relay</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🌊%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/telegram.css">
 </head>
 <body>
 <header>
@@ -68,6 +69,10 @@
       <label for="fTfs">Chỉ nhận tín hiệu ở các khung giờ</label>
       <input id="fTfs" type="text" autocomplete="off" spellcheck="false" placeholder="mặc định của bộ cài (M3, M5, M15, H1)">
       <p class="hint">Ví dụ M5,M15. Ghi ALL để nhận mọi khung giờ. Để trống = mặc định của bộ cài.</p>
+      <label for="fSyms">Chỉ nhận tín hiệu của các symbol (theo từng tài khoản)</label>
+      <textarea id="fSyms" rows="3" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi symbol)&#10;ví dụ:&#10;900001: XAUUSD, USDJPY&#10;*: XAUUSD"></textarea>
+      <p class="hint">Mỗi dòng một tài khoản: <code>SỐ_TÀI_KHOẢN: XAUUSD, USDJPY</code>. Tín hiệu symbol khác (ví dụ EURUSD) bị bỏ qua và ghi <b>skipped_symbol</b>. Dòng <code>*: ...</code> áp cho mọi tài khoản không có dòng riêng; <code>ALL</code> = nhận mọi symbol. Gõ tên TradingView (XAUUSD) hay tên ở sàn sau khi đổi tên (GOLD) đều được, không phân biệt hoa/thường. Để trống = nhận mọi symbol. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
+      <p class="hint" id="symsRemote" hidden></p>
       <label for="fRet">Tự xóa tín hiệu đã xong sau (ngày)</label>
       <input id="fRet" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 7">
       <p class="hint">Mỗi ngày một lần (lúc 03:00 giờ VPS) Server xóa tín hiệu cũ hơn số ngày này, giống Worker. Ghi 0 để không tự xóa. Tín hiệu còn hạn giao cho EA không bao giờ bị xóa. Muốn xóa ngay: dùng nút ở danh sách Tín hiệu (chỉ hiện khi mở từ chính VPS). Để trống = mặc định.</p>
@@ -107,9 +112,34 @@
           <pre class="cmd"><code id="mt4Del">netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=80</code></pre><button class="btn ghost sm" data-copy="mt4Del" type="button">Chép</button></p>
       </details>
     </section>
+
+    <section class="card tg" id="tgCard">
+      <h2>4 · Telegram: bot và nhóm nhận tín hiệu</h2>
+      <p class="hint">Lưu token bot và chat ID một lần, đặt tên để dễ nhận ra, rồi chọn bot cho từng nhóm. Một bot dùng được cho nhiều nhóm, mỗi nhóm chỉ có một bot. Nút <b>Kiểm tra</b> chỉ đọc thông tin từ Telegram (bot đã ở trong nhóm chưa, có quyền gửi tin chưa), không gửi tin nhắn nào.</p>
+      <p class="hint" id="tgSync" role="status" aria-live="polite"></p>
+      <h3 class="tg-h">Bot</h3>
+      <div id="tgBots"></div>
+      <form class="tg-add" id="tgBotForm" autocomplete="off">
+        <input id="tgBotName" type="text" maxlength="60" spellcheck="false" placeholder="Tên bot (ví dụ: Bot tín hiệu VIP)" aria-label="Tên bot">
+        <span class="tg-slot" id="tgBotTokenSlot"></span>
+        <button class="btn primary sm" type="submit">Lưu bot</button>
+      </form>
+      <h3 class="tg-h">Nhóm / kênh</h3>
+      <div id="tgChats"></div>
+      <form class="tg-add" id="tgChatForm" autocomplete="off">
+        <input id="tgChatName" type="text" maxlength="60" spellcheck="false" placeholder="Tên nhóm (ví dụ: Nhóm VIP XAUUSD)" aria-label="Tên nhóm">
+        <input id="tgChatId" type="text" maxlength="64" spellcheck="false" placeholder="Chat ID: -100… hoặc @tên_kênh" aria-label="Chat ID">
+        <select id="tgChatBot" aria-label="Bot của nhóm"></select>
+        <label class="tg-inl"><input id="tgChatReply" type="checkbox" checked> Trả lời tin cũ</label>
+        <button class="btn primary sm" type="submit">Thêm nhóm</button>
+      </form>
+      <p class="hint">Lấy chat ID: thêm bot vào nhóm trước (kênh: thêm bot làm quản trị và bật quyền Đăng bài). Mở nhóm trên web.telegram.org/a, chat ID là phần sau dấu # trên thanh địa chỉ (supergroup và kênh có dạng -100…). Kênh công khai có thể nhập @tên_kênh. Ghi sai thì nút Kiểm tra sẽ báo. Nhóm thường được nâng lên supergroup thì đổi chat ID: bấm Kiểm tra là tự cập nhật.</p>
+      <div class="msg sm" id="tgMsg" role="status" aria-live="polite"></div>
+    </section>
   </div>
 </main>
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
+<script src="/telegram.js"></script>
 </body>
 </html>

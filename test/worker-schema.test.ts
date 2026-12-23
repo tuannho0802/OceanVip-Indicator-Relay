@@ -37,8 +37,11 @@ describe('schema.sql và migrations phải dựng ra cùng một cơ sở dữ l
   })
 
   it('0001 và 0002 chạy lại nhiều lần vẫn an toàn (D1 tạo bằng cách cũ nạp schema.sql chưa có bảng theo dõi migration)', () => {
+    // Migration có ALTER TABLE (0003, 0007...) chỉ chạy đúng một lần (wrangler theo dõi tệp đã áp), nên không nằm trong phép thử chạy lại.
+    const rerunnable = migrations.filter((m) => !/ALTER\s+TABLE/i.test(sql(m)))
+    expect(rerunnable).toContain(migrations[0])
     const db = new DatabaseSync(':memory:')
-    for (const f of migrations.filter((m) => !m.startsWith('0003'))) db.exec(sql(f))
-    for (const f of migrations.filter((m) => !m.startsWith('0003'))) expect(() => db.exec(sql(f))).not.toThrow()
+    for (const f of rerunnable) db.exec(sql(f))
+    for (const f of rerunnable) expect(() => db.exec(sql(f))).not.toThrow()
   })
 })

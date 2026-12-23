@@ -1,4 +1,5 @@
 import { SECURITY, html } from './http'
+import { TG_JS } from './ui-telegram'
 
 /**
  * Trang quản lý của Worker (một trang, JS thuần, không thư viện) và trang hướng dẫn /help.
@@ -229,7 +230,7 @@ const CLIENT_JS = String.raw`
 
   function dashView() {
     var admin = S.user.role === 'admin'
-    var tabs = [['conn', 'Kết nối'], ['ea', 'Bật/tắt EA'], ['sigs', 'Tín hiệu'], ['guide', 'Hướng dẫn']]
+    var tabs = [['conn', 'Kết nối'], ['ea', 'Bật/tắt EA'], ['tg', 'Telegram'], ['sigs', 'Tín hiệu'], ['guide', 'Hướng dẫn']]
     if (admin) tabs.splice(1, 0, ['users', 'Người dùng'])
     tabs.push(['acct', 'Tài khoản'])
     var wrap = h('div', null,
@@ -244,6 +245,7 @@ const CLIENT_JS = String.raw`
     if (S.secret) add(wrap, secretBox())
     if (S.tab === 'conn') add(wrap, connView())
     else if (S.tab === 'ea') add(wrap, eaView())
+    else if (S.tab === 'tg') add(wrap, tgView())
     else if (S.tab === 'users' && admin) add(wrap, usersView())
     else if (S.tab === 'sigs') add(wrap, sigsView())
     else if (S.tab === 'acct') add(wrap, passwordCard(false))
@@ -433,10 +435,28 @@ const CLIENT_JS = String.raw`
       h('span', { class: 'badge ' + (a.enabled ? 'ok' : 'bad'), text: a.enabled ? 'ĐANG BẬT' : 'ĐANG TẮT' }),
       a.applied ? null : h('span', { class: 'badge warn', text: 'Đang chờ VPS áp dụng' }),
       eaParamsBadge(a.params),
+      eaSymbolsBadge(a.symbols),
       h('span', { class: 'grow' }),
       h('button', { 'data-act': 'eaParams', 'data-server': s.id, 'data-login': a.login, text: open ? 'Đóng input' : 'Tuỳ chỉnh input' }),
       h('button', { class: a.enabled ? 'dng' : 'pri', 'data-act': 'eaToggle', 'data-server': s.id, 'data-login': a.login, 'data-v': a.enabled ? '0' : '1', disabled: s.locked ? true : null, text: a.enabled ? 'Tắt' : 'Bật' }))
-    return h('div', null, row, open ? eaParamsPanel(s, S.pp.d) : null)
+    return h('div', null, row, open ? eaSymbolsBox(s, S.pp.d) : null, open ? eaParamsPanel(s, S.pp.d) : null)
+  }
+  /** Lọc symbol của tài khoản: chỉ hiện khi đang lọc (ALL thì không cần nhắc). */
+  function eaSymbolsBadge(y) {
+    if (!y || y.effective === 'ALL') return null
+    return h('span', { class: 'badge', title: y.source === 'worker' ? 'Đặt trên Worker' : 'Đặt trong bản cài trên VPS', text: 'Symbol: ' + y.effective + (y.source === 'vps' ? ' (VPS)' : '') })
+  }
+  /** Ô lọc symbol nhận tín hiệu của một tài khoản: Worker đặt thì thắng bản cài trên VPS; để trống = theo bản cài. */
+  function eaSymbolsBox(s, d) {
+    var y = d.symbols || { worker: null, vps: null, effective: 'ALL', source: 'all' }
+    return h('form', { class: 'pp', 'data-form': 'eaSymbolsSave', 'data-server': s.id, 'data-login': d.login },
+      h('label', { class: 'lb', for: 'pp_symbols', text: 'Chỉ nhận tín hiệu của các symbol' }),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        h('input', { id: 'pp_symbols', name: 'symbols', class: 'mono', autocomplete: 'off', spellcheck: 'false', style: 'flex:1 1 220px', value: y.worker === null ? '' : y.worker, placeholder: y.vps !== null ? 'theo bản cài trên VPS: ' + y.vps : 'ALL (mọi symbol)' }),
+        h('button', { class: 'pri', type: 'submit', disabled: s.locked ? true : null, text: 'Lưu' }),
+        y.worker !== null ? h('button', { type: 'button', 'data-act': 'eaSymbolsClear', disabled: s.locked ? true : null, text: 'Bỏ đặt (theo VPS)' }) : null),
+      h('div', { class: 'pp-note', text: 'Ví dụ XAUUSD,USDJPY: chỉ 2 symbol này được giao cho EA, symbol khác (EURUSD...) bị bỏ qua và ghi skipped_symbol. ALL = nhận mọi symbol. Không phân biệt hoa/thường; gõ tên TradingView hay tên ở sàn (sau khi đổi tên) đều được. Để trống và Lưu = bỏ đặt trên Worker, VPS dùng bộ lọc của bản cài.' }),
+      h('div', { class: 'muted', style: 'margin-top:4px', text: 'Đang áp dụng: ' + y.effective + (y.source === 'worker' ? ' (đặt trên Worker)' : y.source === 'vps' ? ' (đặt trong bản cài trên VPS)' : ' (mặc định)') + (y.vps !== null && y.source === 'worker' ? ' · bản cài trên VPS đặt ' + y.vps + ' nhưng Worker thắng' : '') }))
   }
   /** Form tuỳ chỉnh input EA của một tài khoản: nhóm gập được, mỗi input một dòng (nhãn trái, ô nhập phải). Chỉ ô bạn đã chạm vào mới được gửi đi. */
   function eaParamsPanel(s, d) {
@@ -834,7 +854,7 @@ const CLIENT_JS = String.raw`
     var pp = S.pp
     return Promise.all([api('GET', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params'), api('GET', '/api/ea')]).then(function (r) {
       if (!S.pp || S.pp.server !== pp.server || S.pp.login !== pp.login) return
-      var editing = root.querySelector('form[data-form="eaParamsSave"] [data-touched]')
+      var editing = root.querySelector('form[data-form="eaParamsSave"] [data-touched], form[data-form="eaSymbolsSave"] input:focus')
       S.ea = r[1]
       if (!editing) S.pp.d = r[0]
       render()
@@ -853,12 +873,26 @@ const CLIENT_JS = String.raw`
       ;[3000, 10000, 30000, 90000].forEach(function (ms) { setTimeout(function () { if (S.user) reloadParams().catch(function () {}) }, ms) })
     })
   }
+  /** Gửi bộ lọc symbol của tài khoản đang mở (null = bỏ đặt trên Worker). VPS áp ngay khi nhận, không cần EA. */
+  function sendSymbols(symbols) {
+    if (!S.pp) return
+    var pp = S.pp
+    call('PUT', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params', { symbols: symbols }).then(function (r) {
+      if (!r) return
+      if (!r.changed) toast('Bộ lọc symbol không đổi')
+      else if (r.vps_applied) toast('Đã lưu. VPS đã nhận, đang lọc theo: ' + r.symbols.effective)
+      else toast('Đã lưu. VPS chưa nhận ngay (' + (r.push_error || 'chưa rõ lý do') + '): sẽ tự áp dụng khi VPS liên lạc lại với Worker.', true)
+      api('GET', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params').then(function (d) { if (S.pp) { S.pp.d = d; loadEa().then(render).catch(fail) } }).catch(fail)
+    })
+  }
   var acts = {
+    eaSymbolsClear: function () { sendSymbols(null) },
     tab: function (t) {
       S.tab = t.getAttribute('data-v')
       S.secret = null
       if (S.tab === 'sigs') loadSigs().then(render).catch(fail)
       else if (S.tab === 'ea') loadEa().then(render).catch(fail)
+      else if (S.tab === 'tg') tgReload()
       else if (S.tab === 'conn' || S.tab === 'users') refresh()
       render()
     },
@@ -994,6 +1028,10 @@ const CLIENT_JS = String.raw`
     }
   }
   var forms = {
+    eaSymbolsSave: function (f) {
+      var v = (f.querySelector('input[name="symbols"]') || { value: '' }).value.trim()
+      sendSymbols(v === '' ? null : v)
+    },
     retention: function (f) {
       var p = val(f, 'preset')
       var days = p === 'off' ? 0 : p === 'custom' ? Number(val(f, 'custom')) : Number(p)
@@ -1068,7 +1106,7 @@ const CLIENT_JS = String.raw`
       call('PATCH', '/api/users/' + f.getAttribute('data-id'), { max_servers: Number(val(f, 'max_servers')), max_hooks: Number(val(f, 'max_hooks')) }, 'Đã lưu hạn mức').then(function (r) { if (r) refresh() })
     }
   }
-
+${TG_JS}
   root.addEventListener('click', function (ev) {
     var el = ev.target
     if (el.hasAttribute && el.hasAttribute('data-sel') && el.select) el.select()

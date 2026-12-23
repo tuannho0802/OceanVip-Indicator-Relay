@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { type ParamValues, type ParamsItem, parseValuesJson, pickSetup } from '../shared/params'
 import { LOGIN_RE, MAX_ACCOUNTS, type AccountReport, type SwitchItem } from '../shared/switch'
+import { type SymbolList, parseSymbolsJson } from '../shared/symbols'
 import type { Parsed } from '../shared/parse'
 
 // Vite (Vitest) bỏ tiền tố `node:` của sqlite nên nạp qua require.
@@ -70,6 +71,8 @@ export type ParamsRow = {
   /** rev mà EA báo đã áp (EA gửi `prev=` mỗi nhịp ping). */
   ea_rev: number
   updated: number
+  /** JSON bộ lọc symbol Worker đặt (`[]` = ALL); NULL = Worker chưa đặt (dùng bộ lọc của bản cài). */
+  symbols: string | null
 }
 
 /** Yêu cầu xóa tín hiệu: cũ hơn N ngày, hoặc tất cả tín hiệu đã xong. */
@@ -124,6 +127,8 @@ const MIGRATIONS: string[] = [
      ea_rev INTEGER NOT NULL DEFAULT 0,
      updated INTEGER NOT NULL DEFAULT 0
    );`,
+  // 6: bộ lọc symbol theo tài khoản MT do Worker đặt (đi cùng bộ input từ xa, cùng rev); NULL = Worker chưa đặt
+  `ALTER TABLE params ADD COLUMN symbols TEXT;`,
 ]
 
 /** Phiên bản schema hiện tại = số migration. Test dùng hằng này để khỏi phải sửa tay mỗi lần thêm migration. */
@@ -259,8 +264,15 @@ export class Store {
     return this.db.prepare('SELECT * FROM terminals WHERE tid = ?').get(t.tid) as TerminalRow
   }
 
-  terminals(): TerminalRow[] {
-    return this.db.prepare('SELECT * FROM terminals ORDER BY last_seen DESC').all() as TerminalRow[]
+  /**
+   * Danh sách terminal theo thứ tự CỐ ĐỊNH: terminal kết nối lần đầu trước đứng trước (first_seen), hòa thì theo tid.
+   * Trước đây xếp theo last_seen DESC: mỗi lần EA ping (khoảng mỗi giây) hoặc rớt rồi nối lại Gateway, terminal đó
+   * nhảy lên đầu, làm các thẻ trên giao diện đổi chỗ liên tục. `rid` (rowid) là khóa ổn định cho giao diện.
+   */
+  terminals(): (TerminalRow & { rid: number })[] {
+    return this.db
+      .prepare('SELECT rowid AS rid, * FROM terminals ORDER BY first_seen ASC, tid ASC')
+      .all() as (TerminalRow & { rid: number })[]
   }
 
   /** Tín hiệu chưa giao cho terminal, còn trong hạn, theo thứ tự cũ → mới. */
@@ -350,11 +362,26 @@ export class Store {
     if (ex && it.rev <= ex.rev) return false
     this.db
       .prepare(
-        `INSERT INTO params (login, rev, vals, ea_rev, updated) VALUES (?,?,?,0,?)
-         ON CONFLICT(login) DO UPDATE SET rev = excluded.rev, vals = excluded.vals, updated = excluded.updated`,
+        `INSERT INTO params (login, rev, vals, ea_rev, updated, symbols) VALUES (?,?,?,0,?,?)
+         ON CONFLICT(login) DO UPDATE SET rev = excluded.rev, vals = excluded.vals, updated = excluded.updated, symbols = excluded.symbols`,
       )
-      .run(it.login, it.rev, JSON.stringify(it.values), now)
+      .run(it.login, it.rev, JSON.stringify(it.values), now, it.symbols === null || it.symbols === undefined ? null : JSON.stringify(it.symbols))
     return true
+  }
+
+  /** Bộ lọc symbol Worker đặt cho tài khoản này (`[]` = ALL); null = Worker chưa đặt. */
+  remoteSymbols(login: string | null | undefined): SymbolList | null {
+    return parseSymbolsJson(this.getParams(login)?.symbols)
+  }
+
+  /** Mọi bộ lọc symbol Worker đang đặt (để trang Cài đặt trên VPS hiện "tài khoản này do Worker đặt"). */
+  allRemoteSymbols(): Record<string, SymbolList> {
+    const out: Record<string, SymbolList> = {}
+    for (const r of this.db.prepare('SELECT login, symbols FROM params WHERE symbols IS NOT NULL ORDER BY login LIMIT 200').all() as { login: string; symbols: string }[]) {
+      const l = parseSymbolsJson(r.symbols)
+      if (l) out[r.login] = l
+    }
+    return out
   }
 
   /** EA báo đã áp bộ ghi đè rev N. Trả true nếu số này vừa đổi (để báo Worker ngay). Chưa có dòng và EA báo 0 thì không làm gì. */
@@ -394,7 +421,7 @@ export class Store {
   }
 
   /** Danh sách tài khoản MT (mới thấy gần nhất trước) kèm công tắc hiện có, để báo lên Worker. `allowed` rỗng = không lọc. */
-  accountReports(allowed: string[]): AccountReport[] {
+  accountReports(allowed: string[], localSymbols?: (login: string) => SymbolList | null): AccountReport[] {
     const rows = this.db
       .prepare('SELECT login, MAX(server) AS broker FROM terminals WHERE login IS NOT NULL GROUP BY login ORDER BY MAX(last_seen) DESC')
       .all() as { login: string; broker: string | null }[]
@@ -408,6 +435,8 @@ export class Store {
       const rep: AccountReport = { login: r.login, broker: r.broker, enabled: sw ? sw.enabled === 1 : true, rev: sw?.rev ?? 0, params_rev: pr?.rev ?? 0, ea_rev: pr?.ea_rev ?? 0 }
       const setup = this.setupOf(r.login)
       if (Object.keys(setup).length > 0) rep.setup = setup
+      const ls = localSymbols?.(r.login)
+      if (ls) rep.vps_symbols = ls
       out.push(rep)
     }
     return out

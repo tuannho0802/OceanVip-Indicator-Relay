@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT, isGwPort } from '../shared/defaults'
+import { type SymbolFilterMap, parseSymbolFilterMap } from '../shared/symbols'
 import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS } from './retention'
 
 /**
@@ -18,13 +19,18 @@ export type Settings = {
   symbolMap?: Record<string, string>
   /** Khung giờ được phép; [] = mọi khung giờ. */
   tfs?: string[]
+  /**
+   * Lọc symbol theo tài khoản MT: { login | '*': danh sách } ([] = ALL). Vắng = nhận mọi symbol.
+   * Worker đặt cho tài khoản nào thì Worker thắng (xem src/shared/symbols.ts).
+   */
+  symbolFilter?: SymbolFilterMap
   /** Cổng cục bộ của Gateway (EA nối tới). Gateway tự đổi theo trong vài giây; EA/MT5 thì người dùng sửa theo (trang Cài đặt hướng dẫn). */
   gatewayPort?: number
   /** Tự xóa tín hiệu đã xong cũ hơn số ngày này; 0 = không tự xóa. */
   retentionDays?: number
 }
 
-export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'gatewayPort', 'retentionDays'] as const
+export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays'] as const
 
 export const settingsPath = (dataDir: string): string => path.join(dataDir, 'settings.json')
 
@@ -132,6 +138,16 @@ export function normalizeSettings(input: unknown): Normalized {
         if (bad !== undefined) return { ok: false, error: `Khung giờ "${bad.slice(0, 10)}" không hợp lệ (ví dụ M3, M5, M15, H1, H4, D1).` }
         value.tfs = [...new Set(t)]
       }
+    }
+  }
+  if ('symbolFilter' in input) {
+    const v = input.symbolFilter
+    if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('symbolFilter')
+    else {
+      const r = parseSymbolFilterMap(v)
+      if (!r.ok) return { ok: false, error: r.error }
+      if (Object.keys(r.value).length === 0) remove.push('symbolFilter')
+      else value.symbolFilter = r.value
     }
   }
   if ('gatewayPort' in input) {

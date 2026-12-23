@@ -19,38 +19,69 @@ function signalCard(s,now){
 const ON=v=>v==='1'||v==='true';
 const SETUP_LABELS=[['InpAllowTrading','Đánh lệnh (công tắc tổng)','b'],['InpLotPerOrder','Lot mỗi lệnh'],['InpMaxTotalLots','Tổng lot tối đa'],['InpTP3Only','Chỉ 1 lệnh TP3','b'],['InpMaxAgeSec','Bỏ tín hiệu cũ hơn (s)'],['InpMaxDevPips','Sai số giá cho phép (pip)'],['InpMaxDevPoints','Sai số giá cho phép (point)'],['InpSlippagePts','Trượt giá tối đa (point)'],['InpCloseBadFill','Đóng lệnh khớp lệch','b'],['InpRetrySec','Thử lại mỗi (s)'],['InpRetryMaxSec','Thử lại tối đa (s)'],['InpMakeupEnable','Bù lệnh','b'],['InpMakeupExpirySec','Hạn bù / lệnh chờ (s)'],['InpBEEnable','BreakEven','b'],['InpBETrigger','Kích hoạt BreakEven',v=>'Sau TP'+v],['InpBEOffset','Khoảng cách BE (N)'],['InpBEUnit','Đơn vị N',v=>v==='1'?'pip':'giá'],['InpBELockProfit','BE khóa lãi','b'],['InpUsePauseFilter','Lọc giờ ngừng vào lệnh','b'],['InpUseNewsFilter','Lọc tin mạnh','b'],['InpNewsBeforeMin','Ngừng trước tin (phút)'],['InpNewsAfterMin','Ngừng sau tin (phút)'],['InpMagic','Magic'],['InpComment','Comment']];
 const ORD_NAME={buylimit:'Buy Limit',buystop:'Buy Stop',selllimit:'Sell Limit',sellstop:'Sell Stop'};
+// --- Terminal MT5: lệnh mặc định THU GỌN, nhớ mở/gọn theo từng terminal (localStorage) ---
+const TUI_KEY='ocean.termui.v1';
+const tui=(()=>{try{const v=JSON.parse(localStorage.getItem(TUI_KEY)||'{}');return v&&typeof v==='object'?v:{}}catch{return {}}})();
+function tuiSave(){try{localStorage.setItem(TUI_KEY,JSON.stringify(tui))}catch{}}
+function tuiSet(key,part,open){const o=tui[key]||{};if(open)o[part]=1;else delete o[part];if(Object.keys(o).length)tui[key]=o;else delete tui[key];tuiSave()}
+function keepOpen(d,key,part){d.open=!!(tui[key]&&tui[key][part]);d.addEventListener('toggle',()=>tuiSet(key,part,d.open))}
+function fold(key,part,summary,body){const d=el('details','fold');d.dataset.part=part;const s=el('summary','fold-sum');s.append(...summary);d.append(s,body);keepOpen(d,key,part);return d}
+const fmtLot=v=>fmt(Math.round(v*100)/100);
+function posSummary(P){
+  const b=P.filter(p=>p.side==='buy').length,lots=P.reduce((a,p)=>a+(Number(p.volume)||0),0),pl=Math.round(P.reduce((a,p)=>a+(Number(p.profit)||0),0)*100)/100;
+  return [el('b','','Lệnh đang mở ('+P.length+')'),el('span','','Buy '+b+' / Sell '+(P.length-b)+' · '+fmtLot(lots)+' lot · P/L'),el('span',pl>=0?'pos-buy':'pos-sell',(pl>0?'+':'')+fmt(pl))]}
 function chip(label,on){return el('span','chip '+(on?'on':'off'),label+': '+(on?'BẬT':'TẮT'))}
-function setupBlock(t){
+function setupBlock(t,key){
   const S=t.setup,box=el('div','setup-box');
   if(!S){box.append(el('div','del','EA chưa báo cấu hình (EA đời cũ): cập nhật EA lên bản mới để xem Setup và dùng bù lệnh.'));return box}
   const trading=ON(S.InpAllowTrading);
   const chips=el('div','chips');chips.append(chip('Đánh lệnh',trading),chip('BreakEven',trading&&ON(S.InpBEEnable)),chip('Bù lệnh',trading&&ON(S.InpMakeupEnable)));
   if(S.InpTP3Only!==undefined)chips.append(chip('Chỉ TP3',ON(S.InpTP3Only)));
   box.append(chips);
-  const det=el('details','setup-det');det.append(el('summary','','Setup của terminal'));
+  const det=el('details','setup-det');det.append(el('summary','','Setup của terminal'));keepOpen(det,key,'setup');
   const tb=el('table');const known=new Set();
   for(const [k,label,f] of SETUP_LABELS){if(S[k]===undefined)continue;known.add(k);
     const v=f==='b'?(ON(S[k])?'BẬT':'TẮT'):typeof f==='function'?f(S[k]):S[k];
     const tr=el('tr');tr.append(el('td','',label),el('td','',v));tb.append(tr)}
   for(const k of Object.keys(S)){if(known.has(k))continue;const tr=el('tr');tr.append(el('td','',k),el('td','',S[k]));tb.append(tr)}
   det.append(tb);box.append(det);return box}
-function ordersBlock(t){
+function ordersBlock(t,key){
   const O=t.orders||[];const box=el('div','orders-box');
-  box.append(el('div','del','Lệnh chờ ('+O.length+')'+(O.length?'':': không có')));
-  if(!O.length)return box;
+  if(!O.length){box.append(el('div','del','Lệnh chờ (0): không có'));return box}
   const tb=el('table');const h=el('tr');for(const x of ['Ticket','Symbol','Loại','Lot','Giá','SL','TP','Hết hạn'])h.append(el('th','',x));tb.append(h);
   for(const o of O){const tr=el('tr');tr.append(el('td','',o.ticket),el('td','',o.symbol),el('td',o.type.startsWith('buy')?'pos-buy':'pos-sell',ORD_NAME[o.type]||o.type),el('td','',fmt(o.volume)),el('td','',fmt(o.price)),el('td','',fmt(o.sl)),el('td','',fmt(o.tp)),el('td','',o.expires==null?'–':o.expires+'s'));tb.append(tr)}
-  box.append(tb);return box}
+  const cnt={};for(const o of O){const n=ORD_NAME[o.type]||o.type;cnt[n]=(cnt[n]||0)+1}
+  const sum=[el('b','','Lệnh chờ ('+O.length+')'),el('span','',Object.entries(cnt).map(([n,c])=>c+' '+n).join(' · ')+' · '+fmtLot(O.reduce((a,o)=>a+(Number(o.volume)||0),0))+' lot')];
+  box.append(fold(key,'ord',sum,tb));return box}
 function termCard(t,now){
-  const c=el('div','card');const r=el('div','row');r.append(el('span','dot'+(t.online?' on':'')),el('b','',t.login?('#'+t.login):t.tid),el('span','tf',t.server||''),el('span','time',t.online?'online':'mất '+ago(now-t.last_seen)));c.append(r);
+  const key=t.key||t.tid;const c=el('div','card term'+(t.online?'':' off'));c.dataset.key=key;const r=el('div','row');r.append(el('span','dot'+(t.online?' on':'')),el('b','',t.login?('#'+t.login):t.tid),el('span','tf',t.server||''),el('span','time',t.online?'online':'mất '+ago(now-t.last_seen)));c.append(r);
   if(t.remote===false){const rc=el('div','chips');rc.append(chip('Nhận tín hiệu (bật/tắt từ xa)',false));c.append(rc)}
   if(t.remote_params){const rp=t.remote_params,rc=el('div','chips');rc.append(el('span','chip '+(rp.applied?'on':'off'),'Input do Worker đặt: '+rp.keys.length+' giá trị · '+(rp.applied?'EA đã áp':'chờ EA nhận')));c.append(rc);if(rp.keys.length)c.append(el('div','del','Đang ghi đè: '+rp.keys.join(', ')))}
   const m=el('div','metrics');for(const [k,v] of [['Balance',t.balance],['Equity',t.equity],['Margin',t.margin],['Free margin',t.free_margin]]){const d=el('div');d.append(el('small','',k),el('span','',fmt(v)));m.append(d)}c.append(m);
   const P=t.positions||[];if(P.length){const tb=el('table');const h=el('tr');for(const x of ['Ticket','Symbol','Loại','Lot','Giá mở','SL','TP','P/L'])h.append(el('th','',x));tb.append(h);
-    for(const p of P){const tr=el('tr');tr.append(el('td','',p.ticket),el('td','',p.symbol),el('td','pos-'+p.side,p.side),el('td','',fmt(p.volume)),el('td','',fmt(p.open)),el('td','',fmt(p.sl)),el('td','',fmt(p.tp)),el('td',p.profit>=0?'pos-buy':'pos-sell',fmt(p.profit)));tb.append(tr)}c.append(tb)}
+    for(const p of P){const tr=el('tr');tr.append(el('td','',p.ticket),el('td','',p.symbol),el('td','pos-'+p.side,p.side),el('td','',fmt(p.volume)),el('td','',fmt(p.open)),el('td','',fmt(p.sl)),el('td','',fmt(p.tp)),el('td',p.profit>=0?'pos-buy':'pos-sell',fmt(p.profit)));tb.append(tr)}c.append(fold(key,'pos',posSummary(P),tb))}
   else c.append(el('div','del','Không có lệnh đang mở'));
-  c.append(ordersBlock(t));c.append(setupBlock(t));
+  c.append(ordersBlock(t,key));c.append(setupBlock(t,key));
   c.append(el('div','del','EA '+(t.ea_ver||'?')));return c}
+// Cập nhật danh sách terminal TẠI CHỖ theo key ổn định: chỉ dựng lại thẻ có dữ liệu đổi, giữ thứ tự Server trả về,
+// giữ trạng thái mở/gọn và vị trí cuộn ngang của bảng (trước đây replaceChildren dựng lại toàn bộ mỗi 2 giây).
+const termNodes=new Map();
+function termSig(t,now){const {last_seen,...rest}=t;return JSON.stringify(rest)+'|'+(t.online?'':ago(Math.max(0,now-last_seen)))}
+function renderTerms(list,now){
+  const T=$('terms');
+  if(!list.length){termNodes.clear();T.replaceChildren(el('div','empty','Chưa có EA nào kết nối Gateway.'));return}
+  const seen=new Set();let i=0;
+  for(const t of list){
+    const key=t.key||t.tid;if(seen.has(key))continue;seen.add(key);
+    const sig=termSig(t,now);let it=termNodes.get(key);
+    if(!it||it.sig!==sig){
+      const node=termCard(t,now);
+      if(it&&it.node.parentNode===T){const sc=[...it.node.querySelectorAll('table')].map(x=>x.scrollLeft);it.node.replaceWith(node);node.querySelectorAll('table').forEach((x,j)=>{if(sc[j])x.scrollLeft=sc[j]})}
+      it={node,sig};termNodes.set(key,it)}
+    if(T.children[i]!==it.node)T.insertBefore(it.node,T.children[i]||null);i++}
+  for(const [k,it] of termNodes)if(!seen.has(k)){it.node.remove();termNodes.delete(k)}
+  while(T.children.length>i)T.lastChild.remove();
+  let pruned=false;for(const k of Object.keys(tui))if(!seen.has(k)){delete tui[k];pruned=true}if(pruned)tuiSave()}
 const ago2=s=>s==null?'chưa':ago(s)+' trước';
 async function poll(){
   try{
@@ -69,7 +100,7 @@ async function poll(){
       TP.className='pill '+(t.state==='ok'?'ok':t.state==='down'?'bad':'')}
     else TP.hidden=true;
     const S=$('signals');S.replaceChildren(...(d.signals.length?d.signals.map(s=>signalCard(s,d.now)):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')]));
-    const T=$('terms');T.replaceChildren(...(d.terminals.length?d.terminals.map(t=>termCard(t,d.now)):[el('div','empty','Chưa có EA nào kết nối Gateway.')]));
+    renderTerms(d.terminals,d.now);
     if(window.onData)window.onData(info,d);
   }catch{if(!document)return;$('conn').textContent='mất kết nối';$('conn').className='pill bad'}}
 setInterval(poll,2000);poll();

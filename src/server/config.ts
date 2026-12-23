@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SERVER_ID_RE, decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT } from '../shared/defaults'
+import type { SymbolFilterMap } from '../shared/symbols'
 import type { LogLevel } from './log'
 import { DEFAULT_RETENTION_DAYS, DEFAULT_RETENTION_HOUR, MAX_RETENTION_DAYS } from './retention'
 import { type Settings, overlayEnv, settingsPath } from './settings'
@@ -45,6 +46,8 @@ export type ServerConfig = {
   settingsFile: string
   /** Ánh xạ symbol đặt trên giao diện; Server gửi xuống Gateway. null = để Gateway dùng cấu hình của nó. */
   symbolMap: Record<string, string> | null
+  /** Lọc symbol theo tài khoản MT đặt trên trang Cài đặt (null = nhận mọi symbol); Worker đặt thì Worker thắng. */
+  symbolFilter?: SymbolFilterMap | null
   /** Khung giờ đặt trên giao diện ([] = tất cả); null = để Gateway dùng cấu hình của nó. */
   tfs: string[] | null
   /** Cổng cục bộ Gateway phải nghe (EA nối tới): trang Cài đặt thắng OCEAN_GW_PORT, mặc định 47860. Gateway hỏi Server và tự đổi theo. */
@@ -150,6 +153,7 @@ export function loadConfig(baseEnv: NodeJS.ProcessEnv = process.env, settings: S
     uiDir: env.OCEAN_UI_DIR ?? defaultUiDir(),
     settingsFile: settingsPath(dataDir),
     symbolMap: settings.symbolMap ?? null,
+    symbolFilter: settings.symbolFilter ?? null,
     tfs: settings.tfs ?? null,
     gatewayPort,
     gatewayPortSet: (env.OCEAN_GW_PORT ?? '').trim() !== '',

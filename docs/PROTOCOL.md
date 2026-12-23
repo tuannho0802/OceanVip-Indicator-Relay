@@ -16,6 +16,7 @@ OCEAN VIP by Duong | BUY ENTRY | XAUUSD | M3 | Entry: 4094.540 | SL: 4088.700 | 
 | `GET /api/pull` | Bearer SYNC_KEY | `{now, items:[{wid,age,raw}]}` chưa push (≤ 50, trong 1 giờ) |
 | `POST /api/ack` | Bearer SYNC_KEY | `{ids:[…]}` đánh dấu đã nhận |
 | `POST /api/tunnel` | Bearer SYNC_KEY | `{url}` địa chỉ VPS hoặc `{url:null}` |
+| `POST /api/tgpush/claim`, `/api/tgpush/done` | Bearer SYNC_KEY | VPS giữ chỗ trước khi gửi Telegram / báo `message_id` sau khi gửi ([TELEGRAM-PUSH.md](TELEGRAM-PUSH.md)) |
 | `GET /`, `/api/recent`, `/api/health` | công khai | Trang/JSON chỉ đọc |
 
 ## Server
@@ -36,7 +37,15 @@ Nhận: dòng đầu `OK`, tiếp theo:
 - `U|id|side|status|symbol|tf|entry|sl|tp|ageSec`
 - `R|0` (chỉ khi có): tài khoản này đang bị TẮT từ xa (Worker); Server không giao tín hiệu nào. Chỉ có 2 trường nên EA cũ bỏ qua (`nf < 3`). EA MT5 0.5.0 / MT4 0.4.0 hiện trạng thái trên biểu đồ.
 
-Kết quả ack của EA: `received`, `opened:N`, `trading_off`, `too_old`, `price_dev`, `bad_levels`, `bad_stops`, `no_symbol`, `max_lots`, `failed:<retcode>`. EA 0.3.0 thêm: `retry:D/N` (đang thử lại: D chân đã mở / N chân cần mở), `partial:D/N_<lý do>` (kết thúc thiếu chân; lý do là một mã ở trên hoặc `fill_dev`, `retry_timeout`, `no_connection`, `no_quote`), và các mã kết thúc khi không mở được chân nào (`no_connection`, `retry_timeout`, `fill_dev`...). Ack cùng id gửi lại thì **ghi đè** kết quả cũ ở Server (`retry:1/3` → `opened:3`). Gateway tách ack ở dấu `:` đầu tiên nên phần sau (`opened:3`, `failed:10031`) giữ nguyên. Gateway tự sinh `skipped_tf`, `bad_sig`. Server ghi `remote_off` cho tín hiệu bị chặn vì tài khoản đang TẮT từ xa.
+Kết quả ack của EA: `received`, `opened:N`, `trading_off`, `too_old`, `price_dev`, `bad_levels`, `bad_stops`, `no_symbol`, `max_lots`, `failed:<retcode>`. EA 0.3.0 thêm: `retry:D/N` (đang thử lại: D chân đã mở / N chân cần mở), `partial:D/N_<lý do>` (kết thúc thiếu chân; lý do là một mã ở trên hoặc `fill_dev`, `retry_timeout`, `no_connection`, `no_quote`), và các mã kết thúc khi không mở được chân nào (`no_connection`, `retry_timeout`, `fill_dev`...). Ack cùng id gửi lại thì **ghi đè** kết quả cũ ở Server (`retry:1/3` → `opened:3`). Gateway tách ack ở dấu `:` đầu tiên nên phần sau (`opened:3`, `failed:10031`) giữ nguyên. Gateway tự sinh `skipped_tf`, `bad_sig`. Server ghi `remote_off` cho tín hiệu bị chặn vì tài khoản đang TẮT từ xa, và `skipped_symbol` cho tín hiệu có symbol không nằm trong bộ lọc symbol của tài khoản.
+
+### Lọc symbol theo tài khoản MT
+- Mặc định **ALL** (nhận mọi symbol). Danh sách `XAUUSD,USDJPY` = chỉ giao 2 symbol này cho EA của tài khoản đó; symbol khác (EURUSD) được Server ghi `skipped_symbol` (hiện trên giao diện, không giao lại, kể cả bù lệnh) và không bao giờ tới Gateway/EA. Áp cho cả tín hiệu vào lệnh lẫn tín hiệu cập nhật (SL/TP hit).
+- So khớp không phân biệt hoa/thường, bỏ khoảng trắng và tiền tố sàn (`OANDA:XAUUSD` = `XAUUSD`). Tín hiệu được nhận nếu symbol **gốc TradingView** hoặc **tên sau ánh xạ** `symbolMap` (`XAUUSD=GOLD` → gõ `GOLD` cũng được) nằm trong danh sách.
+- Hai nơi đặt: trang Cài đặt trên VPS (`settings.json` → `symbolFilter`, mỗi dòng `SỐ_TÀI_KHOẢN: A,B`, dòng `*` cho mọi tài khoản không có dòng riêng) và Worker (tab Bật/tắt EA → Tuỳ chỉnh input → ô "Chỉ nhận tín hiệu của các symbol").
+- Thứ tự ưu tiên: **Worker** (nếu Worker đã đặt cho tài khoản, kể cả đặt `ALL`) > dòng riêng của bản cài > dòng `*` của bản cài > ALL. Worker "Bỏ đặt" = quay về bản cài.
+- Đồng bộ: đi chung kênh input EA từ xa. `PUT /api/ea/:server/accounts/:login/params` nhận thêm `symbols` (`"XAUUSD,USDJPY"` | mảng | `"ALL"` | `null` = bỏ đặt); đổi thật thì `rev + 1`, đẩy `POST /api/params` với `{login, rev, at, values, symbols?}` (vắng `symbols` = Worker không đặt), hụt thì kéo bù trong `/api/pull.params`. Server lưu ở cột `params.symbols` (schema v6). Server báo lại bộ lọc của bản cài trong `POST /api/accounts` (`vps_symbols`, chỉ để Worker hiển thị; D1 `account_params.vps_symbols`, migration `0007_symbol_filter.sql`).
+- `/api/state` thêm `terminals[].symbols = {list, source}` (`list` `[]` = ALL; `source` `worker` | `vps` | `all`).
 
 - `P|rev=N;InpX=giá trị;...` (chỉ khi có): bộ input ghi đè từ xa (Worker). Chỉ có 2 trường nên EA cũ bỏ qua. EA báo `prev=<rev đang áp>` trong ping; Server chỉ gửi khi rev của Server > `prev`. Khóa nằm ngoài `REMOTE_PARAMS` (`src/shared/params.ts`) không bao giờ đi qua đường này. EA MT5 0.6.0 / MT4 0.5.0.
 

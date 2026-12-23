@@ -6,12 +6,14 @@ import { MAKEUP_RESEND_SEC, isIncompleteResult, makeupWindow, sanitizeOrders, sa
 import { dedupeKey, parseAlert, riskReward } from '../shared/parse'
 import { type ParamsItem, paramsLine, sanitizeParamsItem } from '../shared/params'
 import { LOGIN_RE, type AccountReport, type SwitchItem, sanitizeSwitchItem } from '../shared/switch'
+import { type EffectiveSymbols, effectiveSymbols, formatSymbolList, localSymbolsFor, symbolAllowed } from '../shared/symbols'
 import { APP_VERSION, type ServerConfig } from './config'
 import { type PurgeSpec, type SignalRow, Store } from './db'
 import { type Logger, nullLogger } from './log'
 import { FailLimiter } from './ratelimit'
 import { MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
 import type { SetupController } from './setup'
+import { TgService } from './telegram'
 import type { TunnelStatus } from './tunnel'
 import type { IngestResult, WorkerItem } from './worker-sync'
 
@@ -107,6 +109,10 @@ export type AppDeps = {
   onSwitched?: () => void
   /** Worker vừa đẩy bộ input mới (đã áp), hoặc EA vừa báo đã áp rev mới: báo lại Worker ngay (trạng thái "đã áp"). */
   onParamsChanged?: () => void
+  /** Chỉ để test: thay bộ gọi Telegram/Worker của phần Telegram. */
+  telegramFetch?: typeof fetch
+  /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
+  onSignal?: (id: number) => void
 }
 
 export type App = {
@@ -120,6 +126,8 @@ export type App = {
   accountReports: () => AccountReport[]
   /** Áp các bộ input EA do Worker gửi (kéo bù). Trả true nếu có thay đổi. */
   applyParams: (items: ParamsItem[]) => boolean
+  /** Bot + nhóm Telegram (lưu, gán, kiểm tra, đồng bộ với Worker). */
+  telegram: TgService
   close: () => void
 }
 
@@ -149,6 +157,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   const fails = new FailLimiter(20, 300)
   /** Gateway báo về qua /api/gw/config: lúc báo, cổng đang nghe thật (0 = chưa nghe được) và lỗi nếu có. Chỉ để trang Cài đặt hiển thị. */
   const gwLink = { at: 0, port: 0, error: '' }
+  const telegram = new TgService(store.db, { cfg, clock, log, fetchFn: deps.telegramFetch })
 
   /** Một đường duy nhất để một body alert thành một dòng tín hiệu, dù đến từ webhook trực tiếp hay từ Worker. */
   const ingest = (raw: string, now: number, ext?: { wid: number; receivedAt: number }) => {
@@ -159,6 +168,13 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     if ('duplicateOf' in r) log.info(`${via}: trùng tín hiệu #${r.duplicateOf}`)
     else if (parsed.kind === 'unknown') log.warn(`${via}: không đọc được body (${parsed.reason}) -> lưu #${r.id}`)
     else log.info(`${via}: nhận ${parsed.kind} #${r.id} ${parsed.symbol} ${parsed.tf}`)
+    if (!('duplicateOf' in r) && parsed.kind !== 'unknown') {
+      try {
+        deps.onSignal?.(r.id)
+      } catch (e) {
+        log.error(`telegram: ${String(e).slice(0, 160)}`)
+      }
+    }
     return { r, parsed }
   }
 
@@ -181,7 +197,9 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     }
     return changed
   }
-  const accountReports = (): AccountReport[] => store.accountReports(cfg.accounts)
+  const accountReports = (): AccountReport[] => store.accountReports(cfg.accounts, (l) => localSymbolsFor(cfg.symbolFilter, l))
+  /** Bộ lọc symbol đang có hiệu lực cho một tài khoản: Worker đặt thì Worker thắng, không thì bản cài (dòng riêng, rồi dòng *), không thì ALL. */
+  const symbolsFor = (login: string | null | undefined): EffectiveSymbols => effectiveSymbols(store.remoteSymbols(login), localSymbolsFor(cfg.symbolFilter, login))
 
   const applyParams = (items: ParamsItem[]): boolean => {
     const now = clock()
@@ -404,12 +422,22 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         }
         rows = keep
       }
+      // Lọc symbol theo tài khoản (Worker hoặc bản cài): symbol không nằm trong danh sách thì ghi `skipped_symbol` (hiện trên giao diện,
+      // không bao giờ giao lại, kể cả bù lệnh) thay vì lặng lẽ biến mất. Khớp symbol gốc TradingView hoặc tên sau ánh xạ symbol.
+      const symf = symbolsFor(t.login)
+      const symOk = (r: SignalRow): boolean => {
+        if (symbolAllowed(symf.list, r.symbol, cfg.symbolMap)) return true
+        store.ack(tid, r.id, 'skipped_symbol', now)
+        log.info(`lọc symbol: bỏ #${r.id} ${r.symbol ?? '?'} cho ${tid} (chỉ nhận ${formatSymbolList(symf.list)}, theo ${symf.source === 'worker' ? 'Worker' : 'bản cài'})`)
+        return false
+      }
+      if (symf.list.length > 0) rows = rows.filter(symOk)
       // Bù lệnh: EA bật bù (khai trong setup) thì giao lại tín hiệu còn dở, kể cả đã quá hạn bình thường, trong cửa sổ N giây của EA.
       const mk = off ? 0 : makeupWindow(parseSetup(t.setup))
       if (mk > 0 && rows.length < 10) {
         const extra = store.makeupCandidates(tid, t.cursor, now, {
           makeupSec: mk, maxAgeSec: cfg.maxAgeSec, resendSec: MAKEUP_RESEND_SEC, isIncomplete: isIncompleteResult, limit: 10 - rows.length,
-        }).filter((x) => x.received_at >= since)
+        }).filter((x) => x.received_at >= since && (symf.list.length === 0 || symOk(x)))
         if (extra.length > 0) log.info(`bù lệnh: giao lại ${extra.length} tín hiệu còn dở cho ${tid} (#${extra.map((x) => x.id).join(', #')})`)
         rows.push(...extra)
       }
@@ -452,7 +480,9 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     if (p === '/api/state' && req.method === 'GET') {
       const signals = store.recentSignals(50)
       const del = store.deliveriesFor(signals.map((s) => s.id))
+      // Thứ tự cố định (xem store.terminals); key = khóa ổn định để giao diện giữ thẻ, trạng thái mở/gọn và vị trí cuộn.
       const terminals = store.terminals().map((t) => ({
+        key: `t${t.rid}`,
         tid: maskTid(t.tid),
         login: maskLogin(t.login), server: t.server, balance: t.balance, equity: t.equity,
         margin: t.margin, free_margin: t.free_margin, ea_ver: t.ea_ver, last_seen: t.last_seen,
@@ -469,6 +499,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           if (!pr || pr.rev === 0) return null
           return { rev: pr.rev, applied: pr.ea_rev >= pr.rev, keys: Object.keys(store.paramValues(t.login)) }
         })(),
+        // Lọc symbol đang có hiệu lực cho tài khoản này: list [] = ALL; source 'worker' | 'vps' | 'all'.
+        symbols: symbolsFor(t.login),
       }))
       const view = (s: SignalRow) => ({
         id: s.id, received_at: s.received_at, kind: s.kind, side: s.side, symbol: s.symbol, tf: s.tf,
@@ -506,6 +538,9 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       }
       return json(res, 405, { error: 'method_not_allowed' })
     }
+
+    // Telegram: trang Cài đặt (chỉ từ chính VPS) và Worker báo đổi cấu hình (/api/tg/notify, ký HMAC). Xem telegram.ts.
+    if (await telegram.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
 
     // Xóa bớt log tín hiệu đã xong: chỉ từ chính VPS (cùng điều kiện trang Cài đặt), POST + x-ocean-setup + JSON.
     // Body: {mode:'older', days:1..3650} (xóa cũ hơn N ngày) hoặc {mode:'all'} (xóa mọi tín hiệu đã xong). Tín hiệu còn hạn giao cho EA luôn được giữ.
@@ -589,5 +624,5 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       else res.end()
     })
   })
-  return { server, store, ingestFromWorker, applySwitches, accountReports, applyParams, close: () => { server.close(); store.db.close() } }
+  return { server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, close: () => { telegram.stop(); server.close(); store.db.close() } }
 }

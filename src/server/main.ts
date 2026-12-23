@@ -8,6 +8,8 @@ import { RetentionJob } from './retention'
 import { Runtime } from './runtime'
 import { SetupController } from './setup'
 import { readSettings, settingsPath } from './settings'
+import { TelegramPush } from './telegram-push'
+import { localTgResolver } from './telegram-routes'
 
 const fatal = (msg: string): never => {
   // Chạy nền không có cửa sổ: ghi cả vào tệp log để check-server.ps1 và người vận hành thấy lý do.
@@ -65,9 +67,12 @@ process.on('uncaughtException', (e) => {
 process.on('unhandledRejection', (e) => log.error(`unhandledRejection: ${String(e).slice(0, 300)}`))
 
 let runtime: Runtime | null = null
+let tgPush: TelegramPush | null = null
 
 const app = createApp(cfg, {
   log,
+  // Tín hiệu mới: đẩy sang Telegram (đường chính) song song với việc giao cho EA.
+  onSignal: (id) => tgPush?.enqueue(id),
   tunnelUrl: () => runtime?.tunnel?.url() ?? null,
   tunnelStatus: () => runtime?.tunnel?.status() ?? null,
   workerStatus: () => ({ lastPollOk: runtime?.sync?.lastPollOk ?? 0, lastError: runtime?.sync?.lastError ?? '', pulled: runtime?.sync?.pulled ?? 0 }),
@@ -75,9 +80,17 @@ const app = createApp(cfg, {
   onNewAccount: () => runtime?.sync?.notifyAccounts(),
   onSwitched: () => runtime?.sync?.notifyAccounts(),
   onParamsChanged: () => runtime?.sync?.notifyAccounts(),
-  setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)) }),
+  setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols() }),
 })
-runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports })
+runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d) })
+// Đẩy Telegram: nhóm/bot lấy từ phần quản lý (`app.telegram`); Worker là nơi giữ chỗ để VPS và Worker không cùng gửi một tin.
+tgPush = new TelegramPush({
+  db: app.store.db,
+  log,
+  resolver: localTgResolver(() => app.telegram),
+  worker: () => (cfg.workerUrl && cfg.syncKey ? { url: cfg.workerUrl, key: cfg.syncKey, serverId: cfg.serverId } : null),
+})
+tgPush.start()
 
 app.server.on('error', (e: NodeJS.ErrnoException) => {
   fatal(e.code === 'EADDRINUSE' ? `Cổng ${cfg.port} đang bị chương trình khác chiếm (đổi OCEAN_PORT hoặc tắt chương trình đó)` : `Server lỗi: ${e.message}`)
@@ -95,6 +108,7 @@ retention.start()
 
 const shutdown = () => {
   retention.stop()
+  tgPush?.stop()
   runtime?.stop()
   app.close()
   process.exit(0)

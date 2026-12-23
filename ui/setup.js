@@ -35,6 +35,10 @@
     $('fAccounts').value=(v.accounts||[]).join(', ');
     $('fMap').value=v.symbolMap?Object.entries(v.symbolMap).map(([a,b])=>a+'='+b).join(', '):'';
     $('fTfs').value=v.tfs?(v.tfs.length?v.tfs.join(','):'ALL'):'';
+    $('fSyms').value=v.symbolFilter||'';
+    const rs=Object.entries(v.remoteSymbols||{});
+    $('symsRemote').hidden=rs.length===0;
+    $('symsRemote').textContent=rs.length?'Worker đang đặt (thắng ô trên): '+rs.map(([a,b])=>a+': '+b).join(' · '):'';
     // Cổng Gateway: để trống = mặc định. Địa chỉ cần thêm vào Allow WebRequest của MT5 luôn theo cổng đang dùng.
     gwPort=v.gatewayPort;
     $('fPort').value=v.gatewayPort===v.defaultGatewayPort?'':String(v.gatewayPort);
@@ -43,7 +47,7 @@
     $('fRet').placeholder='mặc định '+v.defaultRetentionDays;
     $('gwUrl').textContent='http://127.0.0.1:'+v.gatewayPort;
     mt4Ports(v.gatewayPort);
-    if(v.symbolMap||v.tfs||v.gatewayPort!==v.defaultGatewayPort||v.retentionDays!==v.defaultRetentionDays)$('adv').open=true;
+    if(v.symbolMap||v.tfs||v.symbolFilter||v.gatewayPort!==v.defaultGatewayPort||v.retentionDays!==v.defaultRetentionDays)$('adv').open=true;
   }
 
   async function load(){
@@ -107,6 +111,7 @@
     b.accounts=$('fAccounts').value;
     b.symbolMap=$('fMap').value.trim()===''?null:$('fMap').value;
     b.tfs=$('fTfs').value.trim()===''?null:$('fTfs').value;
+    b.symbolFilter=$('fSyms').value.trim()===''?null:$('fSyms').value;
     b.gatewayPort=$('fPort').value.trim()===''?null:$('fPort').value.trim();
     b.retentionDays=$('fRet').value.trim()===''?null:$('fRet').value.trim();
     post(b);

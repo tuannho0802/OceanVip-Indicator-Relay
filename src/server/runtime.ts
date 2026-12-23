@@ -15,6 +15,8 @@ export type RuntimeDeps = {
   applySwitches?: (items: SwitchItem[]) => boolean
   applyParams?: (items: ParamsItem[]) => boolean
   accounts?: () => AccountReport[]
+  /** Phản hồi mỗi lần kéo bù (Telegram đọc `tg_rev`). */
+  onPull?: (data: Record<string, unknown>) => void
   /** Chỉ để test: thay bộ gọi Worker / bộ tạo tunnel thật. */
   makeSync?: (o: ConstructorParameters<typeof WorkerSync>[0]) => WorkerSync
   makeTunnel?: (o: ConstructorParameters<typeof QuickTunnel>[0]) => QuickTunnel
@@ -49,7 +51,7 @@ export class Runtime {
 
     let check: WorkerCheck | null = null
     if (cfg.workerUrl) {
-      const opts = { workerUrl: cfg.workerUrl, syncKey: cfg.syncKey, serverId: cfg.serverId, pollSec: cfg.pollSec, log: d.log, ingest: d.ingest, applySwitches: d.applySwitches, applyParams: d.applyParams, accounts: d.accounts, fetchFn: d.fetchFn }
+      const opts = { workerUrl: cfg.workerUrl, syncKey: cfg.syncKey, serverId: cfg.serverId, pollSec: cfg.pollSec, log: d.log, ingest: d.ingest, applySwitches: d.applySwitches, applyParams: d.applyParams, accounts: d.accounts, onPull: d.onPull, fetchFn: d.fetchFn }
       const sync = d.makeSync ? d.makeSync(opts) : new WorkerSync(opts)
       this.sync = sync
       if (cfg.publicUrl) sync.setPublicUrl(cfg.publicUrl)

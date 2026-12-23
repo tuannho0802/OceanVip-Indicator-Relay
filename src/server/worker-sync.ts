@@ -21,6 +21,8 @@ export type WorkerSyncOptions = {
     applyParams?: (items: ParamsItem[]) => boolean
     /** Danh sách tài khoản MT + công tắc đang áp dụng để báo lên Worker. Không có = không báo. */
     accounts?: () => AccountReport[]
+    /** Mỗi lần kéo bù thành công: đưa phản hồi của Worker cho phần khác (Telegram đọc `tg_rev`). */
+    onPull?: (data: Record<string, unknown>) => void
     fetchFn?: typeof fetch
     clock?: () => number
     /** Chỉ để kiểm thử: các mốc thử lại báo địa chỉ (giây). */
@@ -325,6 +327,11 @@ export class WorkerSync {
             } catch {
                 // chưa ack được thì lần kéo sau gặp lại, Server nhận ra 'dup' nên không nhận hai lần
             }
+        }
+        try {
+            this.o.onPull?.(data as Record<string, unknown>)
+        } catch (e) {
+            this.o.log.warn(`worker: xử lý phản hồi kéo bù lỗi: ${String(e).slice(0, 120)}`)
         }
         // Báo danh sách tài khoản khi có thay đổi (tài khoản mới, công tắc vừa áp). Không đổi thì không tốn request.
         await this.reportAccounts(switched)
