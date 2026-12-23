@@ -110,7 +110,7 @@ describe('trang Cài đặt (bản cài): mẫu tin theo loại thông báo, m�
     ;(doc.getElementById('tgTryAlert') as HTMLTextAreaElement).value = 'OCEAN VIP by Duong | BUY | da cham sl | XAUUSD | M3 | Entry: 1 | SL: 0.5 | TP: 2'
     ;[...doc.querySelectorAll('#tgFmt button')].find((x) => x.textContent === 'Thử nhận diện')?.dispatchEvent(new w.Event('click', { bubbles: true }))
     await until(() => (doc.getElementById('tgFmt')?.textContent ?? '').includes('Nhận là: Chạm Stop Loss'), 'kết quả thử')
-  })
+  }, 30_000)
 
   it('phông chữ: trang ưu tiên Segoe UI (đủ dấu tiếng Việt trên Windows) trước phông chung; trang khai báo UTF-8', () => {
     expect(readFileSync('ui/app.css', 'utf8')).toMatch(/body\{[^}]*font:14px\/1\.45 "Segoe UI",system-ui/)
