@@ -65,6 +65,12 @@ cột `chart_style_json`, migration D1 `0020_chart_style.sql`):
   bằng điều kiện 3 ở trên. EA (MT4 0.11.0 / MT5 0.12.0, input `InpBarsOpenChart`, mặc định bật) thấy lỗ thì **mở chart symbol/khung đó** (một lần
   mỗi cặp, `ChartOpen`) để terminal tải đoạn thiếu và giữ lịch sử luôn mới; Server xin lại sau 3 giây. EA không tự kết luận "chưa đồng bộ" vì lỗ
   (EA không biết hết ngày nghỉ), Server quyết. Chart EA mở ra cứ để đó (đóng đi thì MT4 lại thôi cập nhật lịch sử của symbol/khung đó).
+- **Bảng terminal** (0.2.1): thanh bên trang Cài đặt có lối vào **Nến ảnh chart** (mục nằm ngay trước Telegram). Mỗi terminal có công tắc **Lấy nến**
+  (`chartOff` = các tài khoản tắt: Server không gửi yêu cầu nến tới terminal đó, câu cũ của nó cũng bỏ), **Vai trò** Tự động / Vẽ ảnh / Kiểm chéo, **Bản EA**
+  (EA không báo `cap=bars,mt4|mt5` = trước 0.2.0, nên biên dịch lại; EA không gửi nến thì không bao giờ dùng). **Tự động**: chờ câu của mọi terminal bật Lấy nến
+  (tối đa 3) và vẽ bằng terminal có nến khung thật (`srcMin = tfMin`, VD MT5 M3) trước, MT4 gộp từ M1 sau. Dòng **Ảnh gần nhất** đọc `chart_bars_tf` (cột
+  `login`, `src_min`, `ok` thêm ở 0.2.1). Nến lưu bởi bản trước 0.2.1 (không có `ok = 1`) không bao giờ được dùng lại, kể cả cho Xem trước. EA không gửi dòng `@`
+  bị chặn (`old_ea`).
 - **Terminal lấy nến** (0.2.0): trang Cài đặt mục **6 · Terminal lấy nến cho ảnh chart** (và tab Cài đặt VPS của Worker) liệt kê terminal MT4/MT5 đang
   kết nối (tài khoản, sàn, MT4/MT5 theo `cap=bars,mt4|mt5` của EA, bản EA, có gửi nến không, còn kết nối không). Mỗi terminal chọn vai trò:
   **Vẽ ảnh** (một terminal; `chartMain`), **Kiểm chéo** (tối đa 2; `chartCheck`), hoặc Không dùng. Nút **Kiểm tra nến** (symbol + khung) xin nến của

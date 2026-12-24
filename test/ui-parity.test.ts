@@ -195,6 +195,23 @@ describe('Worker sửa chu kỳ kiểm / Tự cài của VPS (VPS thật + Worke
       expect((await send('GET', `/api/vset/${VPS}`)).json.settings).toMatchObject({ updHours: 12, updAuto: true })
       await sync()
       expect(upd.checkHours).toBe(12)
+
+      // 0.2.1: khối "Nến cho ảnh chart" (tab Cài đặt VPS): tự xin bảng terminal; VPS không trả lời thì vẫn sửa được bằng ba ô, Lưu → VPS nhận.
+      await until(() => doc.querySelector('form[data-form="vsCt"]') !== null, 'khối nến ảnh chart')
+      expect(doc.getElementById('vsCt')?.textContent).toBe('Nến cho ảnh chart: terminal lấy nến')
+      await until(() => !/Đang tải danh sách terminal/.test(doc.querySelector('.vs-ct')?.textContent ?? ''), 'bảng terminal đã tải')
+      const ct = doc.querySelector('form[data-form="vsCt"]') as HTMLFormElement
+      ;(ct.elements.namedItem('chartMain') as HTMLInputElement).value = '5001'
+      ;(ct.elements.namedItem('chartOff') as HTMLInputElement).value = '4002, 3001'
+      ct.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }))
+      for (let i = 0; i < 50; i++) {
+        if ((await send('GET', `/api/vset/${VPS}`)).json.settings.chartOff) break
+        await sleep(20)
+      }
+      expect((await send('GET', `/api/vset/${VPS}`)).json.settings).toMatchObject({ chartMain: '5001', chartOff: ['4002', '3001'] })
+      await sync()
+      expect(JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8'))).toMatchObject({ chartMain: '5001', chartOff: ['4002', '3001'] })
+      expect((await (await fetch(`${base}/api/chart/terminals`)).json()) as unknown).toMatchObject({ main: '5001', off: ['4002', '3001'] })
     } finally {
       await closePages(windows)
     }

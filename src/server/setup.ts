@@ -32,6 +32,7 @@ export type SetupView = {
   /** 0.2.0: tài khoản vẽ ảnh chart ('' = terminal nào trả trước) và 0-2 tài khoản kiểm chéo nến. */
   chartMain: string
   chartCheck: string[]
+  chartOff: string[]
   /** 'ui' = đặt trên giao diện; 'env' = từ server.env; 'none' = chưa cài đặt. */
   source: 'ui' | 'env' | 'none'
   mode: 'quick' | 'public' | 'none'
@@ -79,6 +80,7 @@ export class SetupController {
       defaultRetentionDays: DEFAULT_RETENTION_DAYS,
       chartMain: cfg.chartMain,
       chartCheck: [...cfg.chartCheck],
+      chartOff: [...cfg.chartOff],
       source: Object.keys(s).length > 0 ? 'ui' : cfg.workerUrl ? 'env' : 'none',
       mode: cfg.publicUrl ? 'public' : cfg.quickTunnel ? 'quick' : 'none',
     }
@@ -133,6 +135,7 @@ export class SetupController {
     cfg.retentionDays = next.retentionDays
     cfg.chartMain = next.chartMain
     cfg.chartCheck = next.chartCheck
+    cfg.chartOff = next.chartOff
     log.info(`đã nhận cài đặt chung từ Worker: tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs ? cfg.tfs.join(',') || 'tất cả' : 'mặc định'} giữTínHiệu=${cfg.retentionDays}ngày`)
     return true
   }

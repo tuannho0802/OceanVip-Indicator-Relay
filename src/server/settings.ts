@@ -33,9 +33,11 @@ export type Settings = {
   chartMain?: string
   /** 0.2.0: 1-2 tài khoản kiểm chéo nến ảnh chart (src/shared/vps-settings.ts). */
   chartCheck?: string[]
+  /** 0.2.1: tài khoản không lấy nến cho ảnh chart. */
+  chartOff?: string[]
 }
 
-export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays', 'chartMain', 'chartCheck'] as const
+export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays', 'chartMain', 'chartCheck', 'chartOff'] as const
 
 export const settingsPath = (dataDir: string): string => path.join(dataDir, 'settings.json')
 

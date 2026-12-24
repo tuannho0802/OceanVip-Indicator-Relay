@@ -226,7 +226,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   if (deps.setup) {
     const setup = deps.setup
     telegram.vsHook = {
-      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, chartMain: cfg.chartMain, chartCheck: [...cfg.chartCheck], ...updEff() } }),
+      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, chartMain: cfg.chartMain, chartCheck: [...cfg.chartCheck], chartOff: [...cfg.chartOff], ...updEff() } }),
       // Hai khóa cập nhật (updHours, updAuto) đi về Updater; các khóa còn lại về settings.json như trước.
       write: (s) => {
         const rest: Record<string, unknown> = {}
@@ -265,7 +265,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     syncKey: () => cfg.syncKey,
     waitMs: deps.chartWaitMs,
     retryGapMs: deps.chartRetryGapMs,
-    source: () => ({ main: cfg.chartMain ?? '', check: [...(cfg.chartCheck ?? [])] }),
+    source: () => ({ main: cfg.chartMain ?? '', check: [...(cfg.chartCheck ?? [])], off: [...(cfg.chartOff ?? [])] }),
     terminals: () => {
       const t = Math.floor(clock())
       return store.terminals().map((x) => {
@@ -645,7 +645,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       // `params` chỉ có khi EA mới báo `prev` (EA đời cũ không báo thì không gửi) và Server có bộ ghi đè mới hơn.
       const params = pr !== undefined && b.prev !== undefined && pr.rev > prev ? paramsLine(pr.rev, store.paramValues(t.login)) : undefined
       // Xin nến cho ảnh chart: Gateway chỉ chuyển dòng `C|` cho EA đã báo hỗ trợ (cap=bars).
-      const barsReq = off ? [] : chartBars.forTerminal(tid)
+      // 0.2.1: terminal bị tắt "Lấy nến" (cfg.chartOff) không nhận yêu cầu nến.
+      const barsReq = off || (!!t.login && cfg.chartOff.includes(t.login)) ? [] : chartBars.forTerminal(tid)
       return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), ...(barsReq.length > 0 ? { bars_req: barsReq } : {}), config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap } })
     }
 

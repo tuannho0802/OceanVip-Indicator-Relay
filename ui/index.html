@@ -56,6 +56,7 @@
       <a href="#setup" data-goto="secAccounts">Tài khoản MT5</a>
       <a href="#setup" data-goto="adv">Nâng cao</a>
       <a href="#setup" data-goto="secMt5">Việc trong MT5</a>
+      <a href="#setup" data-goto="ctCard">Nến ảnh chart</a>
       <a href="#setup" data-goto="tgCard">Telegram</a>
       <a href="#setup" data-goto="zlCard">Zalo</a>
       <a href="#setup" data-goto="pfCard">Ảnh tổng kết</a>
@@ -131,6 +132,22 @@
         <p class="hint">Lệnh chuyển cổng được giữ sau khi khởi động lại VPS (cần dịch vụ IP Helper đang chạy). Nếu bước 1 có kết quả, cổng 80 đang bị chương trình khác dùng (IIS, nginx...): giải phóng cổng đó trước. Nếu bạn đổi cổng Gateway ở mục Nâng cao thì chạy lại lệnh ở bước 2 (số cổng cuối lệnh tự đổi theo). Cần gỡ chuyển cổng:
           <pre class="cmd"><code id="mt4Del">netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=80</code></pre><button class="btn ghost sm" data-copy="mt4Del" type="button">Chép</button></p>
       </details>
+    </section>
+
+    <section class="card" id="ctCard">
+      <h2>Nến cho ảnh chart: terminal lấy nến</h2>
+      <p class="hint">Ảnh chart kèm tin Entry chỉ gửi khi nến tới đúng giờ Entry, liền mạch (không thiếu nến giữa chừng) và giá khớp. Bảng dưới là mọi terminal MT4/MT5 đang nối với VPS: bật/tắt <b>Lấy nến</b> từng terminal, chọn <b>Vai trò</b>: <b>Tự động</b> (mặc định: chọn terminal có nến khung thật, ví dụ MT5 có M3, rồi mới tới MT4 gộp từ M1), <b>Vẽ ảnh</b> (chỉ vẽ nến của terminal này) hoặc <b>Kiểm chéo</b> (tối đa 2: ảnh chỉ gửi khi nến khớp với terminal vẽ ảnh). Terminal có EA cũ không gửi nến không bao giờ được dùng. Mỗi nhóm Telegram/Zalo đổi riêng được trong <b>Kiểu ảnh</b>. Trang Worker có cùng bảng ở tab Cài đặt VPS.</p>
+      <div id="ctLast" class="ct-last" role="status"></div>
+      <div id="ctList" class="ct-list"><p class="hint fx-skel">Đang tải danh sách terminal…</p></div>
+      <div class="actions"><button class="btn sm" id="ctSave" type="button">Lưu</button><button class="btn sm ghost" id="ctReload" type="button">Tải lại</button></div>
+      <div class="ct-check">
+        <label class="tg-inl">Symbol <input id="ctSym" type="text" value="XAUUSD" maxlength="32" spellcheck="false" autocomplete="off"></label>
+        <label class="tg-inl">Khung <select id="ctTf"><option>M1</option><option selected>M3</option><option>M5</option><option>M15</option><option>H1</option></select></label>
+        <button class="btn sm" id="ctCheck" type="button">Kiểm tra nến</button>
+      </div>
+      <p class="hint">Kiểm tra nến: xin nến của mọi terminal đang bật Lấy nến ngay bây giờ (chờ vài giây), kiểm như khi gửi ảnh thật (tới giờ hiện tại, liền mạch, đồng bộ), cho biết terminal nào sẽ vẽ ảnh và so các terminal với nhau. Không gửi gì.</p>
+      <div id="ctResult" class="ct-result" role="status" aria-live="polite"></div>
+      <div class="msg sm" id="ctMsg" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card tg" id="tgCard">
@@ -216,20 +233,6 @@
       <div class="msg sm" id="zlMsg" role="status" aria-live="polite"></div>
     </section>
 
-    <section class="card" id="ctCard">
-      <h2>6 · Terminal lấy nến cho ảnh chart</h2>
-      <p class="hint">Ảnh chart chỉ gửi khi nến của terminal <b>Vẽ ảnh</b> tới đúng giờ Entry, liền mạch (không có lỗ lịch sử) và giá khớp. Chọn thêm 1–2 terminal <b>Kiểm chéo</b> (ví dụ MT5 demo của sàn khác, EA ở chế độ chỉ theo dõi) để ảnh chỉ gửi khi nến các terminal khớp nhau. Không chọn gì = terminal nào trả nến đúng giờ trước thì dùng, không kiểm chéo. Mỗi nhóm Telegram/Zalo đổi được nguồn nến riêng trong <b>Kiểu ảnh</b>. Sửa ở đây hay ở trang Worker (tab Cài đặt VPS) đều được.</p>
-      <div id="ctList" class="ct-list"><p class="hint fx-skel">Đang tải danh sách terminal…</p></div>
-      <div class="actions"><button class="btn sm" id="ctSave" type="button">Lưu vai trò</button><button class="btn sm ghost" id="ctReload" type="button">Tải lại</button></div>
-      <div class="ct-check">
-        <label class="tg-inl">Symbol <input id="ctSym" type="text" value="XAUUSD" maxlength="32" spellcheck="false" autocomplete="off"></label>
-        <label class="tg-inl">Khung <select id="ctTf"><option>M1</option><option selected>M3</option><option>M5</option><option>M15</option><option>H1</option></select></label>
-        <button class="btn sm" id="ctCheck" type="button">Kiểm tra nến</button>
-      </div>
-      <p class="hint">Kiểm tra nến: xin nến của mọi terminal ngay bây giờ (chờ vài giây), kiểm như khi gửi ảnh thật (tới giờ hiện tại, liền mạch, đồng bộ) và so các terminal với nhau. Không gửi gì.</p>
-      <div id="ctResult" class="ct-result" role="status" aria-live="polite"></div>
-      <div class="msg sm" id="ctMsg" role="status" aria-live="polite"></div>
-    </section>
 
     <section class="card tg" id="pfCard">
       <h2>Ảnh tổng kết lợi nhuận</h2>

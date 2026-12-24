@@ -30,9 +30,31 @@ export type ChartCheckReport = {
   at: number
   main: string
   check: string[]
+  /** 0.2.1: tài khoản tắt lấy nến. */
+  off: string[]
+  /** 0.2.1: terminal sẽ vẽ ảnh với cài đặt hiện tại (null = không terminal nào dùng được). */
+  drawn_by: { login: string; tid: string; src_tf: number; native: boolean } | null
   /** Tài khoản đã chọn (vẽ ảnh / kiểm chéo) mà không trả nến lần này. */
   missing: string[]
-  terminals: { tid: string; login: string; role: 'main' | 'check' | 'auto' | ''; ok: boolean; reason: FreshReason | null; reason_text: string; detail: string; bars: number; src_tf: number; last_time: string; last_close: number | null; new_ea: boolean }[]
+  terminals: {
+    tid: string
+    login: string
+    role: 'main' | 'check' | 'auto' | 'off' | ''
+    ok: boolean
+    reason: FreshReason | null
+    reason_text: string
+    detail: string
+    bars: number
+    /** Khung EA thật sự gửi (phút): bằng khung xin = nến khung thật (MT5 có M3), nhỏ hơn = Server gộp (MT4 gộp M3 từ M1). */
+    src_tf: number
+    native: boolean
+    last_time: string
+    last_close: number | null
+    new_ea: boolean
+    ea_ver: string
+    platform: 'MT4' | 'MT5' | ''
+    ea_current: boolean
+  }[]
   cross: { a: string; b: string; ok: boolean; detail: string }[]
   ok: boolean
 }
@@ -42,7 +64,13 @@ const ascii = (t: string): string => t.normalize('NFD').replace(/[\u0300-\u036f]
 const fresh = (r: BarsResult) => ({ bars: r.bars, tfMin: r.tfMin, srcMin: r.srcMin ?? r.tfMin, srcLast: r.srcLast ?? (r.bars[r.bars.length - 1]?.t ?? 0), meta: r.meta, recvAt: r.at })
 const checkOne = (r: BarsResult, sig: { at: number; entry: number }, window: number): FreshVerdict => checkChartBars(fresh(r), sig, { window })
 /** Điều kiện chờ câu trả lời theo nguồn nến. */
-const wantOf = (src: ChartSource) => ({ need: src.check.length > 0 ? 2 : 1, ...(src.main ? { main: src.main } : {}), ...(src.check.length > 0 ? { among: src.check } : {}) })
+const wantOf = (src: ChartSource, eligible = 1) => ({
+  // Chưa chọn terminal vẽ ảnh: chờ câu của mọi terminal lấy nến được (tối đa 3) để chọn terminal có nến khung thật (VD MT5 có M3) thay vì
+  // terminal trả nhanh nhất; hết giờ thì dùng câu đã có.
+  need: Math.max(src.check.length > 0 ? 2 : 1, src.main ? 1 : Math.min(3, eligible)),
+  ...(src.main ? { main: src.main } : {}),
+  ...(src.check.length > 0 ? { among: src.check } : {}),
+})
 /** Lý do đáng xin lại (lịch sử đang tải); các lý do khác xin lại cũng không khác. */
 const RETRY_REASONS = new Set<FreshReason>(['no_bars', 'not_synced', 'stale', 'old_snapshot', 'gap', 'cross_missing', 'main_missing'])
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0, ms)).unref?.())
@@ -60,6 +88,7 @@ const REASON_EN: Record<FreshReason, string> = {
   cross_missing: 'no matching candles from a second terminal',
   cross_mismatch: 'candles of the two terminals do not match',
   main_missing: 'no fresh candles from the chart account',
+  old_ea: 'old EA version (recompile the new EA)',
 }
 
 /**
@@ -102,15 +131,17 @@ export type ChartServiceOptions = {
    * 0.2.0: nguồn nến chung (trang Cài đặt mục "Terminal lấy nến cho ảnh chart" / Worker): tài khoản vẽ ảnh (`main`, '' = terminal nào
    * qua chốt chặn trước) và 0-2 tài khoản kiểm chéo (`check`). Mỗi nhóm có thể đổi qua kiểu ảnh (`src`, `check: 'off'`).
    */
-  source?: () => { main: string; check: string[] }
+  source?: () => { main: string; check: string[]; off?: string[] }
   /** 0.2.0: các terminal đang kết nối (cho bảng "Terminal lấy nến" và nút Kiểm tra nến). */
   terminals?: () => ChartTerminal[]
 }
 
 /** Một terminal MT4/MT5 đang (hoặc vừa) kết nối qua Gateway. */
 export type ChartTerminal = { tid: string; login: string; server: string; ea_ver: string; platform: 'MT4' | 'MT5' | ''; bars_cap: boolean; last_seen: number; online: boolean }
-/** Nguồn nến dùng cho một ảnh: tài khoản vẽ ('' = tự chọn) và các tài khoản kiểm chéo. */
-export type ChartSource = { main: string; check: string[] }
+/** Nguồn nến dùng cho một ảnh: tài khoản vẽ ('' = tự chọn), các tài khoản kiểm chéo, các tài khoản tắt lấy nến (0.2.1). */
+export type ChartSource = { main: string; check: string[]; off: string[] }
+/** EA báo đủ khả năng của bản mới nhất (MT4 0.11.0 / MT5 0.12.0: `cap=bars,mt4|mt5`). Bản cũ hơn vẫn chạy nhưng nên biên dịch lại. */
+export const eaIsCurrent = (t: Pick<ChartTerminal, 'platform' | 'bars_cap'>): boolean => t.bars_cap && t.platform !== ''
 
 /** Nến đã kiểm đúng giờ (ok) hoặc lý do không vẽ nến. */
 type BarsPick = { ok: true; bars: Bar[]; at: number } | { ok: false; reason: FreshReason; detail: string }
@@ -270,15 +301,16 @@ export class ChartService {
    * Không dùng nến nhớ đệm của lần xin trước. Nến đã qua chốt chặn được lưu theo tín hiệu (xem trước vẽ lại đúng ảnh đã gửi).
    */
   private async barsFor(signalId: number, sig: ChartSignal, tf: string, waitMs: number, style: ChartStyle): Promise<BarsPick> {
+    const src = this.sourceFor(style)
     const stored = this.o.bars.stored(signalId, tf)
-    if (stored) return { ok: true, bars: stored.bars, at: stored.sigAt ?? sig.at }
+    // Nến đã kiểm cho tín hiệu này (nhóm khác đã dựng ảnh): chỉ dùng khi cùng terminal vẽ ảnh (nhóm chọn terminal riêng thì xin lại).
+    if (stored && stored.sigAt !== undefined && (!src.main || stored.login === src.main)) return { ok: true, bars: stored.bars, at: stored.sigAt }
     const sym = bareSymbol(sig.symbol)
     const deadline = Date.now() + (this.o.freshBudgetMs ?? CHART_FRESH_BUDGET_MS)
     const gap = this.o.retryGapMs ?? CHART_RETRY_GAP_MS
     let v: FreshVerdict = { ok: false, reason: 'no_bars', detail: 'chưa xin nến' }
-    const src = this.sourceFor(style)
     for (let i = 1; i <= CHART_FRESH_TRIES; i++) {
-      const rs = await this.o.bars.fetchMany(sig.symbol, tf, waitMs, wantOf(src), Math.max(CHART_BARS, style.bars + 30))
+      const rs = await this.o.bars.fetchMany(sig.symbol, tf, waitMs, wantOf(src, this.eligible(src)), Math.max(CHART_BARS, style.bars + 30))
       const pick = this.pick(rs, sig, src, sym, tf, waitMs, style.bars)
       v = pick.v
       const r = pick.r
@@ -290,6 +322,7 @@ export class ChartService {
           /* lưu cho xem trước lỗi không làm hỏng ảnh */
         }
         if (i > 1) this.o.log.info(`ảnh chart #${signalId}: lần xin thứ ${i} có nến ${sym} ${tf} đúng giờ`)
+        this.o.log.info(`ảnh chart #${signalId}: vẽ nến ${sym} ${tf} của ${r.login ?? r.tid}${(r.srcMin ?? r.tfMin) === r.tfMin ? ' (nến khung thật)' : ` (gộp từ M${r.srcMin})`}`)
         if (pick.cross) this.o.log.info(`ảnh chart #${signalId}: kiểm chéo nến ${sym} ${tf} khớp (${pick.cross})`)
         return { ok: true, bars: v.kept, at: v.at }
       }
@@ -303,16 +336,26 @@ export class ChartService {
 
   /** Nguồn nến chung + phần nhóm đổi (kiểu ảnh: `src`, `check: 'off'`). */
   sourceFor(style?: ChartStyle): ChartSource {
-    let g: ChartSource = { main: '', check: [] }
+    let g: { main: string; check: string[]; off?: string[] } = { main: '', check: [] }
     try {
       g = this.o.source?.() ?? g
     } catch {
       /* đọc cài đặt lỗi: như chưa đặt */
     }
     const st = chartStyleOf(style)
+    const off = [...(g.off ?? [])]
     const main = st.src || g.main || ''
-    const check = st.check === 'off' ? [] : g.check.filter((x) => x !== main).slice(0, 2)
-    return { main, check }
+    const check = st.check === 'off' ? [] : g.check.filter((x) => x !== main && !off.includes(x)).slice(0, 2)
+    return { main, check, off }
+  }
+
+  /** Số terminal đang kết nối có thể lấy nến (EA gửi nến, không bị tắt), để biết chờ bao nhiêu câu khi tự chọn terminal vẽ ảnh. */
+  private eligible(src: ChartSource): number {
+    try {
+      return (this.o.terminals?.() ?? []).filter((t) => t.online && t.bars_cap && !src.off.includes(t.login)).length || 1
+    } catch {
+      return 1
+    }
   }
 
   /**
@@ -320,11 +363,17 @@ export class ChartService {
    * chặn (ưu tiên terminal không phải tài khoản kiểm chéo). Có tài khoản kiểm chéo: ít nhất một tài khoản kiểm chéo phải qua chốt chặn,
    * và MỌI tài khoản kiểm chéo đã qua chốt chặn phải khớp nến (crossCheckBars).
    */
-  private pick(rs: BarsResult[], sig: ChartSignal, src: ChartSource, sym: string, tf: string, waitMs: number, window: number): { v: FreshVerdict; r?: BarsResult; cross?: string } {
+  private pick(rs0: BarsResult[], sig: ChartSignal, src: ChartSource, sym: string, tf: string, waitMs: number, window: number): { v: FreshVerdict; r?: BarsResult; cross?: string } {
+    const rs = rs0.filter((r) => !r.login || !src.off.includes(r.login))
     if (rs.length === 0) return { v: { ok: false, reason: 'no_bars', detail: `không EA nào trả nến ${sym} ${tf} trong ${Math.round(waitMs / 1000)} giây (cần EA MT5 0.12.0 / MT4 0.11.0)` } }
     const checked = rs.map((r) => ({ r, v: checkOne(r, sig, window) }))
     const name = (r: BarsResult) => r.login ?? r.tid
-    let main = src.main ? checked.find((x) => x.r.login === src.main) : (checked.find((x) => x.v.ok && !src.check.includes(x.r.login ?? '')) ?? checked.find((x) => x.v.ok))
+    // Tự chọn (chưa đặt terminal vẽ ảnh): terminal qua chốt chặn, không phải terminal kiểm chéo, ưu tiên nến khung thật (MT5 có M3) hơn nến gộp (MT4 gộp từ M1).
+    const native = (r: BarsResult) => (r.srcMin ?? r.tfMin) === r.tfMin
+    const okRows = checked.filter((x) => x.v.ok)
+    const free = (x: { r: BarsResult }) => !src.check.includes(x.r.login ?? '')
+    const auto = [...okRows].sort((a, b) => Number(free(b)) - Number(free(a)) || Number(native(b.r)) - Number(native(a.r)))[0]
+    const main = src.main ? checked.find((x) => x.r.login === src.main) : auto
     if (src.main && !main) return { v: { ok: false, reason: 'main_missing', detail: `tài khoản ${src.main} chưa trả nến (đã có: ${rs.map(name).join(', ')})` } }
     if (!main) return { v: (checked[0] as { v: FreshVerdict }).v, r: checked[0]?.r }
     if (!main.v.ok || src.check.length === 0) return { v: main.v, r: main.r }
@@ -343,14 +392,24 @@ export class ChartService {
     return { v: mv, r: main.r, cross: `${name(main.r)} khớp ${ok.map((o) => name(o.r)).join(', ')}` }
   }
 
-  /** Dữ liệu bảng "Terminal lấy nến": terminal + vai trò + nguồn nến chung đang đặt. */
-  terminalsView(): { terminals: ReturnType<ChartService['terminalList']>; main: string; check: string[] } {
+  /** Dữ liệu bảng "Terminal lấy nến": terminal + vai trò + nguồn nến chung đang đặt + nến của ảnh gần nhất lấy từ đâu. */
+  terminalsView(): { terminals: ReturnType<ChartService['terminalList']>; main: string; check: string[]; off: string[]; last: ReturnType<ChartBars['lastUsed']> } {
     const src = this.sourceFor(undefined)
-    return { terminals: this.terminalList(), main: src.main, check: src.check }
+    let last: ReturnType<ChartBars['lastUsed']> = null
+    try {
+      last = this.o.bars.lastUsed?.() ?? null
+    } catch {
+      last = null
+    }
+    return { terminals: this.terminalList(), main: src.main, check: src.check, off: src.off, last }
   }
 
-  /** Các terminal đang kết nối kèm vai trò hiện tại (bảng "Terminal lấy nến"). */
-  terminalList(): (ChartTerminal & { role: 'main' | 'check' | 'auto' | '' })[] {
+  /**
+   * Các terminal đang (hoặc vừa) kết nối kèm vai trò hiện tại (bảng "Terminal lấy nến"): `off` = tắt lấy nến, `main` = vẽ ảnh,
+   * `check` = kiểm chéo, `auto` = được tự chọn khi chưa đặt terminal vẽ ảnh, `''` = không dùng được (EA không gửi nến hoặc mất kết nối).
+   * `ea_current` = EA bản mới nhất (MT4 0.11.0 / MT5 0.12.0); EA không gửi nến (bản dưới MT4 0.9.0 / MT5 0.10.0) không bao giờ được hỏi nến.
+   */
+  terminalList(): (ChartTerminal & { role: 'main' | 'check' | 'auto' | 'off' | ''; ea_current: boolean })[] {
     let list: ChartTerminal[] = []
     try {
       list = this.o.terminals?.() ?? []
@@ -358,7 +417,9 @@ export class ChartService {
       list = []
     }
     const src = this.sourceFor(undefined)
-    return list.map((t) => ({ ...t, role: t.login === src.main ? 'main' : src.check.includes(t.login) ? 'check' : !src.main && t.bars_cap && t.online ? 'auto' : '' }))
+    const roleOf = (t: ChartTerminal): 'main' | 'check' | 'auto' | 'off' | '' =>
+      src.off.includes(t.login) ? 'off' : t.login === src.main ? 'main' : src.check.includes(t.login) ? 'check' : !src.main && t.bars_cap && t.online ? 'auto' : ''
+    return list.map((t) => ({ ...t, role: roleOf(t), ea_current: eaIsCurrent(t) }))
   }
 
   /**
@@ -373,30 +434,50 @@ export class ChartService {
     const src = this.sourceFor(undefined)
     const at = this.now
     const w = Math.max(this.o.waitMs ?? CHART_BARS_WAIT_MS, 1)
-    const rs = await this.o.bars.fetchMany(sym, tf, w, { need: 1, all: true }, Math.max(CHART_BARS, window + 30))
-    const mainR = (src.main ? rs.find((r) => r.login === src.main) : undefined) ?? rs.find((r) => !src.check.includes(r.login ?? '')) ?? rs[0]
-    const entry = mainR?.bars[mainR.bars.length - 1]?.c ?? 0
+    const terms = this.terminalList()
+    const termOf = (tid: string) => terms.find((t) => t.tid === tid)
+    // Terminal tắt lấy nến không nhận yêu cầu (Server không hỏi), câu cũ của nó (nếu có) cũng bỏ.
+    const rs = (await this.o.bars.fetchMany(sym, tf, w, { need: 1, all: true }, Math.max(CHART_BARS, window + 30))).filter((r) => !r.login || !src.off.includes(r.login))
+    const native = (r: BarsResult) => (r.srcMin ?? r.tfMin) === r.tfMin
+    // Giá so khớp = giá đóng nến cuối của terminal sẽ vẽ (đặt sẵn, hoặc terminal tự chọn: không kiểm chéo, nến khung thật trước).
+    const guess = (src.main ? rs.find((r) => r.login === src.main) : undefined) ?? [...rs].sort((x, y) => Number(!src.check.includes(y.login ?? '')) - Number(!src.check.includes(x.login ?? '')) || Number(native(y)) - Number(native(x)))[0]
+    const entry = guess?.bars[guess.bars.length - 1]?.c ?? 0
     const tz = this.o.format()?.tz ?? 420
-    const rows = rs.map((r) => {
-      const v = checkChartBars(fresh(r), { at: Math.max(at, r.at - 1), entry }, { window })
+    const checked = rs.map((r) => ({ r, v: checkChartBars(fresh(r), { at: Math.max(at, r.at - 1), entry }, { window }) }))
+    const free = (x: { r: BarsResult }) => !src.check.includes(x.r.login ?? '')
+    const mainRow = src.main
+      ? checked.find((x) => x.r.login === src.main)
+      : [...checked.filter((x) => x.v.ok)].sort((x, y) => Number(free(y)) - Number(free(x)) || Number(native(y.r)) - Number(native(x.r)))[0]
+    const rows: (ChartCheckReport['terminals'][number] & { kept: Bar[] | null })[] = checked.map(({ r, v }) => {
       const last = r.bars[r.bars.length - 1]
+      const t = termOf(r.tid)
       return {
         tid: r.tid,
         login: r.login ?? '',
-        role: (r.login === src.main ? 'main' : src.check.includes(r.login ?? '') ? 'check' : r === mainR ? 'auto' : '') as 'main' | 'check' | 'auto' | '',
+        role: (r.login && r.login === src.main ? 'main' : src.check.includes(r.login ?? '') ? 'check' : mainRow?.r === r ? 'auto' : '') as ChartCheckReport['terminals'][number]['role'],
         ok: v.ok,
         reason: v.ok ? null : v.reason,
         reason_text: v.ok ? 'Nến đúng giờ, liền mạch' : FRESH_REASON_TEXT[v.reason],
         detail: v.ok ? '' : v.detail,
         bars: r.bars.length,
         src_tf: r.srcMin ?? r.tfMin,
+        native: native(r),
         last_time: last ? fmtClock(last.t, tz) : '',
         last_close: last?.c ?? null,
         new_ea: r.meta !== undefined,
+        ea_ver: t?.ea_ver ?? '',
+        platform: t?.platform ?? '',
+        ea_current: t?.ea_current ?? false,
         kept: v.ok ? v.kept : null,
       }
     })
-    const base = rows.find((x) => x.tid === mainR?.tid)
+    // Terminal tắt lấy nến / EA không gửi nến / mất kết nối: vẫn liệt kê để biết vì sao không dùng.
+    for (const t of terms) {
+      if (rows.some((x) => x.tid === t.tid)) continue
+      const why = t.role === 'off' ? 'Đã tắt lấy nến' : !t.bars_cap ? 'EA không gửi nến (EA cũ)' : !t.online ? 'Mất kết nối' : 'Không trả nến kịp'
+      rows.push({ tid: t.tid, login: t.login, role: t.role === 'off' ? 'off' : '', ok: false, reason: null, reason_text: why, detail: '', bars: 0, src_tf: 0, native: false, last_time: '', last_close: null, new_ea: false, ea_ver: t.ea_ver, platform: t.platform, ea_current: t.ea_current, kept: null })
+    }
+    const base = mainRow ? rows.find((x) => x.tid === mainRow.r.tid) : undefined
     const cross = rows
       .filter((x) => x !== base && base?.kept && x.kept)
       .map((x) => {
@@ -411,6 +492,8 @@ export class ChartService {
       at,
       main: src.main,
       check: src.check,
+      off: src.off,
+      drawn_by: base ? { login: base.login, tid: base.tid, src_tf: base.src_tf, native: base.native } : null,
       missing,
       terminals: rows.map(({ kept: _k, ...x }) => x),
       cross,
@@ -561,7 +644,7 @@ export class ChartService {
    * Ảnh xem trước từ tín hiệu Entry gần nhất theo kiểu ảnh `style` của nhóm (không gửi gì). Dùng nến đã lưu của tín hiệu đó (đúng khung);
    * chưa có thì xin EA (chờ tối đa 6 giây). Chưa có tín hiệu nào thì vẽ bằng tín hiệu mẫu.
    */
-  async previewPng(style?: ChartStyle): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; reason?: FreshReason; detail?: string; source?: ChartSource; symbol: string; tf: string; chart_tf: string; side: string; at: number; style: ChartStyle } } | { ok: false; error: string }> {
+  async previewPng(style?: ChartStyle): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; reason?: FreshReason; detail?: string; source?: ChartSource; from?: { tid: string; login: string; src_tf: number; native: boolean }; symbol: string; tf: string; chart_tf: string; side: string; at: number; style: ChartStyle } } | { ok: false; error: string }> {
     const st = chartStyleOf(style)
     try {
       const id = this.latestEntry()
@@ -574,28 +657,34 @@ export class ChartService {
       const s = this.signal(id)
       if (!s) return { ok: false, error: 'Không đọc được tín hiệu Entry gần nhất.' }
       const tf = chartTfFor(st, s.sig.tf)
-      const stored = this.o.bars.stored(id, tf)
+      const src = this.sourceFor(st)
+      const stored0 = this.o.bars.stored(id, tf)
+      const stored = stored0 && stored0.sigAt !== undefined && (!src.main || stored0.login === src.main) ? stored0 : null
       let bars: Bar[] | null = stored?.bars ?? null
       let at = stored?.sigAt ?? s.at
       let reason: FreshReason | undefined
       let detail: string | undefined
+      let from: { tid: string; login: string; src_tf: number; native: boolean } | undefined = stored
+        ? { tid: stored.tid, login: stored.login ?? '', src_tf: stored.srcMin ?? stored.tfMin, native: (stored.srcMin ?? stored.tfMin) === stored.tfMin }
+        : undefined
       if (!bars) {
         // Tín hiệu chưa có nến đã kiểm ở khung này: xin nến hiện tại của EA, qua cùng chốt chặn như ảnh thật (tín hiệu quá cũ thì
         // nến hiện tại không còn tới được giờ Entry → ảnh xem trước không nến, ghi lý do).
         const w = this.o.waitMs ?? CHART_BARS_WAIT_MS
-        const src = this.sourceFor(st)
-        const rs = await this.o.bars.fetchMany(s.sig.symbol, tf, w, wantOf(src), Math.max(CHART_BARS, st.bars + 30))
-        const v = this.pick(rs, s.sig, src, bareSymbol(s.sig.symbol), tf, w, st.bars).v
+        const rs = await this.o.bars.fetchMany(s.sig.symbol, tf, w, wantOf(src, this.eligible(src)), Math.max(CHART_BARS, st.bars + 30))
+        const pk = this.pick(rs, s.sig, src, bareSymbol(s.sig.symbol), tf, w, st.bars)
+        const v = pk.v
         if (v.ok) {
           bars = v.kept
           at = v.at
+          if (pk.r) from = { tid: pk.r.tid, login: pk.r.login ?? '', src_tf: pk.r.srcMin ?? pk.r.tfMin, native: (pk.r.srcMin ?? pk.r.tfMin) === pk.r.tfMin }
         } else {
           reason = v.reason
           detail = v.detail.slice(0, 200)
         }
       }
       const png = await this.draw({ ...s.sig, at }, bars, st, tf, reason)
-      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, ...(reason ? { reason } : {}), ...(detail ? { detail: ascii(detail) } : {}), source: this.sourceFor(st), symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, chart_tf: tf, side: s.sig.side, at: s.at, style: st } }
+      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, ...(reason ? { reason } : {}), ...(detail ? { detail: ascii(detail) } : {}), ...(from && bars ? { from } : {}), source: src, symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, chart_tf: tf, side: s.sig.side, at: s.at, style: st } }
     } catch (e) {
       return { ok: false, error: `Không dựng được ảnh chart: ${String((e as Error)?.message ?? e).slice(0, 160)}` }
     }

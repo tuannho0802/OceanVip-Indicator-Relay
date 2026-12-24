@@ -32,3 +32,7 @@
 .ct-check{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
 .ct-check input{width:110px}
 .oc-src-res{margin-top:6px}
+.ct-tbl td.warn{color:var(--warn,#d97706)}
+.ct-sw{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.ct-last{margin:6px 0}
+.oc-go{font-size:12px;margin-left:6px}

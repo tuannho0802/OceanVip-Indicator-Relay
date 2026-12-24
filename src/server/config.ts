@@ -62,6 +62,8 @@ export type ServerConfig = {
   chartMain: string
   /** 0.2.0: 0-2 tài khoản kiểm chéo nến ảnh chart ([] = không kiểm chéo). */
   chartCheck: string[]
+  /** 0.2.1: tài khoản không lấy nến cho ảnh chart (không gửi yêu cầu nến tới terminal đó). */
+  chartOff: string[]
 }
 
 export class ConfigError extends Error { }
@@ -164,6 +166,7 @@ export function loadConfig(baseEnv: NodeJS.ProcessEnv = process.env, settings: S
     retentionDays: int(env, 'OCEAN_RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 0, MAX_RETENTION_DAYS),
     retentionHour: int(env, 'OCEAN_RETENTION_HOUR', DEFAULT_RETENTION_HOUR, 0, 23),
     chartMain: settings.chartMain ?? (/^\d{3,12}$/.test((env.OCEAN_CHART_MAIN ?? '').trim()) ? (env.OCEAN_CHART_MAIN ?? '').trim() : ''),
+    chartOff: settings.chartOff ?? [...new Set((env.OCEAN_CHART_OFF ?? '').split(/[,\s;]+/).filter((x) => /^\d{3,12}$/.test(x)))].slice(0, 50),
     chartCheck: settings.chartCheck ?? [...new Set((env.OCEAN_CHART_CHECK ?? '').split(/[,\s;]+/).filter((x) => /^\d{3,12}$/.test(x)))].slice(0, 2),
   }
 }

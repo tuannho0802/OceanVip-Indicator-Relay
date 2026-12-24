@@ -280,7 +280,9 @@ describe('chart-style: bản cài', () => {
     expect(tfs).toEqual(['H1', 'M3'])
     const now = Math.floor(Date.now() / 1000)
     // MT4 có H1 thật: EA gửi nến H1 (90 cây); M3 thì gửi M1 để Server gộp.
-    for (const q of r1.bars_req ?? []) await ping({ bars: q.tf === 'H1' ? { id: q.id, tf_min: 60, items: m1Bars(now, 90, 60) } : { id: q.id, tf_min: 1, items: m1Bars(now, 270) } })
+    // EA mới gửi kèm dòng @ (0.2.1: EA không có @ không bao giờ được vẽ).
+    const meta = { off: 0, bnow: now, gmt: now, tick: now, sync: true }
+    for (const q of r1.bars_req ?? []) await ping({ bars: q.tf === 'H1' ? { id: q.id, tf_min: 60, items: m1Bars(now, 90, 60), meta } : { id: q.id, tf_min: 1, items: m1Bars(now, 270), meta } })
     push.enqueue(sid)
     await push.tick()
     await a.chart.tick()
@@ -482,9 +484,9 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     const sid = (app.store.db.prepare('SELECT MAX(id) AS id FROM signals').get() as { id: number }).id
     return { app, svc, svgs, calls, remembered, sid }
   }
-  // Giá quanh Entry 4094.54 của RAW. EA đời cũ (không có @): Server nhận lúc AT + 5 giây.
+  // Giá quanh Entry 4094.54 của RAW. EA mới (có @, MT5 M3 thật): Server nhận lúc AT + 5 giây, tick cuối lúc AT + 3.
   const near = (endT: number, n: number): Bar[] => m3(endT, n).map((b) => ({ ...b, o: b.o + 445, h: b.h + 445, l: b.l + 445, c: b.c + 445 }))
-  const res = (bars: Bar[]): BarsResult => ({ bars, tfMin: 3, tid: 't', at: AT + 5 })
+  const res = (bars: Bar[]): BarsResult => ({ bars, tfMin: 3, srcMin: 3, srcLast: bars[bars.length - 1]?.t ?? 0, meta: { off: 0, bnow: AT + 5, gmt: AT + 5, tick: AT + 3, sync: true }, tid: 't', at: AT + 5 })
 
   it('EA trả nến cũ lần đầu → xin lại; lần sau đủ thì vẽ nến mới và lưu', async () => {
     const x = service([res(near(AT - 18 * 60, 90)), res(near(AT, 90))])
@@ -505,7 +507,8 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     try {
       const img = await x.svc.image(x.sid)
       expect(img?.png).toBeNull()
-      expect(img?.skip).toBe('stale')
+      // Lịch sử dừng 12:42 nhưng tick cuối lúc 13:00: nến cuối không chứa tick cuối = lịch sử chưa cập nhật.
+      expect(img?.skip).toBe('not_synced')
       expect(x.calls).toEqual(['M3', 'M3', 'M3', 'M3'])
       expect(x.svgs).toEqual([])
       expect(x.remembered).toEqual([])

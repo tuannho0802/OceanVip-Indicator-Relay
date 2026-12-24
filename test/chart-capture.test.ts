@@ -165,7 +165,8 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
     // Ping của Gateway nhận yêu cầu nến (prefetch chạy ngay lúc Entry về), rồi ping kế tiếp mang nến của EA.
     const r1 = await ping({ acks: [] })
     expect(r1.bars_req?.[0]).toMatchObject({ symbol: 'XAUUSD', tf: 'M3' })
-    await ping({ bars: { id: r1.bars_req?.[0]?.id, tf_min: 1, items: m1Bars(Math.floor(Date.now() / 1000), 270) } })
+    const now = Math.floor(Date.now() / 1000)
+    await ping({ bars: { id: r1.bars_req?.[0]?.id, tf_min: 1, items: m1Bars(now, 270), meta: { off: 0, bnow: now, gmt: now, tick: now, sync: true } } })
     push.enqueue(sid)
     await push.tick()
     expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage'])

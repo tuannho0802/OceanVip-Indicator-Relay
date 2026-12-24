@@ -36,7 +36,7 @@ export const PARITY_CSS = String.raw`
 .pf-log{margin:6px 0 0;padding-left:18px;font-size:12px}.pf-log li{margin:2px 0}.pf-log li.bad{color:var(--bad-t)}
 .vs-f{display:flex;flex-direction:column;gap:10px}.vs-f label input,.vs-f label textarea{width:100%;box-sizing:border-box}
 .vs-now{font-size:12px;color:var(--text2)}
-.vs-ct{display:flex;flex-direction:column;gap:10px}.vs-ct .tbl-wrap{overflow-x:auto}.ct-tbl{border-collapse:collapse;width:100%;font-size:13px}.ct-tbl th,.ct-tbl td{border-bottom:1px solid var(--line2);padding:5px 8px;text-align:left;white-space:nowrap}.ct-tbl td.ok{color:#22c55e}.ct-tbl td.bad{color:#f87171}
+.vs-ct{display:flex;flex-direction:column;gap:10px}.vs-ct .tbl-wrap{overflow-x:auto}.ct-tbl{border-collapse:collapse;width:100%;font-size:13px}.ct-tbl th,.ct-tbl td{border-bottom:1px solid var(--line2);padding:5px 8px;text-align:left;white-space:nowrap}.ct-tbl td.ok{color:#22c55e}.ct-tbl td.bad{color:#f87171}.ct-tbl td.warn{color:#f59e0b}
 .vs-only td:first-child{white-space:nowrap;font-weight:600}
 `
 
@@ -422,41 +422,61 @@ export const PARITY_JS = String.raw`
   }
   function vsAgo(sec) { return sec < 60 ? sec + ' giây trước' : sec < 3600 ? Math.round(sec / 60) + ' phút trước' : Math.round(sec / 3600) + ' giờ trước' }
   function vsCandles(d) {
-    var c = S.vsc && S.vsc.server === S.parServer ? S.vsc : null
+    var c = vsc()
+    var s = d.settings || {}
     var box = h('div', { class: 'card vs-ct' })
-    add(box, h('p', { class: 'muted', text: 'Chọn terminal Vẽ ảnh và 1-2 terminal Kiểm chéo bằng hai ô ở trên (số tài khoản), rồi bấm Lưu cài đặt VPS. Ảnh chart chỉ gửi khi nến đúng giờ Entry, liền mạch và (nếu có kiểm chéo) khớp nhau. Từng nhóm có thể đổi riêng ở phần Kiểu ảnh của nhóm.' }))
-    var t = c && c.terms
-    if (!t) add(box, h('p', { class: 'muted', text: 'Bấm Tải danh sách để xem các terminal đang kết nối với VPS.' }))
-    else if (t.err) add(box, h('div', { class: 'warn', text: t.err }))
-    else if (!t.terminals.length) add(box, h('p', { class: 'muted', text: 'Chưa có terminal nào kết nối qua Gateway của VPS này.' }))
+    add(box, h('p', { class: 'muted', text: 'Ảnh chart kèm tin Entry chỉ gửi khi nến tới đúng giờ Entry, liền mạch và giá khớp. Mỗi terminal: bật/tắt Lấy nến, chọn Vai trò: Tự động (mặc định: ưu tiên terminal có nến khung thật, ví dụ MT5 có M3, rồi MT4 gộp từ M1), Vẽ ảnh, hoặc Kiểm chéo (tối đa 2: ảnh chỉ gửi khi nến khớp). EA cũ không gửi nến không bao giờ được dùng. Bấm Lưu để VPS nhận (vài giây). Mỗi nhóm đổi riêng được trong Kiểu ảnh ở tab Telegram/Zalo.' }))
+    var t = c.terms
+    if (!t && !c.loading) { c.loading = true; setTimeout(function () { acts.vsTerms() }, 0) }
+    var L = t && !t.err ? t.last : null
+    if (L) add(box, h('div', { class: 'note', text: 'Ảnh gần nhất (tín hiệu #' + L.signal + '): nến của tài khoản ' + (L.login || L.tid) + ' · ' + (L.srcMin === L.tfMin ? 'nến M' + L.tfMin + ' của chính terminal' : 'gộp M' + L.tfMin + ' từ nến M' + L.srcMin) }))
+    var main = t && !t.err ? t.main : (s.chartMain || '')
+    var check = t && !t.err ? t.check : (s.chartCheck || [])
+    var off = t && !t.err ? (t.off || []) : (s.chartOff || [])
+    if (!t) add(box, h('p', { class: 'muted fx-skel', text: 'Đang tải danh sách terminal từ VPS…' }))
+    else if (t.err) add(box, h('div', { class: 'warn', text: t.err + ' Vẫn sửa được bằng tay ở ba ô dưới.' }))
+    else if (!t.terminals.length) add(box, h('p', { class: 'muted', text: 'Chưa có terminal nào nối qua Gateway của VPS này.' }))
     else {
       var nowS = Math.floor(Date.now() / 1000)
       add(box, h('div', { class: 'tbl-wrap' }, h('table', { class: 'ct-tbl' },
-        h('thead', null, h('tr', null, ['Tài khoản', 'Vai trò', 'Sàn', 'Nền tảng', 'EA', 'Nến', 'Kết nối'].map(function (x) { return h('th', { text: x }) }))),
+        h('thead', null, h('tr', null, ['Lấy nến', 'Vai trò', 'Tài khoản', 'Sàn', 'MT4/MT5', 'Bản EA', 'Kết nối'].map(function (x) { return h('th', { text: x }) }))),
         h('tbody', null, t.terminals.map(function (r) {
-          var role = r.login && r.login === t.main ? 'Vẽ ảnh' : (r.login && t.check.indexOf(r.login) >= 0 ? 'Kiểm chéo' : '—')
-          return h('tr', null, h('td', { text: r.login || '?' }), h('td', { text: role }), h('td', { text: r.server || '' }), h('td', { text: r.platform || '?' }), h('td', { text: r.ea_ver || '?' }),
-            h('td', { class: r.bars_cap ? 'ok' : 'bad', text: r.bars_cap ? 'Có' : 'Không (EA cũ)' }), h('td', { class: r.online ? 'ok' : 'bad', text: r.online ? 'Đang kết nối' : 'Mất kết nối · ' + vsAgo(Math.max(0, nowS - (r.last_seen || 0))) }))
+          var role = off.indexOf(r.login) >= 0 ? 'off' : r.login && r.login === main ? 'main' : check.indexOf(r.login) >= 0 ? 'check' : 'auto'
+          var canUse = !!r.login && r.bars_cap
+          var ea = (r.ea_ver ? 'OceanRelay ' + r.ea_ver : 'chưa rõ') + (!r.bars_cap ? ' · EA không gửi nến, không dùng' : !r.ea_current ? ' · nên biên dịch EA mới (MT4 0.11.0 / MT5 0.12.0)' : '')
+          return h('tr', { 'data-ct-login': r.login || '' },
+            h('td', null, h('label', { class: 'row', style: 'flex-direction:row;gap:6px' }, h('input', { type: 'checkbox', class: 'sw ct-use', checked: canUse && role !== 'off' ? true : null, disabled: canUse ? null : true, 'aria-label': 'Lấy nến từ tài khoản ' + (r.login || r.tid) }))),
+            h('td', null, h('select', { class: 'ct-role', 'aria-label': 'Vai trò của tài khoản ' + (r.login || r.tid), disabled: canUse && role !== 'off' ? null : true }, [['auto', 'Tự động'], ['main', 'Vẽ ảnh'], ['check', 'Kiểm chéo']].map(function (o) { return h('option', { value: o[0], text: o[1], selected: o[0] === (role === 'off' ? 'auto' : role) ? true : null }) }))),
+            h('td', { text: r.login || '?' }), h('td', { text: r.server || '' }), h('td', { text: r.platform || '?' }),
+            h('td', { class: !r.bars_cap ? 'bad' : !r.ea_current ? 'warn' : 'ok', text: ea }),
+            h('td', { class: r.online ? 'ok' : 'bad', text: r.online ? 'Đang nối' : 'Mất kết nối · ' + vsAgo(Math.max(0, nowS - (r.last_seen || 0))) }))
         })))))
     }
+    // Ba ô nhập tay (cũng là nơi bảng ghi khi bấm Lưu): dùng được cả khi VPS tạm không trả lời.
+    add(box, h('form', { class: 'vs-f', 'data-form': 'vsCt' },
+      h('label', { text: 'Tài khoản Vẽ ảnh (trống = Tự động)' }, h('input', { name: 'chartMain', class: 'num', value: main, inputmode: 'numeric', maxlength: 12, spellcheck: 'false' })),
+      h('label', { text: 'Tài khoản Kiểm chéo (tối đa 2, cách nhau dấu phẩy)' }, h('input', { name: 'chartCheck', value: check.join(', '), maxlength: 40, spellcheck: 'false' })),
+      h('label', { text: 'Tài khoản tắt Lấy nến (cách nhau dấu phẩy)' }, h('input', { name: 'chartOff', value: off.join(', '), maxlength: 700, spellcheck: 'false' })),
+      h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu' }), h('button', { type: 'button', 'data-act': 'vsTerms', text: 'Tải lại' }))))
     add(box, h('div', { class: 'row' },
-      h('button', { type: 'button', 'data-act': 'vsTerms', text: 'Tải danh sách' }),
-      h('input', { id: 'vsCtSym', value: (c && c.sym) || 'XAUUSD', maxlength: 32, spellcheck: 'false', 'aria-label': 'Symbol để kiểm tra', style: 'max-width:9rem' }),
-      h('select', { id: 'vsCtTf', 'aria-label': 'Khung nến để kiểm tra' }, ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'].map(function (x) { return h('option', { value: x, text: x, selected: x === ((c && c.tf) || 'M3') ? true : null }) })),
+      h('input', { id: 'vsCtSym', value: c.sym || 'XAUUSD', maxlength: 32, spellcheck: 'false', 'aria-label': 'Symbol để kiểm tra', style: 'max-width:9rem' }),
+      h('select', { id: 'vsCtTf', 'aria-label': 'Khung nến để kiểm tra' }, ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'].map(function (x) { return h('option', { value: x, text: x, selected: x === (c.tf || 'M3') ? true : null }) })),
       h('button', { type: 'button', class: 'pri', 'data-act': 'vsCheck', text: 'Kiểm tra nến' })))
-    var k = c && c.check
+    var k = c.check
     if (k && k.busy) add(box, h('p', { class: 'muted fx-skel', text: 'Đang xin nến của các terminal (chờ vài giây)…' }))
     else if (k && k.err) add(box, h('div', { class: 'warn', text: k.err }))
     else if (k && k.r) {
       var x = k.r
-      add(box, h('div', { class: x.ok ? 'note' : 'warn', text: (x.ok ? 'Đạt: ' : 'Chưa đạt: ') + x.symbol + ' ' + x.tf + (x.ok ? ' · ảnh chart sẽ gửi được với cài đặt hiện tại' : ' · với cài đặt hiện tại ảnh chart sẽ bị bỏ') }))
+      var by = x.drawn_by
+      add(box, h('div', { class: x.ok ? 'note' : 'warn', text: (x.ok ? 'Đạt: ' : 'Chưa đạt: ') + x.symbol + ' ' + x.tf + (by ? ' · ảnh sẽ vẽ bằng nến tài khoản ' + by.login + (by.native ? ' (nến ' + x.tf + ' của chính terminal)' : ' (gộp từ M' + by.src_tf + ')') : ' · không terminal nào dùng được') + (x.ok ? '' : ' · với cài đặt hiện tại ảnh chart sẽ bị bỏ') }))
       if (x.missing && x.missing.length) add(box, h('div', { class: 'warn', text: 'Tài khoản đã chọn nhưng không trả nến: ' + x.missing.join(', ') }))
-      var roleTxt = { main: 'Vẽ ảnh', check: 'Kiểm chéo', auto: 'Vẽ ảnh (tự chọn)' }
+      var roleTxt = { main: 'Vẽ ảnh', check: 'Kiểm chéo', auto: 'Vẽ ảnh (tự động)', off: 'Tắt lấy nến' }
       if (x.terminals.length) add(box, h('div', { class: 'tbl-wrap' }, h('table', { class: 'ct-tbl' },
-        h('thead', null, h('tr', null, ['Tài khoản', 'Vai trò', 'Kết quả', 'Nến cuối', 'Giá đóng', 'Số nến', 'Chi tiết'].map(function (y) { return h('th', { text: y }) }))),
+        h('thead', null, h('tr', null, ['Tài khoản', 'Vai trò', 'Kết quả', 'Nến', 'Nến cuối', 'Giá đóng', 'Bản EA', 'Chi tiết'].map(function (y) { return h('th', { text: y }) }))),
         h('tbody', null, x.terminals.map(function (r) {
-          return h('tr', null, h('td', { text: r.login || r.tid }), h('td', { text: roleTxt[r.role] || '—' }), h('td', { class: r.ok ? 'ok' : 'bad', text: r.reason_text }), h('td', { text: r.last_time }),
-            h('td', { text: r.last_close === null ? '' : String(r.last_close) }), h('td', { text: r.bars + ' (nguồn M' + r.src_tf + ')' }), h('td', { text: (r.detail || '') + (r.new_ea ? '' : ' · EA cũ: nên biên dịch lại EA mới') }))
+          return h('tr', null, h('td', { text: r.login || r.tid }), h('td', { text: roleTxt[r.role] || '—' }), h('td', { class: r.ok ? 'ok' : 'bad', text: r.reason_text }),
+            h('td', { text: r.bars ? (r.native ? x.tf + ' của terminal' : 'gộp từ M' + r.src_tf) + ' · ' + r.bars + ' nến' : '' }), h('td', { text: r.last_time }),
+            h('td', { text: r.last_close === null ? '' : String(r.last_close) }), h('td', { class: r.ea_current ? '' : 'warn', text: (r.ea_ver || '?') + (r.platform ? ' ' + r.platform : '') }), h('td', { text: r.detail || '' }))
         })))))
       else add(box, h('p', { class: 'muted', text: 'Không terminal nào trả nến trong thời gian chờ.' }))
       ;(x.cross || []).forEach(function (q) { add(box, h('div', { class: q.ok ? 'note' : 'warn', text: 'So ' + q.a + ' với ' + q.b + ': ' + q.detail })) })
@@ -464,12 +484,53 @@ export const PARITY_JS = String.raw`
     return box
   }
   function vsc() { if (!S.vsc || S.vsc.server !== S.parServer) S.vsc = { server: S.parServer }; return S.vsc }
+  // Bảng → ba ô: Tắt lấy nến / Vẽ ảnh / Kiểm chéo (đổi trong bảng thì ô nhập tay đổi theo, bấm Lưu mới gửi).
+  root.addEventListener('change', function (ev) {
+    var el = ev.target
+    if (!el || !el.classList || (!el.classList.contains('ct-use') && !el.classList.contains('ct-role'))) return
+    var tbl = el.closest('table')
+    var f = root.querySelector('form[data-form="vsCt"]')
+    if (!tbl || !f) return
+    if (el.classList.contains('ct-role') && el.value === 'main') tbl.querySelectorAll('select.ct-role').forEach(function (x) { if (x !== el && x.value === 'main') x.value = 'auto' })
+    var main = ''
+    var check = []
+    var off = []
+    tbl.querySelectorAll('tr[data-ct-login]').forEach(function (tr) {
+      var login = tr.getAttribute('data-ct-login')
+      var use = tr.querySelector('input.ct-use')
+      var sel = tr.querySelector('select.ct-role')
+      if (!login || use.disabled) return
+      sel.disabled = !use.checked
+      if (!use.checked) { off.push(login); return }
+      if (sel.value === 'main') main = login
+      if (sel.value === 'check') check.push(login)
+    })
+    if (check.length > 2) { el.value = 'auto'; toast('Chọn tối đa 2 terminal Kiểm chéo', true); check = check.filter(function (x) { return x !== el.closest('tr').getAttribute('data-ct-login') }) }
+    f.elements.namedItem('chartMain').value = main
+    f.elements.namedItem('chartCheck').value = check.join(', ')
+    f.elements.namedItem('chartOff').value = off.join(', ')
+  })
+  forms.vsCt = function (f) {
+    var b = {}
+    var list = function (v) { var a = v.split(/[\s,;]+/).filter(Boolean); return a.length ? a : null }
+    b.chartMain = f.elements.namedItem('chartMain').value.trim()
+    b.chartCheck = list(f.elements.namedItem('chartCheck').value)
+    b.chartOff = list(f.elements.namedItem('chartOff').value)
+    call('PATCH', '/api/vset/' + S.parServer, b).then(function (r) {
+      if (!r) return
+      S.vs = { d: r, server: S.parServer }
+      toast(r.changed === false ? 'Không có gì thay đổi' : 'Đã lưu. VPS nhận trong vài giây khi đang online.')
+      setTimeout(function () { acts.vsTerms() }, 4000)
+      render()
+    })
+  }
   acts.vsTerms = function () {
     var c = vsc()
+    c.loading = true
     api('POST', '/api/chart/' + S.parServer + '/terminals', {}).then(function (r) {
-      c.terms = r.ok ? r.data : { err: 'Không lấy được danh sách: ' + (r.why || 'VPS không trả lời') }
+      c.terms = r.ok ? r.data : { err: 'Không lấy được danh sách terminal: ' + (r.why || 'VPS không trả lời') + '.' }
       render()
-    }).catch(fail)
+    }).catch(function (e) { c.terms = { err: 'Không lấy được danh sách terminal: ' + (e.message || 'lỗi') + '.' }; render() })
   }
   acts.vsCheck = function () {
     var c = vsc()
@@ -481,7 +542,6 @@ export const PARITY_JS = String.raw`
     render()
     api('POST', '/api/chart/' + S.parServer + '/check', { symbol: c.sym, tf: c.tf }).then(function (r) {
       c.check = r.ok ? { r: r.data } : { err: 'Không kiểm được: ' + (r.why || 'VPS không trả lời') }
-      if (!c.terms && r.ok) acts.vsTerms()
       render()
     }).catch(function (e) { c.check = { err: e.message || 'Có lỗi' }; render() })
   }
@@ -513,16 +573,10 @@ export const PARITY_JS = String.raw`
       h('label', { text: 'Tự xóa tín hiệu đã xong trên VPS sau (ngày, 0 = không tự xóa)' },
         h('input', { name: 'retentionDays', class: 'num', value: s.retentionDays === null || s.retentionDays === undefined ? '' : String(s.retentionDays), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + d.default_retention }),
         now(e ? e.retentionDays + ' ngày' : '')),
-      h('label', { text: 'Tài khoản có nến được vẽ lên ảnh chart (terminal Vẽ ảnh)' },
-        h('input', { name: 'chartMain', class: 'num', value: s.chartMain || '', inputmode: 'numeric', maxlength: 12, spellcheck: 'false', placeholder: 'số tài khoản (trống = terminal nào trả nến đúng giờ trước)' }),
-        now(e ? (e.chartMain || 'terminal nào trả trước') : '')),
-      h('label', { text: 'Tài khoản kiểm chéo nến (tối đa 2, cách nhau dấu phẩy)' },
-        h('input', { name: 'chartCheck', value: (s.chartCheck || []).join(', '), maxlength: 40, spellcheck: 'false', placeholder: 'ví dụ 5001234 (MT5 demo sàn khác); trống = không kiểm chéo' }),
-        now(e ? (e.chartCheck && e.chartCheck.length ? 'kiểm chéo với ' + e.chartCheck.join(', ') + ': ảnh chỉ gửi khi nến khớp' : 'không kiểm chéo') : '')),
       h('p', { class: 'muted', text: 'Lọc symbol theo từng tài khoản MT: đặt ở tab Bật/tắt EA (mỗi tài khoản một ô; Worker đặt cho tài khoản nào thì Worker thắng bản cài). Ngày tự xóa ở đây là của VPS; Worker tự xóa tín hiệu của mình theo ô ở tab Tín hiệu.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt VPS' }))))
-    // Terminal lấy nến (bản 0.2.0): danh sách terminal MT4/MT5 trên VPS + nút Kiểm tra nến (VPS xin nến ngay, kiểm như ảnh thật, không gửi gì).
-    add(out, h('h2', { text: 'Terminal lấy nến cho ảnh chart' }))
+    // Nến cho ảnh chart (bản 0.2.1): bảng terminal MT4/MT5 trên VPS (bật/tắt Lấy nến, vai trò) + nút Kiểm tra nến (VPS xin nến ngay, không gửi gì).
+    add(out, h('h2', { id: 'vsCt', text: 'Nến cho ảnh chart: terminal lấy nến' }))
     add(out, vsCandles(d))
     // Cập nhật phần mềm (bản 0.1.8): chu kỳ tự kiểm bản mới + tự cài sửa được từ đây; nút Cập nhật ngay vẫn ở trên VPS.
     add(out, h('h2', { text: 'Cập nhật phần mềm của VPS' }))
@@ -563,9 +617,7 @@ export const PARITY_JS = String.raw`
   forms.vsSave = function (f) {
     // Chỉ gửi ô đã đổi so với lúc trang hiện (ô khác giữ mốc sửa cũ, nên sửa cùng lúc trên VPS ô khác không bị đè).
     var b = {}
-    ;['accounts', 'symbolMap', 'tfs', 'retentionDays', 'chartMain'].forEach(function (k) { var e = f.elements.namedItem(k); if (e && e.value.trim() !== e.defaultValue.trim()) b[k] = e.value.trim() })
-    var cc = f.elements.namedItem('chartCheck')
-    if (cc && cc.value.trim() !== cc.defaultValue.trim()) { var lst = cc.value.split(/[\s,;]+/).filter(Boolean); b.chartCheck = lst.length ? lst : null }
+    ;['accounts', 'symbolMap', 'tfs', 'retentionDays'].forEach(function (k) { var e = f.elements.namedItem(k); if (e && e.value.trim() !== e.defaultValue.trim()) b[k] = e.value.trim() })
     if (Object.keys(b).length === 0) { toast('Bạn chưa đổi ô nào', true); return }
     call('PATCH', '/api/vset/' + S.parServer, b).then(function (r) { if (r) { S.vs = { d: r, server: S.parServer }; toast(r.changed === false ? 'Không có gì thay đổi' : 'Đã lưu. VPS nhận trong vài giây khi đang online.'); render() } })
   }

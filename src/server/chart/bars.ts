@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS chart_bars_tf (
 );`
 /** 0.1.9: giờ tín hiệu theo đồng hồ của nến (bảng có từ 0.1.8 nên thêm cột, có rồi thì bỏ qua). */
 const ADD_SIG_AT = 'ALTER TABLE chart_bars_tf ADD COLUMN sig_at INTEGER'
+/**
+ * 0.2.1: `ok` = 1 khi nến đã qua chốt chặn của bản này (có kiểm lỗ lịch sử); `login`/`src_min` = terminal và khung EA thật sự gửi.
+ * Nến lưu bởi bản cũ (0.1.8 lưu cả nến chưa kiểm, VD ảnh #1354 có lỗ 13:05 → 14:45) không bao giờ được dùng lại.
+ */
+const ADD_COLS = ['ALTER TABLE chart_bars_tf ADD COLUMN ok INTEGER', 'ALTER TABLE chart_bars_tf ADD COLUMN login TEXT', 'ALTER TABLE chart_bars_tf ADD COLUMN src_min INTEGER']
 
 export class ChartBars {
   private seq: number
@@ -90,10 +95,12 @@ export class ChartBars {
     },
   ) {
     o.db.exec(SCHEMA)
-    try {
-      o.db.exec(ADD_SIG_AT)
-    } catch {
-      /* cột đã có */
+    for (const q of [ADD_SIG_AT, ...ADD_COLS]) {
+      try {
+        o.db.exec(q)
+      } catch {
+        /* cột đã có */
+      }
     }
     // id mới sau mỗi lần chạy lại (EA nhớ vài id đã trả và bỏ qua yêu cầu lặp id).
     this.seq = (Date.now() % 1_000_000_000) * 10
@@ -250,32 +257,48 @@ export class ChartBars {
   /** Lưu nến dùng cho ảnh của một tín hiệu theo khung (nút xem trước vẽ lại đúng ảnh). */
   remember(signalId: number, r: BarsResult, sigAt?: number): void {
     this.o.db
-      .prepare('INSERT OR REPLACE INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at, sig_at) VALUES (?,?,?,?,?,?)')
-      .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now, sigAt ?? null)
+      .prepare('INSERT OR REPLACE INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at, sig_at, ok, login, src_min) VALUES (?,?,?,?,?,?,1,?,?)')
+      .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now, sigAt ?? null, r.login ?? null, r.srcMin ?? r.tfMin)
     this.o.db.prepare('DELETE FROM chart_bars_tf WHERE at < ?').run(this.now - KEEP_SEC)
     this.o.db.prepare('DELETE FROM chart_bars WHERE at < ?').run(this.now - KEEP_SEC)
   }
 
   /**
    * Nến đã lưu cho tín hiệu (null = chưa có). `tf` = khung muốn (vắng = bất kỳ khung nào đã lưu, ưu tiên bản mới).
-   * Đọc cả bảng cũ `chart_bars` (bản 0.1.7) để xem trước tín hiệu cũ sau khi cập nhật.
+   * 0.2.1: chỉ nến đã qua chốt chặn của bản 0.2.1 trở lên (`ok = 1`); nến bản cũ lưu (kể cả bảng `chart_bars` của 0.1.7) bị bỏ qua.
    */
   stored(signalId: number, tf?: string): BarsResult | null {
     const want = tf === undefined ? null : tfMinutes(tf)
     if (tf !== undefined && want === null) return null
-    type R = { tf_min: number; bars_json: string; src: string | null; at: number; sig_at?: number | null }
-    const q = (table: string, cols: string) =>
-      (want === null
-        ? this.o.db.prepare(`SELECT ${cols} FROM ${table} WHERE signal_id = ? ORDER BY at DESC LIMIT 1`).get(signalId)
-        : this.o.db.prepare(`SELECT ${cols} FROM ${table} WHERE signal_id = ? AND tf_min = ?`).get(signalId, want)) as R | undefined
-    const r = q('chart_bars_tf', 'tf_min, bars_json, src, at, sig_at') ?? q('chart_bars', 'tf_min, bars_json, src, at')
+    type R = { tf_min: number; bars_json: string; src: string | null; at: number; sig_at: number | null; login: string | null; src_min: number | null }
+    const cols = 'tf_min, bars_json, src, at, sig_at, login, src_min'
+    const r = (want === null
+      ? this.o.db.prepare(`SELECT ${cols} FROM chart_bars_tf WHERE signal_id = ? AND ok = 1 ORDER BY at DESC LIMIT 1`).get(signalId)
+      : this.o.db.prepare(`SELECT ${cols} FROM chart_bars_tf WHERE signal_id = ? AND tf_min = ? AND ok = 1`).get(signalId, want)) as R | undefined
     if (!r) return null
     try {
       const bars = cleanBars(JSON.parse(r.bars_json))
-      return bars.length > 0 ? { bars, tfMin: r.tf_min, tid: r.src ?? '', at: r.at, ...(typeof r.sig_at === 'number' ? { sigAt: r.sig_at } : {}) } : null
+      if (bars.length === 0) return null
+      return {
+        bars,
+        tfMin: r.tf_min,
+        tid: r.src ?? '',
+        at: r.at,
+        ...(typeof r.sig_at === 'number' ? { sigAt: r.sig_at } : {}),
+        ...(r.login ? { login: r.login } : {}),
+        ...(typeof r.src_min === 'number' ? { srcMin: r.src_min } : {}),
+      }
     } catch {
       return null
     }
+  }
+
+  /** Nến của ảnh gần nhất đã vẽ (bảng "Terminal lấy nến": "Ảnh gần nhất lấy nến của …"). */
+  lastUsed(): { signal: number; tfMin: number; tid: string; login: string; srcMin: number; at: number } | null {
+    const r = this.o.db.prepare('SELECT signal_id, tf_min, src, login, src_min, at FROM chart_bars_tf WHERE ok = 1 ORDER BY at DESC LIMIT 1').get() as
+      | { signal_id: number; tf_min: number; src: string | null; login: string | null; src_min: number | null; at: number }
+      | undefined
+    return r ? { signal: r.signal_id, tfMin: r.tf_min, tid: r.src ?? '', login: r.login ?? '', srcMin: r.src_min ?? r.tf_min, at: r.at } : null
   }
 
   private prune(now: number): void {

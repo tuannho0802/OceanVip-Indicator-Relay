@@ -188,7 +188,7 @@ describe('chart-candles: chốt chặn checkChartBars (MT4 M3, MT5 M3, giờ sà
     const old = await viaServer({ vpsSkew: -600, oldEa: true })
     expect(old.meta).toBeUndefined()
     expect(hmVN(old.bars[old.bars.length - 1]?.t ?? 0)).toBe('12:45')
-    expect(verdict(old, sigVps)).toMatchObject({ ok: false, reason: 'stale' })
+    expect(verdict(old, sigVps)).toMatchObject({ ok: false, reason: 'old_ea' })
   })
 
   it('nến lấy TRƯỚC lúc tín hiệu (câu trả lời cũ) → chặn', async () => {
@@ -196,11 +196,8 @@ describe('chart-candles: chốt chặn checkChartBars (MT4 M3, MT5 M3, giờ sà
     expect(v).toMatchObject({ ok: false, reason: 'old_snapshot' })
   })
 
-  it('EA cũ (không có @): nến mới → qua; lịch sử cũ → chặn; nến ở tương lai (giờ sàn sai) → chặn', async () => {
-    expect(verdict(await viaServer({ oldEa: true })).ok).toBe(true)
-    expect(verdict(await viaServer({ oldEa: true, histEnd: AT - 18 * 60 }))).toMatchObject({ ok: false, reason: 'stale' })
-    // EA cũ trừ sai 1 giờ (VPS đặt sai múi giờ nửa giờ...): nến nằm 1 giờ sau giờ VPS.
-    expect(verdict(await viaServer({ oldEa: true, recvVps: AT - 3600 }), AT - 3600)).toMatchObject({ ok: false, reason: 'future' })
+  it('0.2.1: EA cũ (không có @, không kiểm được đồng bộ) KHÔNG bao giờ được vẽ, kể cả nến trông mới', async () => {
+    for (const o of [{}, { histEnd: AT - 18 * 60 }, { recvVps: AT - 3600 }]) expect(verdict(await viaServer({ oldEa: true, ...o }))).toMatchObject({ ok: false, reason: 'old_ea' })
   })
 
   it('giá nến không khớp Entry (sai symbol, VD tài khoản cent giá ×100 hoặc symbol khác) → chặn', async () => {
@@ -220,26 +217,28 @@ describe('chart-candles: chốt chặn checkChartBars (MT4 M3, MT5 M3, giờ sà
 })
 
 /** ChartService với ChartBars giả: mỗi lần xin trả các câu (mỗi Opt là một terminal) đi qua Gateway + ChartBars thật. */
-function service(answers: (Opt | null | Opt[])[], src?: { main: string; check: string[] }, terminals?: () => ChartTerminal[]) {
+function service(answers: (Opt | null | Opt[])[], src?: { main: string; check: string[]; off?: string[] }, terminals?: () => ChartTerminal[]) {
   const app = createApp(baseCfg(), { log: quiet })
   const svgs: string[] = []
   const calls: number[] = []
-  const remembered: { last: number; sigAt?: number }[] = []
+  const wants: { need: number; main?: string }[] = []
+  const remembered: { last: number; sigAt?: number; login?: string; srcMin?: number }[] = []
   const fake = {
     stored: () => null,
-    fetchMany: async () => {
+    fetchMany: async (_s: string, _tf: string, _w: number, want: { need: number; main?: string }) => {
       calls.push(calls.length + 1)
+      wants.push(want)
       const o = answers.shift()
       if (!o) return []
       return Promise.all((Array.isArray(o) ? o : [o]).map((x) => viaServer(x)))
     },
-    remember: (_id: number, r: BarsResult, sigAt?: number) => void remembered.push({ last: r.bars[r.bars.length - 1]?.t ?? 0, sigAt }),
+    remember: (_id: number, r: BarsResult, sigAt?: number) => void remembered.push({ last: r.bars[r.bars.length - 1]?.t ?? 0, sigAt, login: r.login, srcMin: r.srcMin }),
   } as unknown as ChartBars
   const svc = new ChartService({ db: app.store.db, log: quiet, bars: fake, routes: () => [], format: () => undefined, render: async (svg) => (svgs.push(svg), new Uint8Array([1])), clock: () => AT, retryGapMs: 1, ...(src ? { source: () => src } : {}), ...(terminals ? { terminals } : {}) })
   const raw = `OCEAN VIP | BUY ENTRY | OANDA:XAUUSD | M3 | Entry: ${ENTRY} | SL: 3643.025 | TP1 40%: 3653.951 | TP2 80%: 3658.807 | TP3 100%: 3661.235`
   app.store.db.prepare("INSERT INTO signals (raw, kind, received_at, dedupe, status) VALUES (?, 'entry', ?, 'd-' || abs(random()), 'new')").run(raw, AT)
   const sid = (app.store.db.prepare('SELECT MAX(id) AS id FROM signals').get() as { id: number }).id
-  return { app, svc, svgs, calls, remembered, sid }
+  return { app, svc, svgs, calls, wants, remembered, sid }
 }
 describe('chart-candles: ChartService xin lại rồi BỎ ảnh nếu nến không đúng giờ', () => {
 
@@ -254,7 +253,7 @@ describe('chart-candles: ChartService xin lại rồi BỎ ảnh nếu nến kh�
       expect(x.svgs).toHaveLength(1)
       expect(x.svgs[0]).toContain('Candles: MT4/MT5 broker feed · M3')
       expect(x.svgs[0]).not.toContain('EA data ends')
-      expect(x.remembered).toEqual([{ last: Math.floor(AT / 180) * 180, sigAt: AT }])
+      expect(x.remembered).toEqual([expect.objectContaining({ last: Math.floor(AT / 180) * 180, sigAt: AT })])
     } finally {
       x.app.close()
     }
@@ -419,43 +418,57 @@ describe('chart-candles: bản cài thật (Gateway ping → Server → Telegram
     }
   })
 
-  it('giao diện bản cài (candles.js): bảng terminal, chọn vai trò (1 Vẽ ảnh, tối đa 2 Kiểm chéo), Lưu gửi đúng, Kiểm tra nến hiện kết quả', async () => {
+  it('giao diện bản cài (candles.js), máy như của bạn (2 MT4 + 1 MT5 + 1 terminal EA 0.6.0 bỏ dở): Lấy nến bật/tắt, vai trò, bản EA, ảnh gần nhất, Lưu, Kiểm tra nến', async () => {
     const { JSDOM } = await import('jsdom')
     const html = readSource('ui/index.html')
     const card = html.slice(html.indexOf('<section class="card" id="ctCard">'), html.indexOf('</section>', html.indexOf('id="ctCard"')) + 10)
     const dom = new JSDOM(`<!doctype html><body>${card}</body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1:8090/' })
     const w = dom.window as unknown as { eval: (s: string) => void; fetch: typeof fetch; document: Document; Event: typeof Event; close: () => void }
     const posts: { url: string; body: unknown; hdr: Record<string, string> }[] = []
-    const view = { main: '900001', check: [], terminals: [
-      { tid: '900001@Real', login: '900001', server: 'Real-Live', ea_ver: '0.10.0', platform: 'MT4', bars_cap: true, online: true, last_seen: Math.floor(Date.now() / 1000), role: 'main' },
-      { tid: '700777@Demo', login: '700777', server: 'Demo', ea_ver: '0.11.0', platform: 'MT5', bars_cap: true, online: true, last_seen: Math.floor(Date.now() / 1000), role: '' },
-      { tid: '600555@Old', login: '600555', server: 'Old', ea_ver: '0.9.0', platform: '', bars_cap: false, online: false, last_seen: Math.floor(Date.now() / 1000) - 900, role: '' },
+    const now = Math.floor(Date.now() / 1000)
+    const view = { main: '', check: [], off: [], last: { signal: 1354, tfMin: 3, tid: '5001@MT5', login: '5001', srcMin: 3, at: now - 60 }, terminals: [
+      { tid: '4001@A', login: '4001', server: 'BrokerA-Live', ea_ver: '0.11.0', platform: 'MT4', bars_cap: true, online: true, last_seen: now, role: 'auto', ea_current: true },
+      { tid: '4002@B', login: '4002', server: 'BrokerB-Live', ea_ver: '0.11.0', platform: 'MT4', bars_cap: true, online: true, last_seen: now, role: 'auto', ea_current: true },
+      { tid: '5001@MT5', login: '5001', server: 'BrokerC-Live', ea_ver: '0.12.0', platform: 'MT5', bars_cap: true, online: true, last_seen: now, role: 'auto', ea_current: true },
+      { tid: '3001@Old', login: '3001', server: 'Locked', ea_ver: '0.6.0', platform: '', bars_cap: false, online: true, last_seen: now, role: '', ea_current: false },
     ] }
     w.fetch = (async (u: string, init?: RequestInit) => {
       if (init?.method === 'POST') posts.push({ url: u, body: JSON.parse(String(init.body)), hdr: init.headers as Record<string, string> })
       if (u === '/api/chart/terminals') return new Response(JSON.stringify(view))
       if (u === '/api/setup') return new Response(JSON.stringify({ ok: true }))
-      return new Response(JSON.stringify({ symbol: 'XAUUSD', tf: 'M3', ok: false, missing: ['700777'], terminals: [{ tid: '900001@Real', login: '900001', role: 'main', ok: false, reason: 'gap', reason_text: 'lịch sử nến có lỗ (thiếu nến giữa chừng)', detail: 'thiếu 33 nến từ 06:06 tới 07:45 UTC', bars: 160, src_tf: 1, last_time: '14:48', last_close: 4352.5, new_ea: true }], cross: [] }))
+      return new Response(JSON.stringify({ symbol: 'XAUUSD', tf: 'M3', ok: true, missing: [], drawn_by: { login: '5001', tid: '5001@MT5', src_tf: 3, native: true }, terminals: [
+        { tid: '5001@MT5', login: '5001', role: 'auto', ok: true, reason: null, reason_text: 'Nến đúng giờ, liền mạch', detail: '', bars: 160, src_tf: 3, native: true, last_time: '15:58', last_close: 3655.8, new_ea: true, ea_ver: '0.12.0', platform: 'MT5', ea_current: true },
+        { tid: '4001@A', login: '4001', role: '', ok: false, reason: 'gap', reason_text: 'lịch sử nến có lỗ (thiếu nến giữa chừng)', detail: 'thiếu 33 nến từ 06:06 tới 07:45 UTC', bars: 160, src_tf: 1, native: false, last_time: '15:58', last_close: 3655.7, new_ea: true, ea_ver: '0.11.0', platform: 'MT4', ea_current: true },
+        { tid: '3001@Old', login: '3001', role: '', ok: false, reason: null, reason_text: 'EA không gửi nến (EA cũ)', detail: '', bars: 0, src_tf: 0, native: false, last_time: '', last_close: null, new_ea: false, ea_ver: '0.6.0', platform: '', ea_current: false },
+      ], cross: [] }))
     }) as unknown as typeof fetch
     try {
       w.eval(readSource('ui/candles.js'))
-      await vi.waitFor(() => expect(w.document.querySelectorAll('#ctList tr[data-login]')).toHaveLength(3))
+      await vi.waitFor(() => expect(w.document.querySelectorAll('#ctList tr[data-login]')).toHaveLength(4))
+      expect(w.document.getElementById('ctLast')?.textContent).toContain('Ảnh gần nhất (tín hiệu #1354')
+      expect(w.document.getElementById('ctLast')?.textContent).toContain('nến của tài khoản 5001 · nến M3 của chính terminal')
       const txt = w.document.getElementById('ctList')?.textContent ?? ''
-      for (const s of ['MT4', 'MT5', 'Không (EA cũ)', 'Mất kết nối', 'Đang vẽ ảnh bằng nến tài khoản 900001']) expect(txt, s).toContain(s)
-      const sels = [...w.document.querySelectorAll('#ctList select')] as HTMLSelectElement[]
-      expect(sels.map((x) => x.value)).toEqual(['main', '', ''])
-      sels[1]!.value = 'check'
-      sels[1]!.dispatchEvent(new w.Event('change'))
+      for (const s of ['MT4', 'MT5', 'OceanRelay 0.6.0 · EA không gửi nến, không dùng', 'Tự động: terminal có nến khung thật (MT5 có M3) được ưu tiên']) expect(txt, s).toContain(s)
+      const uses = [...w.document.querySelectorAll('#ctList input.ct-use')] as HTMLInputElement[]
+      const sels = [...w.document.querySelectorAll('#ctList select.ct-role')] as HTMLSelectElement[]
+      expect(uses.map((x) => [x.checked, x.disabled])).toEqual([[true, false], [true, false], [true, false], [false, true]])
+      expect(sels.map((x) => x.value)).toEqual(['auto', 'auto', 'auto', 'auto'])
+      expect(sels[3]?.disabled).toBe(true)
+      // Tắt Lấy nến MT4 thứ hai, MT5 vẽ ảnh, MT4 thứ nhất kiểm chéo.
+      uses[1]!.checked = false
+      uses[1]!.dispatchEvent(new w.Event('change'))
+      expect(sels[1]?.disabled).toBe(true)
       sels[2]!.value = 'main'
       sels[2]!.dispatchEvent(new w.Event('change'))
-      expect(sels.map((x) => x.value)).toEqual(['', 'check', 'main'])
+      sels[0]!.value = 'check'
+      sels[0]!.dispatchEvent(new w.Event('change'))
       ;(w.document.getElementById('ctSave') as HTMLButtonElement).click()
       await vi.waitFor(() => expect(posts).toHaveLength(1))
-      expect(posts[0]).toMatchObject({ url: '/api/setup', body: { chartMain: '600555', chartCheck: ['700777'] }, hdr: { 'x-ocean-setup': '1' } })
+      expect(posts[0]).toMatchObject({ url: '/api/setup', body: { chartMain: '5001', chartCheck: ['4001'], chartOff: ['4002'] }, hdr: { 'x-ocean-setup': '1' } })
       ;(w.document.getElementById('ctCheck') as HTMLButtonElement).click()
-      await vi.waitFor(() => expect(w.document.getElementById('ctResult')?.textContent).toContain('Chưa đạt'))
+      await vi.waitFor(() => expect(w.document.getElementById('ctResult')?.textContent).toContain('Đạt'))
       const res = w.document.getElementById('ctResult')?.textContent ?? ''
-      for (const s of ['lịch sử nến có lỗ', '06:06 tới 07:45', 'không trả nến: 700777', '14:48']) expect(res, s).toContain(s)
+      for (const s of ['ảnh sẽ vẽ bằng nến tài khoản 5001 (nến M3 của chính terminal)', 'M3 của terminal · 160 nến', 'gộp từ M1 · 160 nến', 'lịch sử nến có lỗ', 'EA không gửi nến (EA cũ)', '0.6.0']) expect(res, s).toContain(s)
       expect(posts[1]).toMatchObject({ url: '/api/chart/check', body: { symbol: 'XAUUSD', tf: 'M3' } })
     } finally {
       w.close()
@@ -632,15 +645,18 @@ describe('chart-candles: kiểm chéo hai terminal (MT5 demo sàn thứ hai)', (
     expect(part?.eff).toMatchObject({ chartCheck: ['700777'], chartMain: '900001' })
   })
 
-  it('giao diện: bản cài có mục Terminal lấy nến (bảng + Kiểm tra nến); Worker có ô Vẽ ảnh / Kiểm chéo + bảng terminal + Kiểm tra nến', () => {
+  it('giao diện: mục "Nến ảnh chart" có lối vào ở thanh bên, nằm ngay trước Telegram; Worker có bảng terminal (Lấy nến, vai trò) + ba ô + Kiểm tra nến', () => {
     const html = readSource('ui/index.html')
-    for (const s of ['id="ctCard"', 'id="ctList"', 'id="ctCheck"', 'id="ctSave"', 'id="ctResult"', 'src="/candles.js"']) expect(html, s).toContain(s)
+    for (const s of ['id="ctCard"', 'id="ctList"', 'id="ctLast"', 'id="ctCheck"', 'id="ctSave"', 'id="ctResult"', 'src="/candles.js"', 'data-goto="ctCard">Nến ảnh chart</a>']) expect(html, s).toContain(s)
+    expect(html.indexOf('id="ctCard"')).toBeLessThan(html.indexOf('id="tgCard"'))
+    expect(html.indexOf('data-goto="ctCard"')).toBeLessThan(html.indexOf('data-goto="tgCard"'))
     expect(html).not.toContain('id="fCross"')
     const cj = readSource('ui/candles.js')
-    for (const s of ["'/api/chart/terminals'", "'/api/chart/check'", 'chartMain:main', 'chartCheck:check.length?check:null', "'x-ocean-setup':'1'", 'Chọn tối đa 2 terminal Kiểm chéo.']) expect(cj, s).toContain(s)
+    for (const s of ["'/api/chart/terminals'", "'/api/chart/check'", 'chartMain:main', 'chartCheck:check.length?check:null', 'chartOff:off.length?off:null', "'x-ocean-setup':'1'", 'Chọn tối đa 2 terminal Kiểm chéo.']) expect(cj, s).toContain(s)
     const w = readSource('worker/src/ui-parity.ts')
-    for (const s of ["name: 'chartCheck'", "name: 'chartMain'", 'b.chartCheck = lst.length ? lst : null', "'/terminals'", "'/check'", "'data-act': 'vsCheck'"]) expect(w, s).toContain(s)
+    for (const s of ["name: 'chartCheck'", "name: 'chartMain'", "name: 'chartOff'", 'forms.vsCt = function', 'input.ct-use', 'select.ct-role', "'/terminals'", "'/check'", "'data-act': 'vsCheck'", 'Ảnh gần nhất (tín hiệu #']) expect(w, s).toContain(s)
     expect(w).not.toContain("name: 'chartCross'")
+    expect(readSource('ui/chart.js')).toContain('Chọn terminal lấy nến ↗')
   })
 })
 
@@ -762,9 +778,9 @@ describe('chart-candles: chọn terminal theo nhóm + nút Kiểm tra nến', ()
     // Chung: vẽ bằng MAIN, kiểm chéo DEMO. Nhóm đặt src = DEMO: vẽ nến DEMO, kiểm chéo không tính chính nó.
     const x = service([[{ login: MAIN, base: ENTRY + 4.5 }, { login: DEMO }]], { main: MAIN, check: [DEMO] })
     try {
-      expect(x.svc.sourceFor({ ...(await import('../src/shared/chart-style')).CHART_STYLE_DEFAULT, src: DEMO })).toEqual({ main: DEMO, check: [] })
-      expect(x.svc.sourceFor({ ...(await import('../src/shared/chart-style')).CHART_STYLE_DEFAULT, check: 'off' })).toEqual({ main: MAIN, check: [] })
-      expect(x.svc.sourceFor(undefined)).toEqual({ main: MAIN, check: [DEMO] })
+      expect(x.svc.sourceFor({ ...(await import('../src/shared/chart-style')).CHART_STYLE_DEFAULT, src: DEMO })).toEqual({ main: DEMO, check: [], off: [] })
+      expect(x.svc.sourceFor({ ...(await import('../src/shared/chart-style')).CHART_STYLE_DEFAULT, check: 'off' })).toEqual({ main: MAIN, check: [], off: [] })
+      expect(x.svc.sourceFor(undefined)).toEqual({ main: MAIN, check: [DEMO], off: [] })
       const st = { ...(await import('../src/shared/chart-style')).CHART_STYLE_DEFAULT, src: DEMO }
       const img = await x.svc.image(x.sid, st)
       expect(img?.png).not.toBeNull()
@@ -861,6 +877,116 @@ describe('chart-candles: EA mở chart khi lịch sử có lỗ (MT4 chỉ tải
       expect(src).not.toMatch(/BarsHasHole\([^)]*\)\)\s*\{?\s*synced = false/)
     }
     expect(mq4).toContain('TimeDayOfWeek((datetime)fromUtc)')
+  })
+})
+
+describe('chart-candles 0.2.1: ảnh xem trước #1354 (nến 0.1.8 lưu có lỗ), 2 MT4 + 1 MT5, tắt Lấy nến, EA cũ', () => {
+  const MT4A = '4001'
+  const MT4B = '4002'
+  const MT5 = '5001'
+  const term = (login: string, over: Partial<ChartTerminal> = {}): ChartTerminal => ({ tid: `${login}@Broker`, login, server: 'Broker', ea_ver: '0.11.0', online: true, last_seen: AT, bars_cap: true, platform: 'MT4', ...over })
+  const three = () => [term(MT4A), term(MT4B), term(MT5, { ea_ver: '0.12.0', platform: 'MT5' })]
+
+  it('ĐÚNG LỖI ẢNH: xem trước #1354 dùng nến bản 0.1.8 đã lưu (có lỗ 13:05 → 14:45) mà báo "đã kiểm"; nay nến bản cũ lưu bị bỏ, xin lại và kiểm', async () => {
+    const app = createApp(baseCfg(), { log: quiet, chartWaitMs: 30, clock: () => AT1448 + 600 })
+    try {
+      const raw = 'OCEAN VIP | BUY ENTRY | OANDA:XAUUSD | M3 | Entry: 3655.755 | SL: 3651.095 | TP1 40%: 3659.483 | TP2 80%: 3663.211 | TP3 100%: 3665.075'
+      app.store.db.prepare("INSERT INTO signals (raw, kind, received_at, dedupe, status) VALUES (?, 'entry', ?, 'd-1354', 'new')").run(raw, AT1448)
+      const sid = (app.store.db.prepare('SELECT MAX(id) AS id FROM signals').get() as { id: number }).id
+      // Đúng thứ 0.1.8 lưu khi gửi ảnh: nến M3 tới 13:05 rồi từ 14:45, không có cột kiểm (ok), không có sig_at.
+      const holed = [...Array.from({ length: 50 }, (_, i) => U(2026, 12, 24, 6, 6) - (50 - i) * 180), ...Array.from({ length: 2 }, (_, i) => U(2026, 12, 24, 7, 45) + i * 180)]
+      const json = JSON.stringify(holed.map((t) => [t, 3650, 3651, 3649, 3650.5]))
+      app.store.db.prepare("INSERT INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at) VALUES (?, 3, ?, '4001@Broker', ?)").run(sid, json, AT1448 + 5)
+      expect(historyHole(JSON.parse(json).map((b: number[]) => ({ t: b[0], o: b[1], h: b[2], l: b[3], c: b[4] })), 3)).not.toBeNull()
+      const r = await app.chart.previewPng(undefined)
+      expect(r.ok).toBe(true)
+      if (!r.ok) return
+      // Không còn "có nến từ EA, đã kiểm…": không terminal nào trả lời → không có nến, lý do rõ ràng.
+      expect(r.info).toMatchObject({ signal: sid, candles: false, reason: 'no_bars' })
+      expect(r.info.from).toBeUndefined()
+      expect(app.chart['o'].bars.stored(sid, 'M3')).toBeNull()
+      // Nến bản 0.2.1 đã kiểm (ok = 1) thì dùng lại và ghi rõ của terminal nào.
+      app.chart['o'].bars.remember(sid, { bars: holed.slice(0, 40).map((t) => ({ t, o: 3650, h: 3651, l: 3649, c: 3650.5 })), tfMin: 3, srcMin: 3, tid: '5001@Broker', login: MT5, at: AT1448 + 5 }, AT1448)
+      const r2 = await app.chart.previewPng(undefined)
+      expect(r2.ok && r2.info).toMatchObject({ candles: true, from: { login: MT5, src_tf: 3, native: true } })
+      expect(app.chart.terminalsView().last).toMatchObject({ signal: sid, login: MT5, srcMin: 3, tfMin: 3 })
+    } finally {
+      app.close()
+    }
+  })
+
+  it('Tự động (chưa chọn Vẽ ảnh) với 2 MT4 + 1 MT5: chờ cả 3 terminal, vẽ nến MT5 (M3 thật) dù MT4 trả trước', async () => {
+    const x = service([[{ login: MT4A }, { login: MT4B }, { login: MT5, srcMin: 3, n: 90 }]], { main: '', check: [] }, three)
+    try {
+      const img = await x.svc.image(x.sid)
+      expect(img?.png).not.toBeNull()
+      expect(x.wants[0]).toMatchObject({ need: 3 })
+      expect(x.remembered).toEqual([expect.objectContaining({ login: MT5, srcMin: 3 })])
+    } finally {
+      x.app.close()
+    }
+    // MT5 có lỗ (vừa mất kết nối) → tự dùng MT4 (gộp từ M1) đúng giờ, không bỏ ảnh.
+    const y = service([[{ login: MT4A }, { login: MT5, srcMin: 3, n: 90, holes: [[AT - 3600, AT - 1800]] }]], { main: '', check: [] }, three)
+    try {
+      expect((await y.svc.image(y.sid))?.png).not.toBeNull()
+      expect(y.remembered).toEqual([expect.objectContaining({ login: MT4A, srcMin: 1 })])
+    } finally {
+      y.app.close()
+    }
+  })
+
+  it('tắt Lấy nến: câu trả lời của terminal đó bị bỏ (và chỉ còn nó thì không có ảnh); không tính vào số terminal phải chờ', async () => {
+    const x = service(Array.from({ length: CHART_FRESH_TRIES }, () => [{ login: MT4A }]), { main: '', check: [], off: [MT4A] }, three)
+    try {
+      const img = await x.svc.image(x.sid)
+      expect(img?.png).toBeNull()
+      expect(img?.skip).toBe('no_bars')
+      expect(x.wants[0]).toMatchObject({ need: 2 })
+      expect(x.svc.terminalList().map((t) => [t.login, t.role])).toEqual([[MT4A, 'off'], [MT4B, 'auto'], [MT5, 'auto']])
+    } finally {
+      x.app.close()
+    }
+  })
+
+  it('Kiểm tra nến: liệt kê cả terminal tắt Lấy nến và terminal EA cũ không gửi nến (0.6.0), báo terminal nào sẽ vẽ (MT5 nến M3 thật)', async () => {
+    const terms = () => [...three(), term('3001', { ea_ver: '0.6.0', platform: '', bars_cap: false })]
+    const x = service([[{ login: MT4A, now: AT }, { login: MT5, now: AT, srcMin: 3, n: 90 }]], { main: '', check: [], off: [MT4B] }, terms)
+    try {
+      const rep = await x.svc.checkNow({ symbol: 'XAUUSD', tf: 'M3' })
+      expect(rep.drawn_by).toMatchObject({ login: MT5, src_tf: 3, native: true })
+      expect(rep.off).toEqual([MT4B])
+      const row = (l: string) => rep.terminals.find((t) => t.login === l)
+      expect(row(MT5)).toMatchObject({ role: 'auto', ok: true, native: true, platform: 'MT5', ea_ver: '0.12.0', ea_current: true })
+      expect(row(MT4A)).toMatchObject({ role: '', ok: true, native: false, src_tf: 1, platform: 'MT4' })
+      expect(row(MT4B)).toMatchObject({ role: 'off', ok: false, reason_text: 'Đã tắt lấy nến' })
+      expect(row('3001')).toMatchObject({ ok: false, reason_text: 'EA không gửi nến (EA cũ)', ea_ver: '0.6.0', ea_current: false })
+      expect(rep.ok).toBe(true)
+    } finally {
+      x.app.close()
+    }
+  })
+
+  it('bản cài thật: terminal tắt Lấy nến không nhận yêu cầu nến; cài đặt chartOff kiểm, lưu, đồng bộ Worker', async () => {
+    expect(normalizeVsEdit({ chartOff: '4002, 4002, 3001' })).toEqual({ ok: true, value: { chartOff: ['4002', '3001'] }, remove: [] })
+    expect(normalizeVsEdit({ chartOff: 'abc' }).ok).toBe(false)
+    expect(normalizeVsEdit({ chartOff: null })).toMatchObject({ ok: true, remove: ['chartOff'] })
+    expect(sanitizeVsPart({ v: { chartOff: ['4002'] }, at: { chartOff: 5 }, eff: { accounts: [], chartOff: ['4002', 'x'] } })?.eff).toMatchObject({ chartOff: ['4002'] })
+    const app = createApp(baseCfg({ chartOff: ['4002'] }), { log: quiet, chartWaitMs: 200 })
+    await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => r()))
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+    try {
+      const ping = async (login: string) => (await (await fetch(`${base}/api/gw/ping`, { method: 'POST', headers: { authorization: `Bearer ${EA_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ tid: `${login}@B`, login, server: 'B', acks: [], bars_cap: true }) })).json()) as { bars_req?: unknown[] }
+      await ping('4001')
+      await ping('4002')
+      const p = app.chart.checkNow({})
+      await new Promise((r) => setTimeout(r, 20))
+      expect((await ping('4001')).bars_req?.length).toBe(1)
+      expect((await ping('4002')).bars_req).toBeUndefined()
+      const rep = await p
+      expect(rep.terminals.find((t) => t.login === '4002')).toMatchObject({ role: 'off', reason_text: 'Đã tắt lấy nến' })
+    } finally {
+      app.close()
+    }
   })
 })
 

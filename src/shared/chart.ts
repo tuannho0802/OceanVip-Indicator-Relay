@@ -115,7 +115,7 @@ export type FreshInput = {
 }
 
 /** Lý do ảnh KHÔNG được vẽ nến (log + trạng thái ảnh). */
-export type FreshReason = 'no_bars' | 'not_synced' | 'no_ticks' | 'stale' | 'future' | 'old_snapshot' | 'too_few' | 'price_far' | 'gap' | 'cross_missing' | 'cross_mismatch' | 'main_missing'
+export type FreshReason = 'no_bars' | 'not_synced' | 'no_ticks' | 'stale' | 'future' | 'old_snapshot' | 'too_few' | 'price_far' | 'gap' | 'cross_missing' | 'cross_mismatch' | 'main_missing' | 'old_ea'
 
 export type FreshVerdict =
   | { ok: true; /** Giờ tín hiệu theo đồng hồ của nến (đã bù lệch đồng hồ VPS − sàn). */ at: number; /** Lệch đồng hồ VPS so với giờ sàn (giây, + = VPS chậm). */ clockErr: number; kept: Bar[] }
@@ -242,7 +242,7 @@ const hm = (t: number): string => new Date(t * 1000).toISOString().slice(11, 16)
  *  1. Có `@` (EA mới): terminal báo đồng bộ; symbol có tick trong CHART_TICK_MAX_AGE giây; nến cuối EA gửi CHỨA tick cuối của symbol
  *     (lịch sử MT4 chưa cập nhật = nến cuối cũ hơn tick cuối → bắt được, không phụ thuộc đồng hồ); dữ liệu lấy SAU lúc tín hiệu.
  *     Giờ tín hiệu được đổi sang đồng hồ của nến bằng chính phép đo của EA (lệch đồng hồ VPS − sàn không làm lệch nến so với Entry).
- *  2. Không có `@` (EA cũ): nến cuối phải kết thúc trong CHART_OLD_EA_SLACK giây trước lúc Server nhận, và không nằm ở tương lai.
+ *  2. Không có `@` (EA cũ): KHÔNG vẽ (0.2.1, lý do `old_ea`).
  *  3. Cả hai: nến tới đúng nến tín hiệu (hoặc nến ngay trước), ít nhất CHART_MIN_BARS nến, giá Entry nằm trong vùng giá của nến quanh lúc tín hiệu
  *     (lệch xa = sai symbol/sai giờ).
  */
@@ -265,10 +265,8 @@ export function checkChartBars(r: FreshInput, sig: { at: number; entry: number }
     const snap = m.bnow - m.off
     if (snap < at - 5) return no('old_snapshot', `nến lấy lúc ${hm(snap)} UTC, trước tín hiệu ${hm(at)} UTC`)
   } else {
-    const end = r.srcLast + srcSpan
-    if (r.srcLast > r.recvAt + CHART_OLD_EA_SLACK) return no('future', `nến cuối ${hm(r.srcLast)} UTC ở sau giờ VPS ${hm(r.recvAt)} UTC (lệch giờ sàn?)`)
-    if (r.recvAt - end > CHART_OLD_EA_SLACK) return no('stale', `nến cuối ${hm(r.srcLast)} UTC, nhận lúc ${hm(r.recvAt)} UTC: lịch sử terminal cũ`)
-    if (r.recvAt < at - 5) return no('old_snapshot', 'nến nhận trước lúc tín hiệu')
+    // 0.2.1: EA không gửi dòng `@` (MT4 dưới 0.10.0 / MT5 dưới 0.11.0) không kiểm được lịch sử đã đồng bộ, không bao giờ được vẽ ảnh.
+    return no('old_ea', 'EA không gửi dòng @ (EA cũ: MT4 dưới 0.10.0 / MT5 dưới 0.11.0), cần biên dịch EA mới')
   }
   const kept = r.bars.filter((b) => b.t <= at)
   if (!barsReachSignal(kept, at, r.tfMin)) {
@@ -306,6 +304,7 @@ export const FRESH_REASON_TEXT: Record<FreshReason, string> = {
   cross_missing: 'kiểm chéo: chưa có nến đúng giờ từ terminal thứ hai',
   cross_mismatch: 'kiểm chéo: nến hai terminal không khớp nhau',
   main_missing: 'tài khoản vẽ ảnh chưa gửi nến đúng giờ',
+  old_ea: 'EA cũ không được lấy nến (cần biên dịch EA mới)',
 }
 
 /**

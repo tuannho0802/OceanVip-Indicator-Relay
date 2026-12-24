@@ -12,7 +12,7 @@ export const CHART_JS = String.raw`
   S.chart.open = S.chart.open || {}
   var CHART_DEF = { labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry', bars: 60, src: '', check: '' }
   var CHART_BARS = [30, 45, 60, 90, 120, 150]
-  var CHART_REASON = {no_bars: 'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)', not_synced: 'lịch sử nến trên terminal chưa cập nhật', no_ticks: 'symbol không có giá mới (sàn đóng?)', stale: 'nến của EA dừng trước giờ Entry', future: 'giờ nến lệch giờ sàn/đồng hồ VPS', old_snapshot: 'nến lấy trước giờ Entry', too_few: 'quá ít nến trước Entry', price_far: 'giá nến không khớp giá Entry', gap: 'lịch sử nến có lỗ (thiếu nến giữa chừng)', cross_missing: 'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ', cross_mismatch: 'kiểm chéo: nến các terminal không khớp', main_missing: 'terminal vẽ ảnh chưa trả nến'}
+  var CHART_REASON = {no_bars: 'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)', not_synced: 'lịch sử nến trên terminal chưa cập nhật', no_ticks: 'symbol không có giá mới (sàn đóng?)', stale: 'nến của EA dừng trước giờ Entry', future: 'giờ nến lệch giờ sàn/đồng hồ VPS', old_snapshot: 'nến lấy trước giờ Entry', too_few: 'quá ít nến trước Entry', price_far: 'giá nến không khớp giá Entry', gap: 'lịch sử nến có lỗ (thiếu nến giữa chừng)', cross_missing: 'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ', cross_mismatch: 'kiểm chéo: nến các terminal không khớp', main_missing: 'terminal vẽ ảnh chưa trả nến', old_ea: 'EA cũ không được lấy nến (cần biên dịch EA mới)'}
   var CHART_TFS = ['entry', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
   function chartHex(v) { var s = String(v || '').trim().toLowerCase(); return /^#[0-9a-f]{6}$/.test(s) ? s : '' }
   function chartStyleOf(g) {
@@ -36,8 +36,9 @@ export const CHART_JS = String.raw`
     if (!i) return ''
     if (i.sample) return 'Chưa có tín hiệu Entry nào: ảnh dùng tín hiệu mẫu (BUY XAUUSD M3), không có nến.'
     var tf = i.chart_tf && i.chart_tf !== String(i.tf || '').toUpperCase() ? (i.tf || '') + ' · nến ' + i.chart_tf : (i.tf || '')
-    var src = i.source ? ' · nến từ ' + (i.source.main || 'terminal trả trước') + (i.source.check && i.source.check.length ? ', kiểm chéo ' + i.source.check.join(', ') : ', không kiểm chéo') : ''
-    return 'Tín hiệu Entry gần nhất #' + i.signal + ': ' + String(i.side || '').toUpperCase() + ' ' + (i.symbol || '') + ' ' + tf + src + ' · ' + (i.candles ? 'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch' : 'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: ' + (CHART_REASON[i.reason] || CHART_REASON.no_bars) + (i.detail ? ' (' + i.detail + ')' : ''))
+    var src = i.source ? ' · cài đặt: ' + (i.source.main ? 'vẽ bằng tài khoản ' + i.source.main : 'tự chọn terminal') + (i.source.check && i.source.check.length ? ', kiểm chéo ' + i.source.check.join(', ') : ', không kiểm chéo') : ''
+    var from = i.from ? ' · ảnh này vẽ bằng nến tài khoản ' + (i.from.login || i.from.tid) + (i.from.native ? ' (' + (i.chart_tf || i.tf) + ' của chính terminal)' : ' (gộp từ M' + i.from.src_tf + ')') : ''
+    return 'Tín hiệu Entry gần nhất #' + i.signal + ': ' + String(i.side || '').toUpperCase() + ' ' + (i.symbol || '') + ' ' + tf + src + ' · ' + (i.candles ? 'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch' + from : 'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: ' + (CHART_REASON[i.reason] || CHART_REASON.no_bars) + (i.detail ? ' (' + i.detail + ')' : ''))
   }
   function chartSel(key, k, opts, cur, label) {
     return h('select', { 'data-change': 'chartStyle', 'data-key': key, 'data-sk': k, 'aria-label': label }, opts.map(function (o) { return h('option', { value: o[0], text: o[1], selected: o[0] === cur ? true : null }) }))
@@ -51,7 +52,7 @@ export const CHART_JS = String.raw`
       h('summary', null, h('b', { text: 'Kiểu ảnh' }), ' ', h('span', { class: 'muted', text: chartStyleText(s) })),
       h('div', { class: 'chart-grid' },
         chartField('Số nến trước Entry', chartSel(key, 'bars', CHART_BARS.map(function (n) { return [String(n), n + ' nến'] }), String(s.bars), 'Số nến trước Entry'), 'Số nến vẽ bên trái Entry (mặc định 60). Ảnh chỉ gửi khi đủ chừng này nến liền mạch, không có lỗ lịch sử.'),
-        chartField('Nến lấy từ (số tài khoản)', h('input', { 'data-change': 'chartStyle', 'data-key': key, 'data-sk': 'src', value: s.src, inputmode: 'numeric', maxlength: 12, placeholder: 'trống = theo cài đặt chung', 'aria-label': 'Nến lấy từ tài khoản' }), 'Terminal có nến được vẽ lên ảnh của nhóm này. Trống = terminal Vẽ ảnh ở tab Cài đặt VPS (hoặc terminal trả trước).'),
+        chartField('Nến lấy từ (số tài khoản)', h('input', { 'data-change': 'chartStyle', 'data-key': key, 'data-sk': 'src', value: s.src, inputmode: 'numeric', maxlength: 12, placeholder: 'trống = theo cài đặt chung', 'aria-label': 'Nến lấy từ tài khoản' }), 'Terminal có nến được vẽ lên ảnh của nhóm này. Trống = theo bảng Terminal lấy nến ở tab Cài đặt VPS (Tự động: ưu tiên MT5 có nến M3).'),
         chartField('Kiểm chéo', chartSel(key, 'check', [['', 'Theo cài đặt chung'], ['off', 'Tắt cho nhóm này']], s.check, 'Kiểm chéo nến'), 'Theo cài đặt chung = dùng các terminal Kiểm chéo ở tab Cài đặt VPS (ảnh chỉ gửi khi nến khớp). Tắt = nhóm này không kiểm chéo.'),
         chartField('Chữ trên ảnh', chartSel(key, 'labels', [['buy_sell', 'BUY / SELL'], ['long_short', 'LONG / SHORT']], s.labels, 'Chữ hướng lệnh trên ảnh'), 'BUY/SELL (mặc định) hoặc LONG/SHORT: nhãn đầu ảnh, ô Entry, nhãn trên đường Entry và chú thích ảnh.'),
         chartField('Nền', chartSel(key, 'theme', [['dark', 'Tối'], ['light', 'Sáng']], s.theme, 'Nền ảnh'), 'Nền tối (mặc định, kiểu TradingView) hoặc nền sáng.'),

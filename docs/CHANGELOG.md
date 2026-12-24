@@ -1,5 +1,16 @@
 # Lịch sử thay đổi
 
+## 0.2.1 · EA không đổi (MT5 0.12.0 · MT4 0.11.0)
+
+- **Ảnh xem trước #1354 (14:48) báo "đã kiểm, liền mạch" mà nến vẫn có lỗ 13:05 → 14:45**: nút Xem trước dùng lại nến mà bản 0.1.8 đã lưu khi gửi ảnh đó (0.1.8 lưu cả nến chưa kiểm) và không kiểm lại. Nay chỉ dùng lại nến đã qua chốt chặn của bản 0.2.1 (cột `ok`); nến bản cũ lưu bị bỏ, Xem trước xin nến mới và kiểm như ảnh thật. Ảnh thật cũng không dùng lại nến bản cũ.
+- **EA cũ không bao giờ được vẽ ảnh**: EA không gửi dòng kiểm đồng bộ `@` (MT4 dưới 0.10.0, MT5 dưới 0.11.0) bị chặn (lý do `old_ea`); EA không gửi nến (VD 0.6.0) chưa bao giờ được hỏi nến.
+- **Mục "Nến cho ảnh chart: terminal lấy nến" dễ thấy**: có lối vào **Nến ảnh chart** ở thanh bên trang Cài đặt, nằm ngay trước Telegram (0.2.0 để ở cuối, sau Zalo, không có lối vào). Mỗi terminal: công tắc **Lấy nến** (tắt = Server không hỏi nến terminal đó, cài đặt `chartOff`), **Vai trò** Tự động / Vẽ ảnh / Kiểm chéo, **Bản EA** (cảnh báo khi nên biên dịch lại, EA không gửi nến thì ghi "không dùng"), kết nối. Dòng **Ảnh gần nhất** ghi ảnh chart gần nhất vẽ bằng nến của tài khoản nào, nến khung thật hay gộp từ M1. Nút **Chọn terminal lấy nến ↗** trong Kiểu ảnh của mỗi nhóm nhảy tới mục này.
+- **Tự động ưu tiên MT5 có M3 thật**: chưa chọn terminal Vẽ ảnh thì Server chờ câu trả lời của mọi terminal đang bật Lấy nến (tối đa 3, mỗi lần tối đa 6 giây) và vẽ bằng terminal có nến khung thật (MT5 M3) trước, MT4 gộp từ M1 sau; terminal nào có lỗ/cũ thì dùng terminal khác.
+- **Kiểm tra nến** ghi terminal nào sẽ vẽ ảnh, từng terminal là nến khung thật hay gộp, bản EA, và liệt kê cả terminal đã tắt Lấy nến / EA cũ không gửi nến.
+- **Worker** (tab Cài đặt VPS): cùng bảng (Lấy nến, Vai trò, Bản EA, Ảnh gần nhất) tự tải khi mở tab, ba ô nhập tay Vẽ ảnh / Kiểm chéo / Tắt lấy nến khi VPS tạm không trả lời, nút Lưu và Kiểm tra nến. Xem trước của nhóm ghi "ảnh này vẽ bằng nến tài khoản …".
+- Test: `test/chart-candles.test.ts` (đúng ảnh #1354 với nến 0.1.8 lưu có lỗ, 2 MT4 + 1 MT5 chọn MT5, MT5 có lỗ thì dùng MT4, tắt Lấy nến, terminal EA 0.6.0, Kiểm tra nến, giao diện như máy của bạn), `test/ui-parity.test.ts` (Worker lưu ba ô → VPS nhận), sửa test dùng EA không có dòng `@`.
+- Cần: bản cài 0.2.1 (VPS 0.2.0 tự cập nhật). EA không đổi (MT4 0.11.0 / MT5 0.12.0, không cần biên dịch lại nếu đã cài). Không có migration D1; deploy Worker như thường.
+
 ## 0.2.0 · EA OceanRelay MT5 0.12.0 · MT4 0.11.0
 
 - **Chặn ảnh chart có lỗ nến** (ảnh 14:48: Entry 14:48 nhưng nến dừng ~13:05 rồi nhảy sang 14:45, trục giờ 13:00 → 15:00, chữ TP2/TP3 đè nhau). Nguyên nhân: MT4 chỉ tải lịch sử của symbol/khung khi chart đó mở; không mở thì nến mới dựng từ tick nên lịch sử M1 có lỗ, mà nến cuối vẫn chứa tick cuối nên chốt chặn 0.1.9 cho qua. Nay trong các nến sẽ vẽ không được thiếu quá 1 nến liên tiếp, trừ lúc thị trường nghỉ (cuối tuần, nghỉ hằng ngày 20:30–23:30 UTC, Thứ Sáu Tuần Thánh, 25/12 và 1/1 kèm hôm trước đóng sớm, ngày lễ Mỹ đóng sớm; các khoảng nghỉ nối nhau cũng tính). Có lỗ thì xin lại sau 3 giây, vẫn có lỗ thì không gửi ảnh (lý do `gap`). Chữ TP/SL trong hộp chỉ đặt khi đủ chỗ.

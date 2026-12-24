@@ -7,7 +7,7 @@
   const fx=()=>window.oceanFx;
   const DEF={labels:'buy_sell',theme:'dark',up:'#089981',down:'#f23645',wick:'',tf:'entry',bars:60,src:'',check:''};
   const BARS=[30,45,60,90,120,150];
-  const REASON={no_bars:'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)',not_synced:'lịch sử nến trên terminal chưa cập nhật',no_ticks:'symbol không có giá mới (sàn đóng?)',stale:'nến của EA dừng trước giờ Entry',future:'giờ nến lệch giờ sàn/đồng hồ VPS',old_snapshot:'nến lấy trước giờ Entry',too_few:'quá ít nến trước Entry',price_far:'giá nến không khớp giá Entry',gap:'lịch sử nến có lỗ (thiếu nến giữa chừng)',cross_missing:'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ',cross_mismatch:'kiểm chéo: nến các terminal không khớp',main_missing:'terminal vẽ ảnh chưa trả nến'};
+  const REASON={no_bars:'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)',not_synced:'lịch sử nến trên terminal chưa cập nhật',no_ticks:'symbol không có giá mới (sàn đóng?)',stale:'nến của EA dừng trước giờ Entry',future:'giờ nến lệch giờ sàn/đồng hồ VPS',old_snapshot:'nến lấy trước giờ Entry',too_few:'quá ít nến trước Entry',price_far:'giá nến không khớp giá Entry',gap:'lịch sử nến có lỗ (thiếu nến giữa chừng)',cross_missing:'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ',cross_mismatch:'kiểm chéo: nến các terminal không khớp',main_missing:'terminal vẽ ảnh chưa trả nến',old_ea:'EA cũ không được lấy nến (cần biên dịch EA mới)'};
   // Danh sách terminal (cho ô "Nến lấy từ"): GET /api/chart/terminals, nạp một lần.
   let termsP=null;
   const terms=()=>termsP||(termsP=fetch('/api/chart/terminals',{cache:'no-store'}).then(r=>r.ok?r.json():{terminals:[]}).catch(()=>({terminals:[]})));
@@ -29,8 +29,10 @@
     if(i.sample)return 'Chưa có tín hiệu Entry nào: ảnh dùng tín hiệu mẫu (BUY XAUUSD M3), không có nến.';
     const side=String(i.side||'').toUpperCase();
     const tf=i.chart_tf&&i.chart_tf!==String(i.tf||'').toUpperCase()?(i.tf||'')+' · nến '+i.chart_tf:(i.tf||'');
-    const src=i.source?(' · nến từ '+(i.source.main||'terminal trả trước')+(i.source.check&&i.source.check.length?', kiểm chéo '+i.source.check.join(', '):', không kiểm chéo')):'';
-    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+src+' · '+(i.candles?'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch'+(i.source&&i.source.check&&i.source.check.length?' và khớp kiểm chéo':''):'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: '+(REASON[i.reason]||REASON.no_bars)+(i.detail?' ('+i.detail+')':''));
+    const chk=i.source&&i.source.check&&i.source.check.length;
+    const src=i.source?(' · cài đặt: '+(i.source.main?'vẽ bằng tài khoản '+i.source.main:'tự chọn terminal')+(chk?', kiểm chéo '+i.source.check.join(', '):', không kiểm chéo')):'';
+    const from=i.from?(' · ảnh này vẽ bằng nến tài khoản '+(i.from.login||i.from.tid)+(i.from.native?' ('+(i.chart_tf||i.tf)+' của chính terminal)':' (gộp từ M'+i.from.src_tf+')')):'';
+    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+src+' · '+(i.candles?'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch'+(chk?' và khớp kiểm chéo':'')+from:'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: '+(REASON[i.reason]||REASON.no_bars)+(i.detail?' ('+i.detail+')':''));
   }
   function styleText(s){return [s.theme==='light'?'Nền sáng':'Nền tối',s.labels==='long_short'?'LONG/SHORT':'BUY/SELL',s.tf==='entry'?'nến theo khung Entry':'nến '+s.tf,s.bars+' nến',s.src?'nến từ '+s.src:'nến theo cài đặt chung'].concat(s.check==='off'?['không kiểm chéo']:[]).join(' · ')}
   function select(opts,val,label){const s=el('select','oc-sel');s.setAttribute('aria-label',label);for(const [v,t] of opts){const o=el('option','',t);o.value=v;if(v===val)o.selected=true;s.append(o)}return s}
@@ -61,15 +63,15 @@
     wkSame.addEventListener('change',()=>{wk.disabled=wkSame.checked;onChange({wick:wkSame.checked?'':wk.value})});
     const nb=select(BARS.map(n=>[String(n),n+' nến']),String(s.bars),'Số nến trước Entry');
     const src=select([['','Theo cài đặt chung']].concat(s.src?[[s.src,'Tài khoản '+s.src]]:[]),s.src,'Nến lấy từ terminal');
-    terms().then(v=>{for(const t of (v.terminals||[])){if(!t.login||t.login===s.src)continue;const o=el('option','',t.login+' · '+(t.platform||'MT')+' · '+(t.server||'')+(t.bars_cap?'':' (EA cũ)'));o.value=t.login;src.append(o)}});
+    terms().then(v=>{for(const t of (v.terminals||[])){if(!t.login||t.login===s.src||!t.bars_cap||t.role==='off')continue;const o=el('option','',t.login+' · '+(t.platform||'MT')+' · '+(t.server||''));o.value=t.login;src.append(o)}});
     const ck=select([['','Theo cài đặt chung'],['off','Tắt cho nhóm này']],s.check,'Kiểm chéo nến');
     nb.addEventListener('change',()=>onChange({bars:Number(nb.value)}));
     src.addEventListener('change',()=>onChange({src:src.value}));
     ck.addEventListener('change',()=>onChange({check:ck.value}));
     grid.append(
       field('Số nến trước Entry',nb,'Số nến vẽ bên trái Entry (mặc định 60). Ảnh chỉ gửi khi đủ chừng này nến liền mạch, không có lỗ lịch sử.'),
-      field('Nến lấy từ',src,'Terminal có nến được vẽ lên ảnh của nhóm này. Theo cài đặt chung = terminal Vẽ ảnh ở mục 6 (hoặc terminal trả trước).'),
-      field('Kiểm chéo',ck,'Theo cài đặt chung = dùng các terminal Kiểm chéo ở mục 6 (ảnh chỉ gửi khi nến khớp). Tắt = nhóm này không kiểm chéo.'),
+      field('Nến lấy từ',src,'Terminal có nến được vẽ lên ảnh của nhóm này. Theo cài đặt chung = vai trò đặt ở mục "Nến ảnh chart" (Tự động: ưu tiên MT5 có nến M3).'),
+      field('Kiểm chéo',ck,'Theo cài đặt chung = dùng các terminal Kiểm chéo ở mục "Nến ảnh chart" (ảnh chỉ gửi khi nến khớp). Tắt = nhóm này không kiểm chéo.'),
       field('Chữ trên ảnh',lab,'BUY/SELL (mặc định) hoặc LONG/SHORT: nhãn đầu ảnh, ô Entry, nhãn trên đường Entry và chú thích ảnh.'),
       field('Nền',th,'Nền tối (mặc định, kiểu TradingView) hoặc nền sáng.'),
       field('Khung nến',tf,'Theo Entry (mặc định) = cùng khung của tín hiệu (vd. M3). Chọn khung khác để ảnh vẽ nến khung đó (EA gửi nến đúng khung).'),
@@ -77,7 +79,10 @@
     const reset=el('button','btn sm ghost','Về mặc định');reset.type='button';
     reset.title='Nền tối, BUY/SELL, màu nến TradingView (xanh #089981, đỏ #f23645), râu theo thân, nến theo khung Entry, 60 nến, nguồn nến và kiểm chéo theo cài đặt chung.';
     reset.addEventListener('click',()=>onChange(null));
-    grid.append(el('span','grow'),reset);
+    // Lối tắt tới bảng terminal (bật/tắt Lấy nến, vai trò, Kiểm tra nến).
+    const go=el('a','btn sm ghost oc-go','Chọn terminal lấy nến ↗');go.href='#setup';
+    go.addEventListener('click',ev=>{ev.preventDefault();const c=document.getElementById('ctCard');if(c)c.scrollIntoView({behavior:'smooth',block:'start'})});
+    grid.append(el('span','grow'),go,reset);
     box.append(grid);
     const cur=()=>({labels:lab.value,theme:th.value,tf:tf.value,up:up.value,down:dn.value,wick:wkSame.checked?'':wk.value,bars:Number(nb.value),src:src.value,check:ck.value});
     return {box,cur};
