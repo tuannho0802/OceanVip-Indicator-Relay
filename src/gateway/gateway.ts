@@ -334,6 +334,8 @@ export class Gateway {
       // Nến cho ảnh chart (trả lời dòng C|) và việc EA có hiểu C| không. EA đời cũ: bars vắng, bars_cap false.
       bars: bars ?? undefined,
       bars_cap: capBars,
+      // 0.2.0: các khả năng EA báo (`cap=bars,mt4`): Server biết terminal là MT4 hay MT5 cho bảng "Terminal lấy nến".
+      ea_caps: (kv.cap ?? '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9_]{1,16}$/.test(x)).slice(0, 8),
     })
     return { status: r.status, text: r.lines.join('\n') }
   }

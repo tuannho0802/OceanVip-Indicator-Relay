@@ -32,6 +32,9 @@
 //| cuoi toi 4 giay, giu am cac symbol da hoi (doc moi 30 giay), gui |
 //| kem dong @ (gio san, TimeGMT, tick cuoi, dong bo) de Server chi  |
 //| ve anh khi nen dung gio Entry. Lam tron lech gio san 30 phut.    |
+//| v0.12.0: lich su co LO (thieu nen giua chung): EA tu mo chart   |
+//| symbol/khung do (InpBarsOpenChart); Server chan anh co lo. Bao  |
+//| cap=bars,mt5 cho bang Terminal lay nen.                         |
 //| BreakEven (tuy chon, mac dinh TAT): khi lenh TP1 (hoac TP2) chot |
 //| lai thi doi SL cac lenh con lai ve gan gia vao N don vi.         |
 //| EA chi noi chuyen voi Gateway/Server tren VPS (khong goi Worker).|
@@ -48,7 +51,7 @@
 
 #include <Trade\Trade.mqh>
 
-#define EA_VER "0.11.0"
+#define EA_VER "0.12.0"
 
 input string InpGateway = "http://127.0.0.1:47860";  // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int    InpPingSec = 2;                         // Nhip ping (giay, toi thieu 1)
@@ -140,6 +143,7 @@ input string InpNewsExtraWords = "";                                            
 input string _SN2 = "--- Tin nhập tay (MT4 + MT5): mỗi tin dạng yyyy.mm.dd hh:mm, ngăn bằng dấu ; theo Nguồn giờ đã chọn ở trên ---"; // ---
 input string InpNewsManual1 = "";                                                                                                     // Danh sách tin nhập tay 1 (VD: 2026.12.04 20:30;2026.12.10 20:30)
 input string InpNewsManual2 = "";                                                                                                     // Danh sách tin nhập tay 2 (dùng khi danh sách 1 quá dài)
+input bool   InpBarsOpenChart = true;  // Anh chart: lich su nen co lo thi tu mo chart symbol de terminal tai lich su
 
 //+------------------------------------------------------------------+
 //| INPUT TUY CHINH TU XA (Worker -> Server -> Gateway -> EA).       |
@@ -827,7 +831,7 @@ void Ping()
    if(g_pingN % 10 == 0) body += "cfg=" + BuildCfg() + "\n";
    g_pingN++;
    // v0.10.0: bao Gateway EA hieu dong C| (yeu cau nen), kem cau tra loi nen dang cho gui (neu co).
-   body += "cap=bars\n";
+   body += "cap=bars,mt5\n";
    string barsKv = BarsKv();
    long sentBars = (barsKv != "") ? g_barsAnsId : 0;
    body += barsKv;
@@ -1034,6 +1038,62 @@ void BarsWarmTick()
    for(int i = 0; i < g_warmN; i++) iTime(g_warmSym[i], BarsPeriod(g_warmMin[i]), 0);
   }
 
+// Khoang thieu nen [fromUtc, toUtc) co phai luc thi truong nghi (giong isMarketBreak cua Server).
+bool BarsIsBreak(long fromUtc, long toUtc)
+  {
+   if(toUtc <= fromUtc) return true;
+   long sod = (fromUtc / 86400) * 86400;
+   MqlDateTime d;
+   TimeToStruct((datetime)fromUtc, d);
+   int add = (8 - d.day_of_week) % 7;
+   if(add == 0) add = 7;
+   long monday = sod + (long)add * 86400;
+   long friEve = monday - 3 * 86400 - 4 * 3600;
+   if(fromUtc >= friEve && toUtc <= monday) return true;
+   if(((d.mon == 12 && (d.day == 25 || (d.day == 24 && d.hour >= 20))) || (d.mon == 1 && d.day == 1) || (d.mon == 12 && d.day == 31 && d.hour >= 20)) && toUtc - fromUtc <= 2 * 86400) return true;
+   if(toUtc - fromUtc <= 9000)
+     {
+      long a = fromUtc - sod;
+      long b = toUtc - sod;
+      if(a >= 73800 && b <= 84600) return true;
+     }
+   return false;
+  }
+
+// Lich su co lo (thieu > 1 nen giua chung, khong phai luc thi truong nghi).
+bool BarsHasHole(MqlRates &r[], int got, int useMin, long off)
+  {
+   if(useMin >= 240) return false;
+   long span = (long)useMin * 60;
+   for(int k = 1; k < got; k++)
+     {
+      long a = (long)r[k - 1].time;
+      long b = (long)r[k].time;
+      long missing = (b - a) / span - 1;
+      if(missing > 1 && !BarsIsBreak(a + span - off, b - off)) return true;
+     }
+   return false;
+  }
+
+// Lich su co lo: mo chart symbol/khung do (moi cap mot lan) de terminal tai doan thieu.
+string g_openedCharts = "";
+void BarsOpenChart(string sym, int useMin)
+  {
+   if(!InpBarsOpenChart) return;
+   ENUM_TIMEFRAMES per = BarsPeriod(useMin);
+   string key = sym + "/" + IntegerToString(useMin) + ";";
+   if(StringFind(g_openedCharts, key) >= 0) return;
+   long id = ChartFirst();
+   while(id >= 0)
+     {
+      if(ChartSymbol(id) == sym && ChartPeriod(id) == per) { g_openedCharts += key; return; }
+      id = ChartNext(id);
+     }
+   long nid = ChartOpen(sym, per);
+   g_openedCharts += key;
+   Print("OceanRelay anh chart: lich su ", sym, " M", useMin, " co lo, da mo chart de terminal tai lich su (id ", nid, ")");
+  }
+
 // Tra "tfPhut|t,o,h,l,c;...;@,off,bnow,gmt,tick,sync" hoac "err|ma". synced = terminal bao dong bo va nen cuoi chua tick cuoi.
 // Dong @ co 6 truong: Gateway doi cu bo qua nhu dong nen hong.
 string BuildBars(string want, string tf, int n, bool &synced)
@@ -1063,6 +1123,8 @@ string BuildBars(string want, string tf, int n, bool &synced)
    datetime bnow = TimeTradeServer();
    datetime gmt = TimeGMT();
    long off = (long)MathRound(((long)bnow - (long)gmt) / 1800.0) * 1800;
+   // Lich su co lo: KHONG tu ket luan (Server kiem lo theo lich nghi cua thi truong); chi mo chart de terminal tai doan thieu.
+   if(BarsHasHole(r, got, useMin, off)) BarsOpenChart(sym, useMin);
    string txt = IntegerToString(useMin) + "|";
    string chunk = "";
    for(int k = 0; k < got; k++)

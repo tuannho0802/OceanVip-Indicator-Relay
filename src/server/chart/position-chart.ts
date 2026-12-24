@@ -43,6 +43,8 @@ export type ChartOptions = {
   brand?: string
   /** Dòng ghi chú góc trái dưới (vd. nguồn nến). */
   note?: string
+  /** 0.2.0: số nến trước Entry hiện trên ảnh (mặc định 60). */
+  before?: number
   /** Kiểu ảnh của nhóm (mặc định: nền tối, BUY/SELL, màu nến TradingView). */
   style?: ChartStyle
   /** Khung của nến đã vẽ (khi nhóm chọn khung khác khung tín hiệu). Mặc định = khung tín hiệu. */
@@ -347,7 +349,7 @@ export function positionChartSvg(sig: ChartSignal, bars: readonly Bar[] | null, 
     const zone = { from: startIdx, to: right + 1 }
     host.attachPrimitive(zonePrimitive(sig, zone, th))
     // Khoảng 60 nến trước Entry: nến đủ to để đọc cả khi Telegram thu nhỏ ảnh, vẫn thấy xu hướng.
-    const before = Math.min(real.length > 0 ? startIdx + 1 : pad, 60)
+    const before = Math.min(real.length > 0 ? startIdx + 1 : pad, Math.max(20, Math.min(200, Math.floor(o.before ?? 60))))
     chart.timeScale().setVisibleLogicalRange({ from: startIdx - before + 0.5, to: right + 0.5 })
     flush()
     const shot = chart.takeScreenshot()
@@ -508,6 +510,10 @@ function overlay(f: FrameIn): string {
     // Chữ nằm phía trong hộp (vùng lời phía trên đường với lệnh mua, phía dưới với lệnh bán; SL ngược lại).
     const above = l.key === 'sl' ? !long : long
     const ty = above ? v + 15 : v - 6
+    // 0.2.0: chữ chỉ đặt khi dải giữa vạch này và vạch kế bên đủ cao (ảnh 14:48: TP2 và TP3 sát nhau, chữ đè lên vạch TP2).
+    const ys = levels.map((x) => pv(x.price)).filter((y): y is number => y !== null && Math.abs(y - v) > 0.5)
+    const room = above ? Math.min(Infinity, ...ys.filter((y) => y > v).map((y) => y - v)) : Math.min(Infinity, ...ys.filter((y) => y < v).map((y) => v - y))
+    if (room < 18) continue
     if (!free(ty - 4, 14) || ty < 12 || ty > plotH - 4) continue
     placed.push(ty - 4)
     out.push(tag(bx0 + 10, ty, l.title, l.color))

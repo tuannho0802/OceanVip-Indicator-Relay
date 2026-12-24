@@ -29,6 +29,9 @@ export type SetupView = {
   /** Tự xóa tín hiệu đã xong sau số ngày này (0 = không tự xóa) và mức mặc định. */
   retentionDays: number
   defaultRetentionDays: number
+  /** 0.2.0: tài khoản vẽ ảnh chart ('' = terminal nào trả trước) và 0-2 tài khoản kiểm chéo nến. */
+  chartMain: string
+  chartCheck: string[]
   /** 'ui' = đặt trên giao diện; 'env' = từ server.env; 'none' = chưa cài đặt. */
   source: 'ui' | 'env' | 'none'
   mode: 'quick' | 'public' | 'none'
@@ -74,6 +77,8 @@ export class SetupController {
       defaultGatewayPort: DEFAULT_GW_PORT,
       retentionDays: cfg.retentionDays,
       defaultRetentionDays: DEFAULT_RETENTION_DAYS,
+      chartMain: cfg.chartMain,
+      chartCheck: [...cfg.chartCheck],
       source: Object.keys(s).length > 0 ? 'ui' : cfg.workerUrl ? 'env' : 'none',
       mode: cfg.publicUrl ? 'public' : cfg.quickTunnel ? 'quick' : 'none',
     }
@@ -126,6 +131,8 @@ export class SetupController {
     cfg.symbolMap = next.symbolMap
     cfg.tfs = next.tfs
     cfg.retentionDays = next.retentionDays
+    cfg.chartMain = next.chartMain
+    cfg.chartCheck = next.chartCheck
     log.info(`đã nhận cài đặt chung từ Worker: tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs ? cfg.tfs.join(',') || 'tất cả' : 'mặc định'} giữTínHiệu=${cfg.retentionDays}ngày`)
     return true
   }

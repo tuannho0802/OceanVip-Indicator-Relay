@@ -10,7 +10,9 @@
 export const CHART_JS = String.raw`
   S.chart = S.chart || { prev: {}, open: {} }
   S.chart.open = S.chart.open || {}
-  var CHART_DEF = { labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry' }
+  var CHART_DEF = { labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry', bars: 60, src: '', check: '' }
+  var CHART_BARS = [30, 45, 60, 90, 120, 150]
+  var CHART_REASON = {no_bars: 'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)', not_synced: 'lịch sử nến trên terminal chưa cập nhật', no_ticks: 'symbol không có giá mới (sàn đóng?)', stale: 'nến của EA dừng trước giờ Entry', future: 'giờ nến lệch giờ sàn/đồng hồ VPS', old_snapshot: 'nến lấy trước giờ Entry', too_few: 'quá ít nến trước Entry', price_far: 'giá nến không khớp giá Entry', gap: 'lịch sử nến có lỗ (thiếu nến giữa chừng)', cross_missing: 'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ', cross_mismatch: 'kiểm chéo: nến các terminal không khớp', main_missing: 'terminal vẽ ảnh chưa trả nến'}
   var CHART_TFS = ['entry', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
   function chartHex(v) { var s = String(v || '').trim().toLowerCase(); return /^#[0-9a-f]{6}$/.test(s) ? s : '' }
   function chartStyleOf(g) {
@@ -22,16 +24,20 @@ export const CHART_JS = String.raw`
     s.down = chartHex(s.down) || CHART_DEF.down
     s.wick = chartHex(s.wick)
     if (CHART_TFS.indexOf(s.tf) < 0) s.tf = 'entry'
+    s.bars = CHART_BARS.indexOf(Number(s.bars)) < 0 ? 60 : Number(s.bars)
+    s.src = /^[0-9]{3,12}$/.test(String(s.src || '')) ? String(s.src) : ''
+    s.check = s.check === 'off' ? 'off' : ''
     return s
   }
   function chartStyleText(s) {
-    return (s.theme === 'light' ? 'Nền sáng' : 'Nền tối') + ' · ' + (s.labels === 'long_short' ? 'LONG/SHORT' : 'BUY/SELL') + ' · ' + (s.tf === 'entry' ? 'nến theo khung Entry' : 'nến ' + s.tf)
+    return (s.theme === 'light' ? 'Nền sáng' : 'Nền tối') + ' · ' + (s.labels === 'long_short' ? 'LONG/SHORT' : 'BUY/SELL') + ' · ' + (s.tf === 'entry' ? 'nến theo khung Entry' : 'nến ' + s.tf) + ' · ' + s.bars + ' nến · ' + (s.src ? 'nến từ ' + s.src : 'nến theo cài đặt chung') + (s.check === 'off' ? ' · không kiểm chéo' : '')
   }
   function chartDescribe(i) {
     if (!i) return ''
     if (i.sample) return 'Chưa có tín hiệu Entry nào: ảnh dùng tín hiệu mẫu (BUY XAUUSD M3), không có nến.'
     var tf = i.chart_tf && i.chart_tf !== String(i.tf || '').toUpperCase() ? (i.tf || '') + ' · nến ' + i.chart_tf : (i.tf || '')
-    return 'Tín hiệu Entry gần nhất #' + i.signal + ': ' + String(i.side || '').toUpperCase() + ' ' + (i.symbol || '') + ' ' + tf + ' · ' + (i.candles ? 'có nến từ EA, đã kiểm đúng giờ Entry' : 'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: ' + ({no_bars: 'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)', not_synced: 'lịch sử nến trên terminal chưa cập nhật', no_ticks: 'symbol không có giá mới (sàn đóng?)', stale: 'nến của EA dừng trước giờ Entry', future: 'giờ nến lệch giờ sàn/đồng hồ VPS', old_snapshot: 'nến lấy trước giờ Entry', too_few: 'quá ít nến trước Entry', price_far: 'giá nến không khớp giá Entry'}[i.reason] || 'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)'))
+    var src = i.source ? ' · nến từ ' + (i.source.main || 'terminal trả trước') + (i.source.check && i.source.check.length ? ', kiểm chéo ' + i.source.check.join(', ') : ', không kiểm chéo') : ''
+    return 'Tín hiệu Entry gần nhất #' + i.signal + ': ' + String(i.side || '').toUpperCase() + ' ' + (i.symbol || '') + ' ' + tf + src + ' · ' + (i.candles ? 'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch' : 'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: ' + (CHART_REASON[i.reason] || CHART_REASON.no_bars) + (i.detail ? ' (' + i.detail + ')' : ''))
   }
   function chartSel(key, k, opts, cur, label) {
     return h('select', { 'data-change': 'chartStyle', 'data-key': key, 'data-sk': k, 'aria-label': label }, opts.map(function (o) { return h('option', { value: o[0], text: o[1], selected: o[0] === cur ? true : null }) }))
@@ -44,6 +50,9 @@ export const CHART_JS = String.raw`
     return h('details', { class: 'chart-style', 'data-chart-open': key, open: S.chart.open[key] ? true : null },
       h('summary', null, h('b', { text: 'Kiểu ảnh' }), ' ', h('span', { class: 'muted', text: chartStyleText(s) })),
       h('div', { class: 'chart-grid' },
+        chartField('Số nến trước Entry', chartSel(key, 'bars', CHART_BARS.map(function (n) { return [String(n), n + ' nến'] }), String(s.bars), 'Số nến trước Entry'), 'Số nến vẽ bên trái Entry (mặc định 60). Ảnh chỉ gửi khi đủ chừng này nến liền mạch, không có lỗ lịch sử.'),
+        chartField('Nến lấy từ (số tài khoản)', h('input', { 'data-change': 'chartStyle', 'data-key': key, 'data-sk': 'src', value: s.src, inputmode: 'numeric', maxlength: 12, placeholder: 'trống = theo cài đặt chung', 'aria-label': 'Nến lấy từ tài khoản' }), 'Terminal có nến được vẽ lên ảnh của nhóm này. Trống = terminal Vẽ ảnh ở tab Cài đặt VPS (hoặc terminal trả trước).'),
+        chartField('Kiểm chéo', chartSel(key, 'check', [['', 'Theo cài đặt chung'], ['off', 'Tắt cho nhóm này']], s.check, 'Kiểm chéo nến'), 'Theo cài đặt chung = dùng các terminal Kiểm chéo ở tab Cài đặt VPS (ảnh chỉ gửi khi nến khớp). Tắt = nhóm này không kiểm chéo.'),
         chartField('Chữ trên ảnh', chartSel(key, 'labels', [['buy_sell', 'BUY / SELL'], ['long_short', 'LONG / SHORT']], s.labels, 'Chữ hướng lệnh trên ảnh'), 'BUY/SELL (mặc định) hoặc LONG/SHORT: nhãn đầu ảnh, ô Entry, nhãn trên đường Entry và chú thích ảnh.'),
         chartField('Nền', chartSel(key, 'theme', [['dark', 'Tối'], ['light', 'Sáng']], s.theme, 'Nền ảnh'), 'Nền tối (mặc định, kiểu TradingView) hoặc nền sáng.'),
         chartField('Khung nến', chartSel(key, 'tf', CHART_TFS.map(function (t) { return [t, t === 'entry' ? 'Theo Entry' : t] }), s.tf, 'Khung nến'), 'Theo Entry (mặc định) = cùng khung của tín hiệu. Chọn khung khác để ảnh vẽ nến khung đó.'),
@@ -79,6 +88,7 @@ export const CHART_JS = String.raw`
       var k = c.getAttribute('data-sk')
       if (k === 'wick_same') { if (c.checked) s.wick = '' }
       else if (k === 'wick') { if (!c.disabled) s.wick = c.value }
+      else if (k === 'bars') s.bars = Number(c.value)
       else s[k] = c.value
     })
     return s
@@ -119,7 +129,8 @@ export const CHART_JS = String.raw`
       var blk = root.querySelector('[data-chart="' + key + '"]')
       var wc = blk ? blk.querySelector('[data-sk="wick"]') : null
       part.wick = el.checked ? '' : (wc ? wc.value : '#787b86')
-    } else part[k] = el.value
+    } else if (k === 'bars') part.bars = Number(el.value)
+    else part[k] = el.value
     chartSave(key, part)
   })
   // Nhớ khối "Kiểu ảnh" nào đang mở khi trang dựng lại (toggle không nổi lên nên bắt ở pha capture).

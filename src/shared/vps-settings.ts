@@ -9,9 +9,23 @@ import { type Stamped, mergeStamped, restamp, sanitizeStamped } from './stamped'
  */
 export const DEFAULT_RETENTION_DAYS = 7
 export const MAX_RETENTION_DAYS = 3650
-export const VPS_SETTING_KEYS = ['accounts', 'symbolMap', 'tfs', 'retentionDays'] as const
+export const VPS_SETTING_KEYS = ['accounts', 'symbolMap', 'tfs', 'retentionDays', 'chartMain', 'chartCheck'] as const
 export type VpsSettingKey = (typeof VPS_SETTING_KEYS)[number]
-export type VpsSettings = { accounts?: string[]; symbolMap?: Record<string, string>; tfs?: string[]; retentionDays?: number; updHours?: number; updAuto?: boolean }
+export type VpsSettings = {
+  accounts?: string[]
+  symbolMap?: Record<string, string>
+  tfs?: string[]
+  retentionDays?: number
+  updHours?: number
+  updAuto?: boolean
+  /** 0.2.0: số tài khoản có nến được vẽ lên ảnh chart (vắng = terminal nào trả nến đúng giờ trước). */
+  chartMain?: string
+  /**
+   * 0.2.0: 1–2 tài khoản dùng để KIỂM CHÉO nến (VD MT5 demo của sàn khác). Có thì ảnh chỉ gửi khi nến của tài khoản vẽ ảnh và của ít nhất
+   * một tài khoản kiểm chéo cùng qua chốt chặn và khớp nhau. Vắng / [] = không kiểm chéo.
+   */
+  chartCheck?: string[]
+}
 
 /**
  * Bản 0.1.8 (ui-parity): chu kỳ tự kiểm bản mới (giờ, 0 = tắt) và "Tự cài khi có bản mới" của mục Cập nhật phần mềm cũng sửa được
@@ -125,6 +139,26 @@ export function normalizeVpsSettings(input: Record<string, unknown>): { ok: true
       }
     }
   }
+  if ('chartMain' in input) {
+    const v = input.chartMain
+    if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('chartMain')
+    else if ((typeof v !== 'string' && typeof v !== 'number') || !/^\d{3,12}$/.test(String(v).trim()))
+      return { ok: false, error: 'Tài khoản vẽ ảnh chart là số tài khoản MT4/MT5 (3-12 chữ số), hoặc để trống (terminal nào trả trước).' }
+    else value.chartMain = String(v).trim()
+  }
+  if ('chartCheck' in input) {
+    if (input.chartCheck === null) remove.push('chartCheck')
+    else {
+      const a = list(input.chartCheck)
+      if (a === null) return { ok: false, error: 'Tài khoản kiểm chéo nến không hợp lệ.' }
+      const bad = a.find((x) => !/^\d{3,12}$/.test(x))
+      if (bad !== undefined) return { ok: false, error: `Tài khoản kiểm chéo nến chỉ gồm chữ số (3-12 số), cách nhau bằng dấu phẩy. "${bad.slice(0, 20)}" không hợp lệ.` }
+      const u = [...new Set(a)]
+      if (u.length > 2) return { ok: false, error: 'Chọn tối đa 2 tài khoản kiểm chéo nến.' }
+      if (u.length === 0) remove.push('chartCheck')
+      else value.chartCheck = u
+    }
+  }
   if ('retentionDays' in input) {
     const v = input.retentionDays
     if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('retentionDays')
@@ -144,15 +178,15 @@ export function normalizeVpsSettings(input: Record<string, unknown>): { ok: true
 
 export type VsPart = Stamped & {
   /** Giá trị VPS đang chạy thật (kể cả lấy từ server.env / mặc định), chỉ để Worker hiển thị. Luôn lấy theo VPS. */
-  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number; upd?: VsUpdEff }
+  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number; chartMain?: string; chartCheck?: string[]; upd?: VsUpdEff }
 }
 /** Trạng thái cập nhật của VPS (chỉ để Worker hiển thị, bản 0.1.8). */
 export type VsUpdEff = { current: string; latest: string | null; newer: boolean; lastCheckAt: number | null; nextCheckAt: number | null; canInstall: boolean; reason: string; phase: string }
-const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays|updHours|updAuto)$/
+const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays|chartMain|chartCheck|updHours|updAuto)$/
 
 /** Kiểm lại giá trị của từng khóa (dữ liệu từ bên kia): khóa hỏng bị bỏ. */
 export function sanitizeVsPart(input: unknown): VsPart | undefined {
-  const s = sanitizeStamped(input, VS_KEY_RE, 8, 64 * 1024)
+  const s = sanitizeStamped(input, VS_KEY_RE, 10, 64 * 1024)
   if (!s) return undefined
   const out: VsPart = { v: {}, at: {} }
   for (const k of Object.keys(s.v)) {
@@ -174,6 +208,8 @@ export function sanitizeVsPart(input: unknown): VsPart | undefined {
     const map = isObj(e.symbolMap) ? Object.fromEntries(Object.entries(e.symbolMap).filter(([a, b]) => SYMBOL_RE.test(a) && typeof b === 'string' && SYMBOL_RE.test(b)).slice(0, 100)) as Record<string, string> : null
     const tfs = Array.isArray(e.tfs) ? e.tfs.filter((x): x is string => typeof x === 'string' && TF_RE.test(x)).slice(0, 30) : null
     out.eff = { accounts: acc, symbolMap: map, tfs, retentionDays: n(e.retentionDays, DEFAULT_RETENTION_DAYS), defaultRetentionDays: n(e.defaultRetentionDays, DEFAULT_RETENTION_DAYS) }
+    if (Array.isArray(e.chartCheck)) out.eff.chartCheck = e.chartCheck.filter((x): x is string => typeof x === 'string' && /^\d{3,12}$/.test(x)).slice(0, 2)
+    if (typeof e.chartMain === 'string' && /^(\d{3,12})?$/.test(e.chartMain)) out.eff.chartMain = e.chartMain
     const u = e.upd
     if (isObj(u)) {
       const str = (x: unknown, max: number) => (typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max) : '')

@@ -29,9 +29,13 @@ export type Settings = {
   gatewayPort?: number
   /** Tự xóa tín hiệu đã xong cũ hơn số ngày này; 0 = không tự xóa. */
   retentionDays?: number
+  /** 0.2.0: số tài khoản có nến được vẽ lên ảnh chart (vắng = terminal nào trả trước). */
+  chartMain?: string
+  /** 0.2.0: 1-2 tài khoản kiểm chéo nến ảnh chart (src/shared/vps-settings.ts). */
+  chartCheck?: string[]
 }
 
-export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays'] as const
+export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays', 'chartMain', 'chartCheck'] as const
 
 export const settingsPath = (dataDir: string): string => path.join(dataDir, 'settings.json')
 

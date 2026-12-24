@@ -20,3 +20,15 @@
 .oc-wick input[type=checkbox]{flex:none!important;min-width:0!important;width:auto}
 .oc-style-grid .grow{grid-column:1/-2}
 @media (max-width:560px){.oc-style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oc-style-grid .grow{display:none}}
+
+/* 0.2.0: Terminal lấy nến cho ảnh chart + kết quả Kiểm tra nến (ui/candles.js). */
+.ct-list,.ct-result{overflow-x:auto}
+.ct-tbl{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}
+.ct-tbl th,.ct-tbl td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
+.ct-tbl td:last-child{white-space:normal}
+.ct-tbl th{color:var(--muted);font-weight:600}
+.ct-tbl td.ok{color:var(--buy)}
+.ct-tbl td.bad{color:var(--sell)}
+.ct-check{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
+.ct-check input{width:110px}
+.oc-src-res{margin-top:6px}

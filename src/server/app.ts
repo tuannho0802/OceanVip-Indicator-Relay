@@ -226,7 +226,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   if (deps.setup) {
     const setup = deps.setup
     telegram.vsHook = {
-      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, ...updEff() } }),
+      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, chartMain: cfg.chartMain, chartCheck: [...cfg.chartCheck], ...updEff() } }),
       // Hai khóa cập nhật (updHours, updAuto) đi về Updater; các khóa còn lại về settings.json như trước.
       write: (s) => {
         const rest: Record<string, unknown> = {}
@@ -265,9 +265,19 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     syncKey: () => cfg.syncKey,
     waitMs: deps.chartWaitMs,
     retryGapMs: deps.chartRetryGapMs,
+    source: () => ({ main: cfg.chartMain ?? '', check: [...(cfg.chartCheck ?? [])] }),
+    terminals: () => {
+      const t = Math.floor(clock())
+      return store.terminals().map((x) => {
+        const c = termCaps.get(x.tid)
+        return { tid: x.tid, login: x.login ?? '', server: x.server ?? '', ea_ver: x.ea_ver ?? '', platform: c?.platform ?? '', bars_cap: c?.bars ?? false, last_seen: x.last_seen, online: t - x.last_seen <= ONLINE_SEC }
+      })
+    },
     styleOf: (g) => telegram.chartStyleOf(g),
   })
   const eaFlags: EaFlags = new Map()
+  /** 0.2.0: terminal nào trả được nến (Gateway `bars_cap`) và là MT4 hay MT5 (EA mới báo `cap=...,mt4|mt5`). */
+  const termCaps = new Map<string, { bars: boolean; platform: 'MT4' | 'MT5' | '' }>()
   const msNow = deps.msClock ?? (() => Date.now())
   const latency = new LatencyBook(store.db, msNow, log)
 
@@ -544,6 +554,11 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           log.warn(`deals: lưu lệnh đã đóng lỗi: ${String((e as Error)?.message ?? e).slice(0, 120)}`)
         }
       }
+      if (typeof b.bars_cap === 'boolean') {
+        const caps = Array.isArray(b.ea_caps) ? (b.ea_caps as unknown[]).map(String) : []
+        termCaps.set(tid, { bars: b.bars_cap, platform: caps.includes('mt4') ? 'MT4' : caps.includes('mt5') ? 'MT5' : (termCaps.get(tid)?.platform ?? '') })
+        if (termCaps.size > 500) termCaps.delete(termCaps.keys().next().value as string)
+      }
       // Cảnh báo sức khỏe: EA đời mới báo Algo Trading và kết nối sàn (Gateway chuyển `algo`/`conn`); EA cũ không báo thì không có cờ.
       if (typeof b.algo === 'boolean' || typeof b.conn === 'boolean') {
         eaFlags.set(tid, { algo: typeof b.algo === 'boolean' ? b.algo : undefined, conn: typeof b.conn === 'boolean' ? b.conn : undefined, at: now })
@@ -565,7 +580,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       // Nến EA gửi cho ảnh chart (EA MT5 0.10.0 / MT4 0.9.0). Lỗi ở đây không được làm hỏng nhịp ping.
       if (b.bars !== undefined) {
         try {
-          chartBars.accept(tid, b.bars)
+          chartBars.accept(tid, b.bars, loginStr)
         } catch (e) {
           log.warn(`ảnh chart: nến lỗi: ${String((e as Error)?.message ?? e).slice(0, 120)}`)
         }

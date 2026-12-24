@@ -22,6 +22,8 @@ export type BarsResult = {
   bars: Bar[]
   tfMin: number
   tid: string
+  /** Số tài khoản của terminal đã trả (0.2.0, kiểm chéo / chọn tài khoản vẽ ảnh). */
+  login?: string
   /** Giờ VPS lúc Server nhận (giây). */
   at: number
   /** 0.1.9: khung EA thật sự gửi (phút) và giờ mở nến cuối EA gửi (trước khi gộp), để kiểm nến đúng giờ. Vắng = nến đã lưu (đã kiểm). */
@@ -33,13 +35,22 @@ export type BarsResult = {
   meta?: BarsMeta
 }
 
+/**
+ * Điều kiện đủ của một người chờ (0.2.0): `need` câu trả lời từ các terminal KHÁC nhau; `main` = phải có câu của tài khoản này;
+ * `among` = phải có câu của ít nhất một tài khoản trong danh sách (kiểm chéo); `all` = chờ mọi terminal đang hỏi (nút Kiểm tra nến).
+ */
+export type BarsWant = { need: number; main?: string; among?: string[]; all?: boolean }
+type Waiter = BarsWant & { resolve: (r: BarsResult[]) => void }
+
 type Pending = BarsReq & {
   created: number
   sent: Map<string, number>
   done: boolean
-  waiters: ((r: BarsResult | null) => void)[]
+  waiters: Waiter[]
   timers: NodeJS.Timeout[]
   errors: string[]
+  /** Câu trả lời theo terminal (mỗi terminal một câu). */
+  answers: Map<string, BarsResult>
 }
 
 const SCHEMA = `
@@ -107,13 +118,22 @@ export class ChartBars {
    * Không bao giờ ném lỗi.
    */
   fetch(symbol: string, tf: string, waitMs: number, n = CHART_BARS): Promise<BarsResult | null> {
+    return this.fetchMany(symbol, tf, waitMs, { need: 1 }, n).then((r) => r[0] ?? null)
+  }
+
+  /**
+   * 0.2.0 (kiểm chéo): xin nến và chờ câu trả lời của `need` terminal KHÁC nhau (có `main` thì phải có tài khoản đó), tối đa `waitMs`.
+   * Hết giờ thì trả những câu đã có (có thể ít hơn `need`, hoặc rỗng). Không bao giờ ném lỗi.
+   */
+  fetchMany(symbol: string, tf: string, waitMs: number, want: BarsWant, n = CHART_BARS): Promise<BarsResult[]> {
     const sym = bareSymbol(symbol)
     const t = String(tf ?? '').trim().toUpperCase()
-    if (!sym || !/^[A-Z0-9]{1,8}$/.test(t)) return Promise.resolve(null)
+    if (!sym || !/^[A-Z0-9]{1,8}$/.test(t)) return Promise.resolve([])
     const now = this.now
     let p = [...this.pending.values()].find((x) => !x.done && x.symbol === sym && x.tf === t && now - x.created < REQ_TTL_SEC)
+    if (p && p.n < n) p = undefined // cần nhiều nến hơn yêu cầu đang chờ: xin riêng
     if (!p) {
-      p = { id: ++this.seq, symbol: sym, tf: t, n: Math.max(1, Math.min(300, Math.floor(n))), created: now, sent: new Map(), done: false, waiters: [], timers: [], errors: [] }
+      p = { id: ++this.seq, symbol: sym, tf: t, n: Math.max(1, Math.min(300, Math.floor(n))), created: now, sent: new Map(), done: false, waiters: [], timers: [], errors: [], answers: new Map() }
       this.pending.set(p.id, p)
       this.prune(now)
       try {
@@ -125,16 +145,48 @@ export class ChartBars {
     const req = p
     return new Promise((resolve) => {
       let settled = false
-      const fn = (r: BarsResult | null) => {
-        if (settled) return
-        settled = true
-        resolve(r)
+      const w: Waiter = {
+        need: Math.max(1, Math.floor(want.need)),
+        ...(want.main ? { main: want.main } : {}),
+        ...(want.among && want.among.length > 0 ? { among: [...want.among] } : {}),
+        ...(want.all ? { all: true } : {}),
+        resolve: (r) => {
+          if (settled) return
+          settled = true
+          resolve(r)
+        },
       }
-      req.waiters.push(fn)
-      const tm = setTimeout(() => fn(null), Math.max(0, waitMs))
+      req.waiters.push(w)
+      // Đã đủ (yêu cầu dùng chung với người chờ trước) thì trả ngay.
+      if (this.satisfied(req, w)) return this.settle(req, w)
+      const tm = setTimeout(() => this.settle(req, w), Math.max(0, waitMs))
       tm.unref?.()
       req.timers.push(tm)
     })
+  }
+
+  private satisfied(p: Pending, w: Waiter): boolean {
+    if (w.all) return false // chờ tới hết giờ: mọi terminal đang kết nối đều kịp trả
+    if (p.answers.size < w.need) return false
+    const got = [...p.answers.values()]
+    if (w.main && !got.some((a) => a.login === w.main)) return false
+    if (w.among && !got.some((a) => a.login !== undefined && w.among?.includes(a.login) && a.login !== w.main)) return false
+    return true
+  }
+
+  /** Trả cho một người chờ (câu của `main` đứng đầu); hết người chờ thì đóng yêu cầu. */
+  private settle(p: Pending, w: Waiter): void {
+    const all = [...p.answers.values()]
+    const out = w.main ? [...all.filter((a) => a.login === w.main), ...all.filter((a) => a.login !== w.main)] : all
+    w.resolve(out)
+    p.waiters = p.waiters.filter((x) => x !== w)
+    if (p.waiters.length === 0 && p.answers.size > 0) this.close(p)
+  }
+
+  private close(p: Pending): void {
+    p.done = true
+    for (const t of p.timers) clearTimeout(t)
+    this.pending.delete(p.id)
   }
 
   /** Các yêu cầu cần gửi cho terminal này trong câu trả lời /api/gw/ping (`bars_req`). Gateway tự lọc EA chưa hỗ trợ. */
@@ -142,7 +194,7 @@ export class ChartBars {
     const now = this.now
     const out: BarsReq[] = []
     for (const p of this.pending.values()) {
-      if (p.done || now - p.created >= REQ_TTL_SEC) continue
+      if (p.done || now - p.created >= REQ_TTL_SEC || p.answers.has(tid)) continue
       const last = p.sent.get(tid)
       if (last !== undefined && now - last < RESEND_SEC) continue
       p.sent.set(tid, now)
@@ -158,13 +210,13 @@ export class ChartBars {
     return [...this.pending.values()].some((p) => !p.done && now - p.created < REQ_TTL_SEC)
   }
 
-  /** Nhận `bars` Gateway chuyển lên. Trả true nếu câu trả lời được dùng. */
-  accept(tid: string, raw: unknown): boolean {
+  /** Nhận `bars` Gateway chuyển lên (`login` = tài khoản của terminal). Trả true nếu câu trả lời được dùng. */
+  accept(tid: string, raw: unknown, login?: string): boolean {
     if (!raw || typeof raw !== 'object') return false
     const b = raw as { id?: unknown; tf_min?: unknown; items?: unknown; error?: unknown; meta?: unknown }
     if (!Number.isSafeInteger(b.id)) return false
     const p = this.pending.get(b.id as number)
-    if (!p || p.done) return false
+    if (!p || p.done || p.answers.has(tid)) return false
     if (typeof b.error === 'string') {
       p.errors.push(`${tid}: ${b.error.slice(0, 24)}`)
       this.lastError = `nến ${p.symbol} ${p.tf}: ${p.errors[p.errors.length - 1]}`
@@ -180,17 +232,18 @@ export class ChartBars {
       bars: agg.slice(-Math.max(p.n, 1)),
       tfMin: want !== null && want % srcMin === 0 ? want : srcMin,
       tid,
+      ...(login && /^\d{1,20}$/.test(login) ? { login } : {}),
       at: this.now,
       srcMin,
       srcLast: (bars[bars.length - 1] as Bar).t,
       ...(meta ? { meta } : {}),
     }
-    p.done = true
     this.answered++
+    p.answers.set(tid, res)
     this.cache.set(this.key(p.symbol, p.tf), res)
-    for (const t of p.timers) clearTimeout(t)
-    for (const w of p.waiters.splice(0)) w(res)
-    this.pending.delete(p.id)
+    for (const w of [...p.waiters]) if (this.satisfied(p, w)) this.settle(p, w)
+    // Không ai chờ nữa (đều đã nhận đủ): đóng yêu cầu.
+    if (p.waiters.length === 0) this.close(p)
     return true
   }
 
@@ -229,7 +282,7 @@ export class ChartBars {
     for (const [id, p] of this.pending) {
       if (now - p.created < REQ_TTL_SEC * 3) continue
       for (const t of p.timers) clearTimeout(t)
-      for (const w of p.waiters.splice(0)) w(null)
+      for (const w of p.waiters.splice(0)) w.resolve([...p.answers.values()])
       this.pending.delete(id)
     }
   }

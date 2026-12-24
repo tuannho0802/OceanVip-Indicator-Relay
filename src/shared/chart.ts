@@ -7,7 +7,7 @@
 export type Bar = { t: number; o: number; h: number; l: number; c: number }
 
 /** Số cây nến xin EA cho mỗi ảnh (EA giới hạn 300, khung thiếu thì EA tự lấy khung nhỏ hơn và gửi nhiều hơn). */
-export const CHART_BARS = 90
+export const CHART_BARS = 160
 /** Chờ nến của EA tối đa chừng này (ms) rồi vẽ ảnh không có nến (tin Entry không bao giờ chờ ảnh: tin chữ đã gửi trước). */
 export const CHART_BARS_WAIT_MS = 6000
 /** Ảnh gửi trễ hơn chừng này (giây) sau khi nhận tín hiệu thì bỏ (ảnh cũ vô ích, có khi gây hiểu nhầm). */
@@ -115,7 +115,7 @@ export type FreshInput = {
 }
 
 /** Lý do ảnh KHÔNG được vẽ nến (log + trạng thái ảnh). */
-export type FreshReason = 'no_bars' | 'not_synced' | 'no_ticks' | 'stale' | 'future' | 'old_snapshot' | 'too_few' | 'price_far'
+export type FreshReason = 'no_bars' | 'not_synced' | 'no_ticks' | 'stale' | 'future' | 'old_snapshot' | 'too_few' | 'price_far' | 'gap' | 'cross_missing' | 'cross_mismatch' | 'main_missing'
 
 export type FreshVerdict =
   | { ok: true; /** Giờ tín hiệu theo đồng hồ của nến (đã bù lệch đồng hồ VPS − sàn). */ at: number; /** Lệch đồng hồ VPS so với giờ sàn (giây, + = VPS chậm). */ clockErr: number; kept: Bar[] }
@@ -123,6 +123,113 @@ export type FreshVerdict =
 
 /** Tối thiểu số nến trước Entry để vẽ (ít hơn thì ảnh vô nghĩa). */
 export const CHART_MIN_BARS = 10
+/** Số nến trước Entry vẽ lên ảnh (mặc định; mỗi nhóm chọn được 30–150). */
+export const CHART_DRAW_BARS = 60
+
+/** Ngày Chủ nhật Phục sinh (UTC 00:00, giây) theo lịch Gregory (thuật toán Meeus/Jones/Butcher). */
+export function easterSunday(y: number): number {
+  const a = y % 19
+  const b = Math.floor(y / 100)
+  const c = y % 100
+  const d = Math.floor(b / 4)
+  const e = b % 4
+  const f = Math.floor((b + 8) / 25)
+  const g = Math.floor((b - f + 1) / 3)
+  const h = (19 * a + b - d - g + 15) % 30
+  const i = Math.floor(c / 4)
+  const k = c % 4
+  const l = (32 + 2 * e + 2 * i - h - k) % 7
+  const m = Math.floor((a + 11 * h + 22 * l) / 451)
+  const month = Math.floor((h + l - 7 * m + 114) / 31)
+  const day = ((h + l - 7 * m + 114) % 31) + 1
+  return Date.UTC(y, month - 1, day) / 1000
+}
+
+/** Thứ `n` (1..5, -1 = cuối) của `dow` (0 = CN) trong tháng `m` (0..11) năm `y` (UTC 00:00, giây). */
+function nthDow(y: number, m: number, dow: number, n: number): number {
+  if (n > 0) {
+    const first = new Date(Date.UTC(y, m, 1)).getUTCDay()
+    return Date.UTC(y, m, 1 + ((dow - first + 7) % 7) + (n - 1) * 7) / 1000
+  }
+  const lastDay = new Date(Date.UTC(y, m + 1, 0))
+  return Date.UTC(y, m, lastDay.getUTCDate() - ((lastDay.getUTCDay() - dow + 7) % 7)) / 1000
+}
+
+/** Ngày lễ Mỹ (thứ Bảy/CN dời sang thứ Sáu/thứ Hai): vàng/CFD đóng sớm (~18:00 UTC) và mở lại tối (~23:00 UTC). */
+function usEarlyCloseDays(y: number): number[] {
+  const obs = (m: number, d: number) => {
+    const t = Date.UTC(y, m, d) / 1000
+    const w = new Date(t * 1000).getUTCDay()
+    return w === 6 ? t - 86400 : w === 0 ? t + 86400 : t
+  }
+  const thanks = nthDow(y, 10, 4, 4)
+  return [nthDow(y, 0, 1, 3), nthDow(y, 1, 1, 3), nthDow(y, 4, 1, -1), obs(5, 19), obs(6, 4), nthDow(y, 8, 1, 1), thanks, thanks + 86400]
+}
+
+/**
+ * Khoảng THIẾU nến [from, to) có phải lúc thị trường nghỉ không (bản 0.2.0, sửa ảnh 14:48 có nến dừng 13:05):
+ *  - cuối tuần: từ thứ Sáu 20:00 UTC tới thứ Hai 00:00 UTC (đủ cho giờ mùa hè/đông của mọi sàn); Thứ Sáu Tuần Thánh (vàng nghỉ):
+ *    từ thứ Năm 20:00 UTC;
+ *  - nghỉ hằng ngày của vàng/CFD quanh 17:00 New York: nằm trong 20:30–23:30 UTC;
+ *  - lễ cả ngày 25/12 và 1/1: từ 16:00 UTC hôm trước (24/12 và 31/12 đóng sớm) tới 03:00 UTC hôm sau;
+ *  - ngày lễ Mỹ (MLK, Presidents, Memorial, Juneteenth, 4/7, Labor, Thanksgiving + thứ Sáu sau đó): đóng sớm trong ngày, khoảng thiếu
+ *    nằm trong 16:00–24:00 UTC của ngày đó.
+ * Khoảng thiếu phủ bởi nhiều khoảng nghỉ nối nhau (VD 25/12 rơi vào thứ Sáu: đóng sớm 24/12 → mở lại tối Chủ nhật) cũng là nghỉ.
+ * Mọi khoảng thiếu khác dài hơn 1 nến là LỖ trong lịch sử của terminal (MT4 không tự lấp lỗ khi symbol/khung không mở chart).
+ * Lệch về phía an toàn: một lỗ bị coi nhầm là "nghỉ" thì mới nguy hiểm, nên chỉ nhận các khung giờ nghỉ đã biết; nghỉ lạ của sàn chỉ
+ * làm bỏ ảnh (tin chữ vẫn gửi).
+ */
+export function isMarketBreak(from: number, to: number): boolean {
+  if (!(to > from)) return true
+  if (to - from > 6 * 86400) return false
+  const sod = (t: number) => Math.floor(t / 86400) * 86400
+  // Các khoảng nghỉ đã biết quanh [from, to); khoảng thiếu phải được phủ kín bởi chuỗi khoảng nghỉ nối nhau (VD Giáng sinh thứ Sáu + cuối tuần).
+  const iv: [number, number][] = []
+  const years = new Set<number>()
+  for (let d = sod(from) - 86400; d <= sod(to) + 86400; d += 86400) {
+    const w = new Date(d * 1000).getUTCDay()
+    if (w === 5) iv.push([d + 20 * 3600, d + 3 * 86400]) // thứ Sáu 20:00 → thứ Hai 00:00 UTC
+    iv.push([d + 20.5 * 3600, d + 23.5 * 3600]) // nghỉ hằng ngày quanh 17:00 New York
+    years.add(new Date(d * 1000).getUTCFullYear())
+  }
+  for (const y of years) {
+    const goodFri = easterSunday(y) - 2 * 86400
+    iv.push([goodFri - 4 * 3600, goodFri + 3 * 86400])
+    for (const day of [Date.UTC(y, 11, 25) / 1000, Date.UTC(y, 0, 1) / 1000]) iv.push([day - 8 * 3600, day + 86400 + 3 * 3600])
+    for (const day of usEarlyCloseDays(y)) iv.push([day + 16 * 3600, day + 86400])
+  }
+  let cur = from
+  for (let guard = 0; guard < 64 && cur < to; guard++) {
+    let best = cur
+    for (const [x, y] of iv) if (x <= cur && y > best) best = y
+    if (best === cur) return false
+    cur = best
+  }
+  return cur >= to
+}
+
+/** Các khoảng thiếu nến trong `bars` (khung `tfMin`): mỗi khoảng là [giờ mở nến đầu tiên bị thiếu, giờ mở nến kế tiếp có thật). */
+export function barGaps(bars: readonly Bar[], tfMin: number): { from: number; to: number; missing: number }[] {
+  const span = tfMin * 60
+  const out: { from: number; to: number; missing: number }[] = []
+  for (let i = 1; i < bars.length; i++) {
+    const prev = bars[i - 1] as Bar
+    const cur = bars[i] as Bar
+    const missing = Math.round((cur.t - prev.t) / span) - 1
+    if (missing > 0) out.push({ from: prev.t + span, to: cur.t, missing })
+  }
+  return out
+}
+
+/**
+ * Lỗ trong lịch sử (không phải lúc thị trường nghỉ) của các nến sẽ vẽ. Cho phép thiếu lẻ 1 nến (phút không có giá ở khung nhỏ);
+ * khung từ H4 trở lên không kiểm (nến lớn đã gộp nhiều giờ, sàn khác nhau giờ mở cửa).
+ */
+export function historyHole(bars: readonly Bar[], tfMin: number): { from: number; to: number; missing: number } | null {
+  if (tfMin >= 240) return null
+  for (const g of barGaps(bars, tfMin)) if (g.missing > 1 && !isMarketBreak(g.from, g.to)) return g
+  return null
+}
 /** Tick cuối của symbol cũ hơn chừng này (giây, theo giờ sàn) = sàn đóng/không có giá/terminal mất kết nối. */
 export const CHART_TICK_MAX_AGE = 180
 /** EA đời cũ (không có `@`): nến cuối phải kết thúc không quá chừng này (giây) trước lúc Server nhận. */
@@ -139,7 +246,7 @@ const hm = (t: number): string => new Date(t * 1000).toISOString().slice(11, 16)
  *  3. Cả hai: nến tới đúng nến tín hiệu (hoặc nến ngay trước), ít nhất CHART_MIN_BARS nến, giá Entry nằm trong vùng giá của nến quanh lúc tín hiệu
  *     (lệch xa = sai symbol/sai giờ).
  */
-export function checkChartBars(r: FreshInput, sig: { at: number; entry: number }): FreshVerdict {
+export function checkChartBars(r: FreshInput, sig: { at: number; entry: number }, opt: { window?: number } = {}): FreshVerdict {
   const no = (reason: FreshReason, detail: string): FreshVerdict => ({ ok: false, reason, detail })
   if (r.bars.length === 0 || !(r.tfMin > 0) || !(r.srcMin > 0)) return no('no_bars', 'EA không gửi nến')
   const srcSpan = r.srcMin * 60
@@ -169,6 +276,10 @@ export function checkChartBars(r: FreshInput, sig: { at: number; entry: number }
     return no('stale', last === undefined ? `không có nến nào trước tín hiệu ${hm(at)} UTC` : `nến dừng ở ${hm(last)} UTC, tín hiệu lúc ${hm(at)} UTC`)
   }
   if (kept.length < CHART_MIN_BARS) return no('too_few', `chỉ có ${kept.length} nến trước tín hiệu`)
+  // Lỗ trong lịch sử (ảnh 14:48: nến tới 13:05 rồi nhảy sang 14:45, trục giờ 13:00 → 15:00): chặn. Chỉ xét các nến sẽ vẽ.
+  const win = kept.slice(-Math.max(CHART_MIN_BARS, Math.min(300, Math.floor(opt.window ?? CHART_DRAW_BARS))))
+  const hole = historyHole(win, r.tfMin)
+  if (hole) return no('gap', `thiếu ${hole.missing} nến từ ${hm(hole.from)} tới ${hm(hole.to)} UTC (lịch sử terminal có lỗ)`)
   // Giá: Entry phải nằm trong vùng giá của 2 nến cuối (± sai khác giữa các sàn). Lệch xa = sai symbol (VD tài khoản cent) hoặc sai giờ.
   const near = kept.slice(-2)
   const recent = kept.slice(-20)
@@ -191,4 +302,40 @@ export const FRESH_REASON_TEXT: Record<FreshReason, string> = {
   old_snapshot: 'nến lấy trước giờ Entry',
   too_few: 'quá ít nến trước Entry',
   price_far: 'giá nến không khớp giá Entry',
+  gap: 'lịch sử nến có lỗ (thiếu nến giữa chừng)',
+  cross_missing: 'kiểm chéo: chưa có nến đúng giờ từ terminal thứ hai',
+  cross_mismatch: 'kiểm chéo: nến hai terminal không khớp nhau',
+  main_missing: 'tài khoản vẽ ảnh chưa gửi nến đúng giờ',
+}
+
+/**
+ * Kiểm chéo (0.2.0): nến (đã qua checkChartBars) của hai terminal phải cùng dừng ở một nến, có mặt ở cùng giờ (≥ 80% của 20 nến cuối) và
+ * giá đóng đi cùng nhau. Hai sàn hay lệch nhau một khoảng gần như cố định (chênh lệch giá mua/bán), nên bỏ khoảng lệch trung vị đó trước:
+ *  - khoảng lệch trung vị ≤ 0,1% giá Entry (hai sàn vàng không lệch xa hơn);
+ *  - phần lệch còn lại: trung vị ≤ ngưỡng, lớn nhất ≤ 3 lần ngưỡng; ngưỡng = max(0,01% giá Entry, 30% biên độ nến trung bình).
+ * Nến dịch giờ một nến hay lịch sử khác hẳn thì phần lệch còn lại lớn → bị chặn.
+ */
+export function crossCheckBars(a: readonly Bar[], b: readonly Bar[], entry: number): { ok: true } | { ok: false; detail: string } {
+  const la = a[a.length - 1]
+  const lb = b[b.length - 1]
+  if (!la || !lb) return { ok: false, detail: 'thiếu nến' }
+  if (la.t !== lb.t) return { ok: false, detail: `nến cuối khác giờ: ${hm(la.t)} và ${hm(lb.t)} UTC` }
+  const tail = a.slice(-20)
+  const byT = new Map(b.map((x) => [x.t, x]))
+  const pairs = tail.map((x) => [x, byT.get(x.t)] as const).filter((p): p is readonly [Bar, Bar] => p[1] !== undefined)
+  if (pairs.length < Math.ceil(tail.length * 0.8)) return { ok: false, detail: `chỉ ${pairs.length}/${tail.length} nến cùng giờ` }
+  const med = (v: number[]): number => {
+    const s = [...v].sort((p, q) => p - q)
+    return s[Math.floor(s.length / 2)] as number
+  }
+  const d = pairs.map(([x, y]) => x.c - y.c)
+  const offset = med(d)
+  if (Math.abs(offset) > Math.abs(entry) * 0.001) return { ok: false, detail: `hai sàn lệch nhau ${offset.toFixed(3)} (quá 0,1% giá)` }
+  const avg = tail.reduce((s, x) => s + (x.h - x.l), 0) / tail.length
+  const tol = Math.max(Math.abs(entry) * 0.0001, avg * 0.3)
+  const res = d.map((x) => Math.abs(x - offset))
+  const mr = med(res)
+  const mx = Math.max(...res)
+  if (mr > tol || mx > tol * 3) return { ok: false, detail: `giá đóng không đi cùng nhau: lệch trung vị ${mr.toFixed(3)}, lớn nhất ${mx.toFixed(3)} (ngưỡng ${tol.toFixed(3)}, đã bỏ khoảng lệch ${offset.toFixed(3)})` }
+  return { ok: true }
 }

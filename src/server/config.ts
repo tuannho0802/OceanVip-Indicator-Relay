@@ -58,6 +58,10 @@ export type ServerConfig = {
   retentionDays: number
   /** Giờ (0-23, giờ địa phương của VPS) cron dọn mỗi ngày. */
   retentionHour: number
+  /** 0.2.0: số tài khoản có nến được vẽ lên ảnh chart ('' = terminal nào trả nến đúng giờ trước). */
+  chartMain: string
+  /** 0.2.0: 0-2 tài khoản kiểm chéo nến ảnh chart ([] = không kiểm chéo). */
+  chartCheck: string[]
 }
 
 export class ConfigError extends Error { }
@@ -159,6 +163,8 @@ export function loadConfig(baseEnv: NodeJS.ProcessEnv = process.env, settings: S
     gatewayPortSet: (env.OCEAN_GW_PORT ?? '').trim() !== '',
     retentionDays: int(env, 'OCEAN_RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 0, MAX_RETENTION_DAYS),
     retentionHour: int(env, 'OCEAN_RETENTION_HOUR', DEFAULT_RETENTION_HOUR, 0, 23),
+    chartMain: settings.chartMain ?? (/^\d{3,12}$/.test((env.OCEAN_CHART_MAIN ?? '').trim()) ? (env.OCEAN_CHART_MAIN ?? '').trim() : ''),
+    chartCheck: settings.chartCheck ?? [...new Set((env.OCEAN_CHART_CHECK ?? '').split(/[,\s;]+/).filter((x) => /^\d{3,12}$/.test(x)))].slice(0, 2),
   }
 }
 

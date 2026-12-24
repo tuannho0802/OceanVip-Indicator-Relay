@@ -21,13 +21,26 @@ export type ChartStyle = {
   wick: string
   /** Khung nến: 'entry' = theo khung của tín hiệu (mặc định), hoặc M1 M3 M5 M15 M30 H1 H4 D1. */
   tf: string
+  /** 0.2.0: số nến trước Entry vẽ lên ảnh (CHART_BAR_COUNTS, mặc định 60). Chốt chặn kiểm lỗ lịch sử trên đúng chừng này nến. */
+  bars: number
+  /** 0.2.0: tài khoản MT4/MT5 có nến được vẽ cho nhóm này ('' = theo cài đặt chung "Terminal lấy nến"). */
+  src: string
+  /** 0.2.0: kiểm chéo nến cho nhóm này: '' = theo cài đặt chung, 'off' = không kiểm chéo. */
+  check: '' | 'off'
 }
 
 export const CHART_TFS = ['entry', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const
-export const CHART_STYLE_DEFAULT: Readonly<ChartStyle> = Object.freeze({ labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry' })
+/** Số nến trước Entry chọn được (0.2.0). */
+export const CHART_BAR_COUNTS = [30, 45, 60, 90, 120, 150] as const
+export const CHART_STYLE_DEFAULT: Readonly<ChartStyle> = Object.freeze({ labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry', bars: 60, src: '', check: '' })
 
 const TFS = new Set<string>(CHART_TFS)
-const KEYS = ['labels', 'theme', 'up', 'down', 'wick', 'tf'] as const
+const KEYS = ['labels', 'theme', 'up', 'down', 'wick', 'tf', 'bars', 'src', 'check'] as const
+const LOGIN_RE = /^\d{3,12}$/
+const barsOf = (v: unknown): number | null => {
+  const n = typeof v === 'string' && /^\d{1,3}$/.test(v.trim()) ? Number(v.trim()) : v
+  return typeof n === 'number' && (CHART_BAR_COUNTS as readonly number[]).includes(n) ? n : null
+}
 
 /** `#abc` / `#AABBCC` → `#aabbcc`. null = không phải màu hex. */
 export function hexColor(v: unknown): string | null {
@@ -49,6 +62,9 @@ export function chartStyleOf(v: unknown): ChartStyle {
     down: hexColor(o.down) ?? d.down,
     wick: o.wick === '' || o.wick === null || o.wick === undefined ? '' : (hexColor(o.wick) ?? ''),
     tf: tf === 'ENTRY' || tf === '' ? 'entry' : TFS.has(tf) ? tf : 'entry',
+    bars: barsOf(o.bars) ?? d.bars,
+    src: LOGIN_RE.test(String(o.src ?? '').trim()) ? String(o.src).trim() : '',
+    check: o.check === 'off' ? 'off' : '',
   }
 }
 
@@ -92,6 +108,20 @@ export function parseChartStyleInput(v: unknown, base?: ChartStyle): { ok: true;
     if (!TFS.has(v2)) return { ok: false, error: `Khung nến không có: ${String(o.tf).slice(0, 12)} (chọn Theo Entry, M1, M3, M5, M15, M30, H1, H4, D1).` }
     out.tf = v2
   }
+  if ('bars' in o) {
+    const n = barsOf(o.bars)
+    if (n === null) return { ok: false, error: `Số nến trước Entry chỉ được ${CHART_BAR_COUNTS.join(', ')}.` }
+    out.bars = n
+  }
+  if ('src' in o) {
+    const v2 = String(o.src ?? '').trim()
+    if (v2 !== '' && !LOGIN_RE.test(v2)) return { ok: false, error: 'Nến lấy từ: số tài khoản MT4/MT5 (3-12 chữ số), hoặc để trống (theo cài đặt chung).' }
+    out.src = v2
+  }
+  if ('check' in o) {
+    if (o.check !== '' && o.check !== 'off' && o.check !== null) return { ok: false, error: 'Kiểm chéo nến của nhóm chỉ được "Theo cài đặt chung" hoặc "Tắt".' }
+    out.check = o.check === 'off' ? 'off' : ''
+  }
   return { ok: true, value: out }
 }
 
@@ -106,7 +136,7 @@ export function chartStyleJson(v: ChartStyle | undefined | null): string | null 
   if (v === undefined || v === null) return null
   const s = chartStyleOf(v)
   const out: Partial<ChartStyle> = {}
-  for (const k of KEYS) if (s[k] !== CHART_STYLE_DEFAULT[k]) (out as Record<string, string>)[k] = s[k]
+  for (const k of KEYS) if (s[k] !== CHART_STYLE_DEFAULT[k]) (out as Record<string, unknown>)[k] = s[k]
   return JSON.stringify(out)
 }
 /** Đọc cột `chart_style_json`. NULL/hỏng = undefined (chưa đặt). */
@@ -131,12 +161,20 @@ export const sideText = (side: 'buy' | 'sell', labels: ChartLabels): string => (
 /** Mô tả ngắn để hiện dưới công tắc: "Nền tối · BUY/SELL · nến theo Entry". */
 export function chartStyleText(v: ChartStyle | undefined): string {
   const s = chartStyleOf(v)
-  return [s.theme === 'light' ? 'Nền sáng' : 'Nền tối', s.labels === 'long_short' ? 'LONG/SHORT' : 'BUY/SELL', s.tf === 'entry' ? 'nến theo khung Entry' : `nến ${s.tf}`].join(' · ')
+  return [
+    s.theme === 'light' ? 'Nền sáng' : 'Nền tối',
+    s.labels === 'long_short' ? 'LONG/SHORT' : 'BUY/SELL',
+    s.tf === 'entry' ? 'nến theo khung Entry' : `nến ${s.tf}`,
+    `${s.bars} nến`,
+    s.src ? `nến từ ${s.src}` : 'nến theo cài đặt chung',
+    ...(s.check === 'off' ? ['không kiểm chéo'] : []),
+  ].join(' · ')
 }
 
 /** Dữ liệu cho giao diện (bản cài + Worker dùng chung chữ). */
 export const chartStyleMeta = () => ({
   tfs: [...CHART_TFS],
+  barCounts: [...CHART_BAR_COUNTS],
   defaults: { ...CHART_STYLE_DEFAULT },
   text: {
     labels: { buy_sell: 'BUY / SELL', long_short: 'LONG / SHORT' },

@@ -5,10 +5,15 @@
 (function(){
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   const fx=()=>window.oceanFx;
-  const DEF={labels:'buy_sell',theme:'dark',up:'#089981',down:'#f23645',wick:'',tf:'entry'};
+  const DEF={labels:'buy_sell',theme:'dark',up:'#089981',down:'#f23645',wick:'',tf:'entry',bars:60,src:'',check:''};
+  const BARS=[30,45,60,90,120,150];
+  const REASON={no_bars:'EA chưa gửi nến (cần EA MT5 0.12.0 / MT4 0.11.0)',not_synced:'lịch sử nến trên terminal chưa cập nhật',no_ticks:'symbol không có giá mới (sàn đóng?)',stale:'nến của EA dừng trước giờ Entry',future:'giờ nến lệch giờ sàn/đồng hồ VPS',old_snapshot:'nến lấy trước giờ Entry',too_few:'quá ít nến trước Entry',price_far:'giá nến không khớp giá Entry',gap:'lịch sử nến có lỗ (thiếu nến giữa chừng)',cross_missing:'kiểm chéo: terminal kiểm chéo chưa có nến đúng giờ',cross_mismatch:'kiểm chéo: nến các terminal không khớp',main_missing:'terminal vẽ ảnh chưa trả nến'};
+  // Danh sách terminal (cho ô "Nến lấy từ"): GET /api/chart/terminals, nạp một lần.
+  let termsP=null;
+  const terms=()=>termsP||(termsP=fetch('/api/chart/terminals',{cache:'no-store'}).then(r=>r.ok?r.json():{terminals:[]}).catch(()=>({terminals:[]})));
   const TFS=['entry','M1','M3','M5','M15','M30','H1','H4','D1'];
   const hex=v=>{const s=String(v||'').trim().toLowerCase();return /^#[0-9a-f]{6}$/.test(s)?s:''};
-  function styleOf(g){const s=Object.assign({},DEF,(g&&g.chart_style)||{});s.up=hex(s.up)||DEF.up;s.down=hex(s.down)||DEF.down;s.wick=hex(s.wick);if(TFS.indexOf(s.tf)<0)s.tf='entry';return s}
+  function styleOf(g){const s=Object.assign({},DEF,(g&&g.chart_style)||{});s.up=hex(s.up)||DEF.up;s.down=hex(s.down)||DEF.down;s.wick=hex(s.wick);if(TFS.indexOf(s.tf)<0)s.tf='entry';if(BARS.indexOf(Number(s.bars))<0)s.bars=60;s.bars=Number(s.bars);s.src=/^\d{3,12}$/.test(String(s.src||''))?String(s.src):'';s.check=s.check==='off'?'off':'';return s}
   function info(h){try{return JSON.parse(h||'{}')}catch(e){return {}}}
   // Ảnh xem trước: GET /api/chart/preview?group=&style= (chỉ từ chính VPS). Trả {url, info}.
   async function preview(group,style){
@@ -24,9 +29,10 @@
     if(i.sample)return 'Chưa có tín hiệu Entry nào: ảnh dùng tín hiệu mẫu (BUY XAUUSD M3), không có nến.';
     const side=String(i.side||'').toUpperCase();
     const tf=i.chart_tf&&i.chart_tf!==String(i.tf||'').toUpperCase()?(i.tf||'')+' · nến '+i.chart_tf:(i.tf||'');
-    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+' · '+(i.candles?'có nến từ EA, đã kiểm đúng giờ Entry':'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: '+({no_bars:'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)',not_synced:'lịch sử nến trên terminal chưa cập nhật',no_ticks:'symbol không có giá mới (sàn đóng?)',stale:'nến của EA dừng trước giờ Entry',future:'giờ nến lệch giờ sàn/đồng hồ VPS',old_snapshot:'nến lấy trước giờ Entry',too_few:'quá ít nến trước Entry',price_far:'giá nến không khớp giá Entry'}[i.reason]||'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)'));
+    const src=i.source?(' · nến từ '+(i.source.main||'terminal trả trước')+(i.source.check&&i.source.check.length?', kiểm chéo '+i.source.check.join(', '):', không kiểm chéo')):'';
+    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+src+' · '+(i.candles?'có nến từ EA, đã kiểm đúng giờ Entry, liền mạch'+(i.source&&i.source.check&&i.source.check.length?' và khớp kiểm chéo':''):'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: '+(REASON[i.reason]||REASON.no_bars)+(i.detail?' ('+i.detail+')':''));
   }
-  function styleText(s){return [s.theme==='light'?'Nền sáng':'Nền tối',s.labels==='long_short'?'LONG/SHORT':'BUY/SELL',s.tf==='entry'?'nến theo khung Entry':'nến '+s.tf].join(' · ')}
+  function styleText(s){return [s.theme==='light'?'Nền sáng':'Nền tối',s.labels==='long_short'?'LONG/SHORT':'BUY/SELL',s.tf==='entry'?'nến theo khung Entry':'nến '+s.tf,s.bars+' nến',s.src?'nến từ '+s.src:'nến theo cài đặt chung'].concat(s.check==='off'?['không kiểm chéo']:[]).join(' · ')}
   function select(opts,val,label){const s=el('select','oc-sel');s.setAttribute('aria-label',label);for(const [v,t] of opts){const o=el('option','',t);o.value=v;if(v===val)o.selected=true;s.append(o)}return s}
   function field(label,ctrl,tip){const w=el('label','oc-f');if(tip)w.title=tip;w.append(el('span','oc-fl',label),ctrl);return w}
   function color(val,label){const c=el('input','oc-color');c.type='color';c.value=val;c.setAttribute('aria-label',label);return c}
@@ -53,17 +59,27 @@
     dn.addEventListener('change',()=>onChange({down:dn.value}));
     wk.addEventListener('change',()=>onChange({wick:wk.value}));
     wkSame.addEventListener('change',()=>{wk.disabled=wkSame.checked;onChange({wick:wkSame.checked?'':wk.value})});
+    const nb=select(BARS.map(n=>[String(n),n+' nến']),String(s.bars),'Số nến trước Entry');
+    const src=select([['','Theo cài đặt chung']].concat(s.src?[[s.src,'Tài khoản '+s.src]]:[]),s.src,'Nến lấy từ terminal');
+    terms().then(v=>{for(const t of (v.terminals||[])){if(!t.login||t.login===s.src)continue;const o=el('option','',t.login+' · '+(t.platform||'MT')+' · '+(t.server||'')+(t.bars_cap?'':' (EA cũ)'));o.value=t.login;src.append(o)}});
+    const ck=select([['','Theo cài đặt chung'],['off','Tắt cho nhóm này']],s.check,'Kiểm chéo nến');
+    nb.addEventListener('change',()=>onChange({bars:Number(nb.value)}));
+    src.addEventListener('change',()=>onChange({src:src.value}));
+    ck.addEventListener('change',()=>onChange({check:ck.value}));
     grid.append(
+      field('Số nến trước Entry',nb,'Số nến vẽ bên trái Entry (mặc định 60). Ảnh chỉ gửi khi đủ chừng này nến liền mạch, không có lỗ lịch sử.'),
+      field('Nến lấy từ',src,'Terminal có nến được vẽ lên ảnh của nhóm này. Theo cài đặt chung = terminal Vẽ ảnh ở mục 6 (hoặc terminal trả trước).'),
+      field('Kiểm chéo',ck,'Theo cài đặt chung = dùng các terminal Kiểm chéo ở mục 6 (ảnh chỉ gửi khi nến khớp). Tắt = nhóm này không kiểm chéo.'),
       field('Chữ trên ảnh',lab,'BUY/SELL (mặc định) hoặc LONG/SHORT: nhãn đầu ảnh, ô Entry, nhãn trên đường Entry và chú thích ảnh.'),
       field('Nền',th,'Nền tối (mặc định, kiểu TradingView) hoặc nền sáng.'),
       field('Khung nến',tf,'Theo Entry (mặc định) = cùng khung của tín hiệu (vd. M3). Chọn khung khác để ảnh vẽ nến khung đó (EA gửi nến đúng khung).'),
       field('Nến tăng',up),field('Nến giảm',dn),field('Râu nến',wkWrap,'Bỏ chọn "Theo thân" để mọi râu nến dùng một màu.'));
     const reset=el('button','btn sm ghost','Về mặc định');reset.type='button';
-    reset.title='Nền tối, BUY/SELL, màu nến TradingView (xanh #089981, đỏ #f23645), râu theo thân, nến theo khung Entry.';
+    reset.title='Nền tối, BUY/SELL, màu nến TradingView (xanh #089981, đỏ #f23645), râu theo thân, nến theo khung Entry, 60 nến, nguồn nến và kiểm chéo theo cài đặt chung.';
     reset.addEventListener('click',()=>onChange(null));
     grid.append(el('span','grow'),reset);
     box.append(grid);
-    const cur=()=>({labels:lab.value,theme:th.value,tf:tf.value,up:up.value,down:dn.value,wick:wkSame.checked?'':wk.value});
+    const cur=()=>({labels:lab.value,theme:th.value,tf:tf.value,up:up.value,down:dn.value,wick:wkSame.checked?'':wk.value,bars:Number(nb.value),src:src.value,check:ck.value});
     return {box,cur};
   }
 
@@ -76,7 +92,7 @@
     const st=styleBox(g,part=>save({chart_style:part}));
     const slot=el('div','oc-chart-prev');slot.hidden=true;
     const b=el('button','btn sm ghost','Xem trước ảnh');b.type='button';
-    b.title='Dựng ảnh từ tín hiệu Entry gần nhất theo kiểu ảnh đang chọn của nhóm này. Không gửi gì.';
+    b.title='Dựng ảnh từ tín hiệu Entry gần nhất theo kiểu ảnh đang chọn của nhóm này và cho biết kết quả kiểm nến (đúng giờ, liền mạch, kiểm chéo). Không gửi gì.';
     b.addEventListener('click',()=>{
       const p=(async()=>{
         slot.hidden=false;

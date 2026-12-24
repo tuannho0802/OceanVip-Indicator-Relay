@@ -62,7 +62,7 @@ const plot = (svg: string): string | undefined => /translate\(0 \d+\)"><rect wid
 describe('chart-style: phần dùng chung', () => {
   it('mặc định, đọc giá trị hỏng về mặc định, màu #rgb mở rộng, khung lạ về "entry"', () => {
     expect(chartStyleOf(undefined)).toEqual(CHART_STYLE_DEFAULT)
-    expect(CHART_STYLE_DEFAULT).toEqual({ labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry' })
+    expect(CHART_STYLE_DEFAULT).toEqual({ labels: 'buy_sell', theme: 'dark', up: '#089981', down: '#f23645', wick: '', tf: 'entry', bars: 60, src: '', check: '' })
     expect(chartStyleOf({ labels: 'x', theme: 'blue', up: 'red', down: '#ABC', wick: '#12345', tf: 'm15' })).toEqual({ ...CHART_STYLE_DEFAULT, down: '#aabbcc', tf: 'M15' })
     expect(chartStyleOf({ tf: 'W1' }).tf).toBe('entry')
     expect(hexColor('#FFF')).toBe('#ffffff')
@@ -316,6 +316,16 @@ describe('chart-style: bản cài', () => {
     const good = await fetch(`${base}/api/chart/remote`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ocean-ts': String(ts), 'x-ocean-sig': await signBody(SYNC_KEY, ts, body) }, body })
     expect(good.status).toBe(200)
     expect(JSON.parse(good.headers.get('x-ocean-chart') ?? '{}')).toMatchObject({ chart_tf: 'H4', style: { theme: 'light', tf: 'H4' } })
+    // 0.2.0: Worker xin bảng terminal qua /api/chart/remote (ký HMAC); không ký thì từ chối.
+    const tb = JSON.stringify({ op: 'terminals' })
+    const ts2 = Math.floor(Date.now() / 1000)
+    const tr = await fetch(`${base}/api/chart/remote`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ocean-ts': String(ts2), 'x-ocean-sig': await signBody(SYNC_KEY, ts2, tb) }, body: tb })
+    expect(tr.status).toBe(200)
+    expect(await tr.json()).toMatchObject({ terminals: [], main: '', check: [] })
+    expect((await fetch(`${base}/api/chart/remote`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ocean-ts': String(ts2), 'x-ocean-sig': 'x' }, body: tb })).status).not.toBe(200)
+    // Xem trước gửi kèm nguồn nến của nhóm (info.source).
+    const r3 = await fetch(`${base}/api/chart/preview?group=${c.id}&style=${encodeURIComponent(JSON.stringify({ src: '700777', check: 'off', bars: 90 }))}`)
+    expect(JSON.parse(r3.headers.get('x-ocean-chart') ?? '{}')).toMatchObject({ source: { main: '700777', check: [] }, style: { bars: 90, src: '700777', check: 'off' } })
   })
 })
 
@@ -361,11 +371,14 @@ describe('chart-style: đồng bộ hai chiều với Worker (D1 0020)', () => {
     expect((await send('PATCH', `/api/tg/${SERVER}/chats/${cid}`, { chart_style: { tf: 'M15', wick: '#787B86' } })).json).toMatchObject({ ok: true, changed: true })
     expect((await send('GET', `/api/tg/${SERVER}`)).json.chats[0].chart_style).toEqual({ ...CHART_STYLE_DEFAULT, theme: 'light', labels: 'long_short', tf: 'M15', wick: '#787b86' })
     expect((await send('POST', `/api/chart/${SERVER}/preview`, { group: cid, style: { theme: 'blue' } })).status).toBe(400)
+    expect((await send('PATCH', `/api/tg/${SERVER}/chats/${cid}`, { chart_style: { bars: 77 } })).status).toBe(400)
+    expect((await send('PATCH', `/api/tg/${SERVER}/chats/${cid}`, { chart_style: { bars: 90, src: '700777', check: 'off' } })).json).toMatchObject({ ok: true, changed: true })
+    expect((await send('POST', `/api/chart/${SERVER}/terminals`, {})).json).toMatchObject({ ok: false })
     now += 20
     app.telegram.onPull({ tg_rev: 99 })
     await sleep(400)
     await app.telegram.syncNow()
-    expect(app.telegram.doc().chats[0]?.chart_style).toEqual({ ...CHART_STYLE_DEFAULT, theme: 'light', labels: 'long_short', tf: 'M15', wick: '#787b86' })
+    expect(app.telegram.doc().chats[0]?.chart_style).toEqual({ ...CHART_STYLE_DEFAULT, theme: 'light', labels: 'long_short', tf: 'M15', wick: '#787b86', bars: 90, src: '700777', check: 'off' })
   })
 })
 
@@ -388,23 +401,30 @@ describe('chart-style: giao diện', () => {
     const el = w.oceanChart.row({ id: 'c_aaaaaaaaaaaa', chart: true, chart_style: { labels: 'long_short', theme: 'light', up: '#2962ff', down: '#f23645', wick: '', tf: 'H1' } }, (b) => saves.push(b))
     w.document.body.append(el)
     const sels = [...el.querySelectorAll('select')] as HTMLSelectElement[]
-    expect(sels.map((s) => s.value)).toEqual(['long_short', 'light', 'H1'])
-    expect(el.textContent).toContain('Nền sáng · LONG/SHORT · nến H1')
+    // 0.2.0: ba ô nguồn nến đứng đầu (Số nến trước Entry, Nến lấy từ, Kiểm chéo), rồi chữ, nền, khung nến.
+    expect(sels.map((s) => s.value)).toEqual(['60', '', '', 'long_short', 'light', 'H1'])
+    expect(el.textContent).toContain('Nền sáng · LONG/SHORT · nến H1 · 60 nến · nến theo cài đặt chung')
     const colors = [...el.querySelectorAll('input[type=color]')] as HTMLInputElement[]
     expect(colors.map((c) => c.value)).toEqual(['#2962ff', '#f23645', '#787b86'])
     expect(colors[2]?.disabled).toBe(true)
-    sels[0]!.value = 'buy_sell'
-    sels[0]!.dispatchEvent(new w.Event('change'))
-    sels[2]!.value = 'entry'
-    sels[2]!.dispatchEvent(new w.Event('change'))
+    sels[3]!.value = 'buy_sell'
+    sels[3]!.dispatchEvent(new w.Event('change'))
+    sels[5]!.value = 'entry'
+    sels[5]!.dispatchEvent(new w.Event('change'))
     const wickSame = el.querySelector('.oc-wick input[type=checkbox]') as HTMLInputElement
     wickSame.checked = false
     wickSame.dispatchEvent(new w.Event('change'))
+    sels[0]!.value = '90'
+    sels[0]!.dispatchEvent(new w.Event('change'))
+    sels[2]!.value = 'off'
+    sels[2]!.dispatchEvent(new w.Event('change'))
     ;([...el.querySelectorAll('button')] as HTMLButtonElement[]).find((b) => b.textContent === 'Về mặc định')?.click()
-    expect(saves).toEqual([{ chart_style: { labels: 'buy_sell' } }, { chart_style: { tf: 'entry' } }, { chart_style: { wick: '#787b86' } }, { chart_style: null }])
+    expect(saves).toEqual([{ chart_style: { labels: 'buy_sell' } }, { chart_style: { tf: 'entry' } }, { chart_style: { wick: '#787b86' } }, { chart_style: { bars: 90 } }, { chart_style: { check: 'off' } }, { chart_style: null }])
     ;([...el.querySelectorAll('button')] as HTMLButtonElement[]).find((b) => b.textContent === 'Xem trước ảnh')?.click()
-    await vi.waitFor(() => expect(urls).toHaveLength(1))
-    const q = new URL(urls[0] as string, 'http://x').searchParams
+    // 0.2.0: khối Kiểu ảnh tải danh sách terminal (ô "Nến lấy từ") rồi mới tới ảnh xem trước.
+    expect(urls.filter((u) => u.startsWith('/api/chart/terminals')).length).toBeLessThanOrEqual(1)
+    await vi.waitFor(() => expect(urls.filter((u) => u.startsWith('/api/chart/preview'))).toHaveLength(1))
+    const q = new URL(urls.find((u) => u.startsWith('/api/chart/preview')) as string, 'http://x').searchParams
     expect(q.get('group')).toBe('c_aaaaaaaaaaaa')
     expect(JSON.parse(q.get('style') as string)).toMatchObject({ labels: 'buy_sell', theme: 'light', tf: 'entry', up: '#2962ff', wick: '#787b86' })
     await vi.waitFor(() => expect(el.textContent).toContain('thử'))
@@ -412,7 +432,7 @@ describe('chart-style: giao diện', () => {
   })
 
   it('Worker: khối Kiểu ảnh có đủ trường của bản cài (chữ, nền, khung nến, nến tăng/giảm/râu), PATCH chart_style, xem trước gửi group + style', () => {
-    for (const s of ["'labels'", "'theme'", "'tf'", "'up'", "'down'", "'wick'", 'wick_same', 'chart_style: part', "'/api/chart/' + server + '/preview', { group:", 'chartStyleReset', 'Theo Entry', 'LONG / SHORT'])
+    for (const s of ["'labels'", "'theme'", "'tf'", "'up'", "'down'", "'wick'", "'bars'", "'src'", "'check'", 'Số nến trước Entry', 'Tắt cho nhóm này', "gap: 'lịch sử nến có lỗ", 'cross_mismatch', 'main_missing', 'wick_same', 'chart_style: part', "'/api/chart/' + server + '/preview', { group:", 'chartStyleReset', 'Theo Entry', 'LONG / SHORT'])
       expect(CHART_JS, s).toContain(s)
     // Nằm trong String.raw của trang: không được có dấu huyền hay "${".
     expect(CHART_JS).not.toMatch(/`|\$\{/)
@@ -449,7 +469,11 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     const remembered: number[] = []
     const fake = {
       stored: () => null,
-      fetch: async (_s: string, tf: string) => (calls.push(tf), answers.shift() ?? null),
+      fetchMany: async (_s: string, tf: string) => {
+        calls.push(tf)
+        const a = answers.shift()
+        return a ? [a] : []
+      },
       cached: () => null,
       remember: (_id: number, r: BarsResult) => void remembered.push(r.bars[r.bars.length - 1]?.t ?? 0),
     } as unknown as ChartBars

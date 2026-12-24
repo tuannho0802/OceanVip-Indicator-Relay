@@ -121,6 +121,17 @@ describe('Gateway: dòng C| cho EA', () => {
     expect(payloads[0]?.bars_cap).toBe(true)
     expect(payloads[0]?.bars).toBeUndefined()
   })
+  it('EA MT4 0.11.0 / MT5 0.12.0 báo cap=bars,mt4 / cap=bars,mt5: vẫn nhận C|, payload báo ea_caps (bảng Terminal lấy nến hiện MT4/MT5)', async () => {
+    const gw = mkGateway({})
+    replies.push({ body: { bars_req: [req(21, 'XAUUSD', 'M3', 160)] } })
+    const r = await gw.handlePing(fullPing('cap=bars,mt4\n'))
+    expect(r.text.split('\n')).toEqual(['OK', 'C|21|XAUUSD|M3|160'])
+    expect(payloads[0]).toMatchObject({ bars_cap: true, ea_caps: ['bars', 'mt4'] })
+    const gw5 = mkGateway({})
+    replies.push({ body: {} })
+    await gw5.handlePing(fullPing('cap=bars,MT5,<x>\n'))
+    expect(payloads[1]).toMatchObject({ bars_cap: true, ea_caps: ['bars', 'mt5'] })
+  })
   it('EA cũ (không có cap=bars, kể cả ver=0.9.0) KHÔNG bao giờ nhận dòng C|', async () => {
     const gw = mkGateway()
     replies.push({ body: { bars_req: [req(11)] } }, { body: { bars_req: [req(12)] } })
@@ -255,13 +266,15 @@ describe('Gateway HTTP: thân yêu cầu lớn (1000 nến)', () => {
 
 describe('EA (MQL) hiểu C| và gửi bars=', () => {
   const EAS = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
-  it('phiên bản mới: MT5 0.11.0, MT4 0.10.0 (nến đúng giờ), có dòng lịch sử thay đổi', () => {
-    expect(EAS.mq5).toContain('#define EA_VER "0.11.0"')
-    expect(EAS.mq4).toContain('#define EA_VER "0.10.0"')
+  it('phiên bản mới: MT5 0.12.0, MT4 0.11.0 (nến đúng giờ, mở chart khi lịch sử có lỗ), có dòng lịch sử thay đổi', () => {
+    expect(EAS.mq5).toContain('#define EA_VER "0.12.0"')
+    expect(EAS.mq4).toContain('#define EA_VER "0.11.0"')
     expect(EAS.mq5).toMatch(/\/\/\| v0\.10\.0: NEN CHO ANH CHART/)
     expect(EAS.mq4).toMatch(/\/\/\| v0\.9\.0: NEN CHO ANH CHART/)
     expect(EAS.mq5).toMatch(/\/\/\| v0\.11\.0: NEN DUNG GIO/)
     expect(EAS.mq4).toMatch(/\/\/\| v0\.10\.0: NEN DUNG GIO/)
+    expect(EAS.mq5).toMatch(/\/\/\| v0\.12\.0: lich su co LO/)
+    expect(EAS.mq4).toMatch(/\/\/\| v0\.11\.0: lich su co LO/)
   })
   describe.each(Object.entries(EAS))('%s', (_name, src) => {
     it('đọc dòng C| TRƯỚC bộ đọc tín hiệu (không ack nhầm id yêu cầu nến)', () => {
@@ -273,7 +286,7 @@ describe('EA (MQL) hiểu C| và gửi bars=', () => {
       expect(fn.slice(c, split)).toContain('OnBarsRequest(lines[i])')
     })
     it('ping đầy đủ báo cap=bars; ping đầy đủ và ping nhẹ đều mang bars= đang chờ', () => {
-      expect(src).toContain('"cap=bars\\n"')
+      expect(src).toMatch(/"cap=bars,mt[45]\\n"/)
       expect(src).toContain('"bars=" + g_barsAns')
       for (const fn of ['void Ping()', 'void FastPoll()']) {
         const start = src.indexOf(fn)

@@ -15,10 +15,26 @@ const err = (code: number, error: string, message: string): Response => json(cod
 
 export async function chartRoute(req: Request, env: Env, parts: string[], actor: Actor, deps: Deps): Promise<Response> {
   const server = parts[2] ?? ''
-  if (parts[3] !== 'preview' || parts.length > 4) return err(404, 'not_found', 'Không tìm thấy')
+  const op = parts[3] ?? ''
+  if ((op !== 'preview' && op !== 'terminals' && op !== 'check') || parts.length > 4) return err(404, 'not_found', 'Không tìm thấy')
   if (req.method !== 'POST') return err(405, 'method_not_allowed', 'Phương thức không hợp lệ')
   const s = await serverFor(env, actor, server)
   if (!s) return err(404, 'no_server', 'Không có VPS này')
+  // 0.2.0: bảng "Terminal lấy nến" và nút "Kiểm tra nến": VPS (có EA) trả danh sách terminal / kết quả kiểm nến, Worker chỉ chuyển.
+  if (op === 'terminals' || op === 'check') {
+    const b = (await req.json().catch(() => ({}))) as { symbol?: unknown; tf?: unknown; bars?: unknown } | null
+    const fwd: Record<string, unknown> = { op }
+    if (op === 'check' && b) {
+      if (typeof b.symbol === 'string' && /^[A-Za-z0-9:._#-]{1,32}$/.test(b.symbol.trim())) fwd.symbol = b.symbol.trim()
+      if (typeof b.tf === 'string' && /^[A-Za-z0-9]{1,4}$/.test(b.tf.trim())) fwd.tf = b.tf.trim()
+      if (typeof b.bars === 'number' && Number.isInteger(b.bars)) fwd.bars = b.bars
+    }
+    const r = await vpsProfitCall(env, server, fwd, deps.now, deps.fetchFn, 25_000, '/api/chart/remote')
+    if (!r.ok) return json(200, { ok: false, why: r.why })
+    const j = (await r.res.json().catch(() => null)) as Record<string, unknown> | null
+    if (!r.res.ok || !j) return json(200, { ok: false, why: r.res.status === 400 ? 'VPS chưa hỗ trợ (cần bản cài 0.2.0).' : 'VPS không trả lời được.' })
+    return json(200, { ok: true, data: j })
+  }
   // Kiểu ảnh của nhóm (chart-style, 0.1.8): giao diện gửi kèm mã nhóm + kiểu đang hiện (chưa lưu cũng được); VPS kiểm và dựng.
   const body = (await req.json().catch(() => ({}))) as { group?: unknown; style?: unknown } | null
   const fwd: Record<string, unknown> = { op: 'preview' }
