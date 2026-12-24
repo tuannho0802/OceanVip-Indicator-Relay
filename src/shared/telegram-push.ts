@@ -1,6 +1,7 @@
 import { type Parsed, dedupeKey, fmtRR, parseAlert, riskReward } from './parse'
 import type { TgFormat, TgTemplates } from './tg-format'
 import { normSymbol } from './symbols'
+import { ZL_CHAT_RE, ZL_KEY_RE, ZL_TOKEN_RE, type ZlRoute, isZlKey, zlKey, tgHtmlToZalo, withQuote, zlChatOfKey, zlQuoteLine, zlSendText } from './zalo'
 
 /**
  * Đẩy tín hiệu sang Telegram: phần dùng chung cho Server (VPS, đường chính) và Worker (đường dự phòng).
@@ -33,6 +34,15 @@ export type TgRoute = {
   /** Mẫu tin riêng của nhóm + từ khóa nhận diện (src/shared/tg-format.ts). Vắng = định dạng mặc định. */
   tpl?: TgTemplates
   fmt?: TgFormat
+  /** Các loại tin nhóm không nhận (src/shared/msg-skip.ts: protect, tp1, tp2, tp3, sl, other). Vắng/[] = gửi mọi loại. Entry luôn gửi. */
+  skip?: string[]
+  /**
+   * 'zl' = nhóm Zalo (src/shared/zalo.ts): `chat` = 'zl:<chat_id>', `token` = token bot Zalo, `reply` = công tắc trích tin Entry (Zalo không có reply).
+   * Vắng = Telegram. Hai loại đi chung một đường giao (giữ chỗ, dự phòng, chống trùng, mốc Entry), chỉ khác bước gửi (routeSend).
+   */
+  channel?: 'zl'
+  /** Nhóm nhận ảnh chart vị thế kèm tin Entry (bản 0.1.7, chart-capture). Vắng = tắt. Chỉ VPS gửi ảnh (Worker dự phòng chỉ gửi chữ). */
+  chart?: boolean
 }
 
 /** Tin cập nhật đang chờ tin Entry còn đang gửi dở (hẹn thử lại / chờ Telegram) của cùng lệnh: xem lại sau chừng này (giây). */
@@ -206,7 +216,7 @@ export async function tgSendPhoto(
   chatId: string,
   png: Uint8Array,
   caption: string,
-  opts: { thread?: number | null; timeoutMs?: number; filename?: string } = {},
+  opts: { thread?: number | null; timeoutMs?: number; filename?: string; replyTo?: number | null } = {},
 ): Promise<TgOutcome> {
   if (!TOKEN_RE.test(token)) return { kind: 'fatal', error: 'bad_token_format' }
   if (!CHAT_RE.test(chatId)) return { kind: 'fatal', error: 'bad_chat_id' }
@@ -217,6 +227,8 @@ export async function tgSendPhoto(
     form.set('caption', caption)
     form.set('parse_mode', 'HTML')
   }
+  // Ảnh chart (0.1.7) trả lời đúng tin Entry; tin gốc bị xóa thì vẫn gửi.
+  if (opts.replyTo !== undefined && opts.replyTo !== null) form.set('reply_parameters', JSON.stringify({ message_id: opts.replyTo, allow_sending_without_reply: true }))
   form.set('photo', new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }), opts.filename ?? 'ket-qua.png')
   let res: Response
   try {
@@ -265,7 +277,7 @@ export function sanitizeTgItems(v: unknown, max = 50): TgItem[] {
   for (const x of v.slice(0, max) as Record<string, unknown>[]) {
     if (!x || typeof x !== 'object') continue
     if (!Number.isInteger(x.wid) || (x.wid as number) <= 0) continue
-    if (typeof x.chat !== 'string' || !CHAT_RE.test(x.chat)) continue
+    if (typeof x.chat !== 'string' || !(CHAT_RE.test(x.chat) || ZL_KEY_RE.test(x.chat))) continue
     const it: TgItem = { wid: x.wid as number, chat: x.chat }
     if (typeof x.moved_to === 'string' && CHAT_RE.test(x.moved_to)) it.moved_to = x.moved_to
     if (typeof x.ok === 'boolean') it.ok = x.ok
@@ -275,3 +287,40 @@ export function sanitizeTgItems(v: unknown, max = 50): TgItem[] {
   }
   return out
 }
+
+/**
+ * Gửi một tin tín hiệu theo loại nhóm. Telegram: sendMessage HTML, trả lời tin Entry (`replyTo`). Zalo: chữ thường + text_styles
+ * (đổi từ đúng HTML của Telegram), tin cập nhật có `replyTo` (đã có mốc Entry) và nhóm bật trích thì thêm dòng "↪ BUY XAUUSD · M15 · Entry …".
+ * Zalo không có migrate; message_id của Zalo là `date` (ms) để làm mốc Entry.
+ */
+export async function routeSend(fetchFn: typeof fetch, route: TgRoute, chat: string, html: string, raw: string, p: Parsed, replyTo: number | null): Promise<TgOutcome> {
+  if (route.channel !== 'zl' && !isZlKey(chat)) return tgSend(fetchFn, route.token, sendPayload({ chat, thread: route.thread }, html, replyTo))
+  let t = tgHtmlToZalo(html)
+  if (replyTo !== null && p.kind === 'update') t = withQuote(t, zlQuoteLine(p, rawNumbers(raw).entry))
+  const out = await zlSendText(fetchFn, route.token, zlChatOfKey(chat), t)
+  return out.kind === 'ok' ? { kind: 'ok', messageId: out.messageId, chat } : out
+}
+
+/** Nhóm Zalo → lượt giao của đường đẩy chung (khóa chat 'zl:<chat_id>'). Dùng chung cho VPS và Worker. */
+export function zaloTgRoutes(list: ZlRoute[], fmt: TgFormat | undefined): TgRoute[] {
+  const out: TgRoute[] = []
+  for (const r of list) {
+    if (!r?.group || !r.bot || !ZL_TOKEN_RE.test(r.bot.token) || !ZL_CHAT_RE.test(r.group.chat_id)) continue
+    out.push({
+      group: r.group.id,
+      chat: zlKey(r.group.chat_id),
+      thread: null,
+      token: r.bot.token,
+      reply: r.group.quote_prev !== false,
+      symbols: Array.isArray(r.group.syms) ? r.group.syms : ['XAUUSD'],
+      needEntry: r.group.need_entry !== false,
+      ...(r.group.chart === true ? { chart: true } : {}),
+      ...(r.group.tpl ? { tpl: r.group.tpl } : {}),
+      ...(fmt ? { fmt } : {}),
+      ...(r.group.skip && r.group.skip.length > 0 ? { skip: r.group.skip } : {}),
+      channel: 'zl',
+    })
+  }
+  return out
+}
+

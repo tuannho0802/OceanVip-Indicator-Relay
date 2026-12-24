@@ -33,7 +33,7 @@ export const TG_JS = String.raw`
   }
   function tgView() {
     var out = h('div', null)
-    if (!S.tg || !S.tg.list) { add(out, h('p', { class: 'muted', text: 'Đang tải…' })); return out }
+    if (!S.tg || !S.tg.list) { add(out, h('p', { class: 'muted fx-skel', text: 'Đang tải…' })); return out }
     var l = S.tg.list
     add(out, h('div', { class: 'note', text: 'Lưu token bot và chat ID một lần, đặt tên để dễ nhận ra, rồi chọn bot cho từng nhóm. Một bot dùng cho nhiều nhóm, mỗi nhóm chỉ một bot. Cấu hình theo từng VPS và tự đồng bộ với bản cài trên VPS đó: VPS đẩy tín hiệu chính, Worker đẩy thay khi VPS mất kết nối. Nút Kiểm tra chỉ đọc thông tin từ Telegram, không gửi tin nhắn nào.' }))
     if (!l.crypto) add(out, h('div', { class: 'err', text: 'Worker chưa có secret SYNC_KEY nên chưa lưu được token (token được mã hóa bằng khóa suy ra từ SYNC_KEY).' }))
@@ -43,13 +43,13 @@ export const TG_JS = String.raw`
         return h('option', { value: s.id, text: s.name + (s.owner_name ? ' · ' + s.owner_name : '') + ' (' + s.bots + ' bot, ' + s.chats + ' nhóm)', selected: s.id === S.tg.server ? true : null })
       })))))
     var d = S.tg.d
-    if (!d) return out
+    if (!d) { add(out, h('p', { class: 'muted fx-skel', text: 'Đang tải…' })); return out }
     add(out, d.sync.vps_synced
       ? h('p', { class: 'muted', 'data-role': 'tgSync', text: 'VPS đã nhận bản mới nhất.' })
       : h('div', { class: 'warn', 'data-role': 'tgSync', text: 'VPS chưa nhận bản mới nhất (VPS đang tắt hoặc mất kết nối). VPS tự cập nhật khi liên lạc lại với Worker; trong lúc đó Worker vẫn dùng bản này.' }))
 
     add(out, h('h2', { text: 'Bot' }))
-    if (d.bots.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có bot nào. Tạo bot ở @BotFather (/newbot) rồi dán token vào ô bên dưới.' }))
+    if (d.bots.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-bots', text: 'Chưa có bot nào. Tạo bot ở @BotFather (/newbot) rồi dán token vào ô bên dưới.' }))
     d.bots.forEach(function (b) {
       var card = h('div', { class: 'card', 'data-tg-bot': b.id },
         h('div', { class: 'row' },
@@ -77,7 +77,7 @@ export const TG_JS = String.raw`
 
     add(out, h('h2', { text: 'Nhóm / kênh' }))
     add(out, h('p', { class: 'muted', text: 'Symbol gửi Telegram: mỗi nhóm/kênh chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định XAUUSD; gõ thêm cách nhau bằng dấu phẩy (ví dụ XAUUSD,USDJPY,EURUSD); để trống = mọi symbol. Sửa ở đây hay ở bản cài trên VPS đều được.' }))
-    if (d.chats.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có nhóm/kênh nào.' }))
+    if (d.chats.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-chats', text: 'Chưa có nhóm/kênh nào.' }))
     d.chats.forEach(function (c) {
       var card = h('div', { class: 'card', 'data-tg-chat': c.id },
         h('div', { class: 'row' },
@@ -101,6 +101,7 @@ export const TG_JS = String.raw`
           h('label', { text: 'Link theo dõi (dải cuối ảnh tổng kết)', title: 'Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Để trống = không vẽ dải cuối ảnh.' }, h('input', { name: 'follow', value: c.follow || '', maxlength: 120, placeholder: 'Để trống = không vẽ dải cuối ảnh' })),
           h('button', { class: 'pri', type: 'submit', text: 'Lưu link' }),
           c.follow_default ? h('span', { class: 'muted', text: '(mặc định)' }) : null),
+        skipBlockW(c, 'tg'),
         c.bot ? null : h('div', { class: 'warn', text: 'Chưa gán bot: nhóm này chưa nhận tín hiệu.' }))
       if (S.tg.edit['c' + c.id]) {
         add(card, h('form', { class: 'row', 'data-form': 'tgEditChat', 'data-id': c.id },
@@ -110,6 +111,8 @@ export const TG_JS = String.raw`
           h('button', { type: 'button', 'data-act': 'tgEdit', 'data-k': 'c' + c.id, text: 'Hủy' })))
       }
       if (S.tg.edit['t' + c.id]) add(card, tgTplEditor(d, c))
+      // Ảnh chart vị thế kèm tin Entry (chart-capture, ui-chart.ts).
+      add(card, chartBlock('tg', S.tg.server, c))
       add(card, tgCheckView(c.check))
       add(out, card)
     })
@@ -207,15 +210,17 @@ export const TG_JS = String.raw`
     tgRunPreview(key, { kind: t.getAttribute('data-kind'), template: tgNfc(val(f, 'tpl')) })
   }
   acts.tgTplReset = function (t) {
-    if (!window.confirm('Bỏ mẫu riêng của loại này, dùng lại định dạng mặc định?')) return
-    var id = t.getAttribute('data-id')
-    var b = {}
-    b[t.getAttribute('data-kind')] = null
-    call('PATCH', tgPath('/chats/' + id), { tpl: b }).then(function (r) { if (r) { if (S.tg.drafts) delete S.tg.drafts[id + '|' + t.getAttribute('data-kind')]; toast('Đã về định dạng mặc định'); return tgReload() } })
+    ask('Bỏ mẫu riêng của loại này, dùng lại định dạng mặc định?', t, function () {
+      var id = t.getAttribute('data-id')
+      var b = {}
+      b[t.getAttribute('data-kind')] = null
+      call('PATCH', tgPath('/chats/' + id), { tpl: b }).then(function (r) { if (r) { if (S.tg.drafts) delete S.tg.drafts[id + '|' + t.getAttribute('data-kind')]; toast('Đã về định dạng mặc định'); return tgReload() } })
+    }, { ok: 'Về mặc định' })
   }
   acts.tgFmtReset = function () {
-    if (!window.confirm('Dùng lại từ khóa mặc định cho mọi loại?')) return
-    call('PATCH', tgPath('/format'), { reset: true }).then(tgDone('Đã về từ khóa mặc định'))
+    ask('Dùng lại từ khóa mặc định cho mọi loại?', null, function () {
+      call('PATCH', tgPath('/format'), { reset: true }).then(tgDone('Đã về từ khóa mặc định'))
+    }, { ok: 'Về mặc định' })
   }
   acts.tgTry = function (t) {
     var f = t.closest('form')
@@ -268,12 +273,14 @@ export const TG_JS = String.raw`
   }
   acts.tgDelBot = function (t) {
     var n = Number(t.getAttribute('data-n'))
-    if (!window.confirm('Xóa bot “' + t.getAttribute('data-name') + '”? ' + (n > 0 ? n + ' nhóm đang dùng bot này sẽ về “chưa gán bot” và ngừng nhận tín hiệu.' : 'Token sẽ bị xóa.'))) return
-    call('DELETE', tgPath('/bots/' + t.getAttribute('data-id')), null).then(tgDone('Đã xóa bot'))
+    ask('Xóa bot “' + t.getAttribute('data-name') + '”? ' + (n > 0 ? n + ' nhóm đang dùng bot này sẽ về “chưa gán bot” và ngừng nhận tín hiệu.' : 'Token sẽ bị xóa.'), t, function () {
+      call('DELETE', tgPath('/bots/' + t.getAttribute('data-id')), null).then(tgDone('Đã xóa bot'))
+    }, { ok: 'Xóa', danger: true })
   }
   acts.tgDelChat = function (t) {
-    if (!window.confirm('Xóa nhóm “' + t.getAttribute('data-name') + '” khỏi danh sách? Bot vẫn ở trong nhóm trên Telegram, chỉ là không đẩy tín hiệu vào đó nữa.')) return
-    call('DELETE', tgPath('/chats/' + t.getAttribute('data-id')), null).then(tgDone('Đã xóa nhóm khỏi danh sách'))
+    ask('Xóa nhóm “' + t.getAttribute('data-name') + '” khỏi danh sách? Bot vẫn ở trong nhóm trên Telegram, chỉ là không đẩy tín hiệu vào đó nữa.', t, function () {
+      call('DELETE', tgPath('/chats/' + t.getAttribute('data-id')), null).then(tgDone('Đã xóa nhóm khỏi danh sách'))
+    }, { ok: 'Xóa', danger: true })
   }
   forms.tgAddBot = function (f) { call('POST', tgPath('/bots'), { name: val(f, 'name'), token: val(f, 'token') }).then(tgDone('Đã lưu bot. Bấm Kiểm tra để xem token đúng chưa')) }
   function tgSymsLabel(c) {

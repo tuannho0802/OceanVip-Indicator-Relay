@@ -4,6 +4,10 @@
 (function(){
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   const $=id=>document.getElementById(id);
+  // Dựng lại một khung, phần đổi có hiệu ứng (ui/fx.js swap): dòng mới trượt vào, dòng mất thu lại, chữ đổi mờ vào.
+  const swapFx=(box,fn)=>window.oceanFx?window.oceanFx.swap(box,fn):fn();
+  // Hộp xác nhận có hiệu ứng (ui/fx.js); thiếu fx.js thì dùng window.confirm.
+  const askFx=(m,o)=>window.oceanFx&&window.oceanFx.confirm?window.oceanFx.confirm(m,o):Promise.resolve(window.confirm(m));
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   const card=$('updCard');
   if(!card)return;
@@ -31,7 +35,7 @@
     if(v.phase!=='idle')L.push(el('li','warn',PHASE[v.phase]||v.phase));
     else if(v.installing)L.push(el('li','warn','Đang cài bản '+v.installing.version+': Server sẽ tắt và bật lại trong vài phút.'));
     if(v.lastInstall)L.push(el('li',v.lastInstall.result==='ok'?'ok':'bad','Lần cập nhật gần nhất ('+v.lastInstall.from+' → '+v.lastInstall.to+', '+when(v.lastInstall.at)+'): '+(RESULT[v.lastInstall.result]||v.lastInstall.result)+(v.lastInstall.message?'. '+v.lastInstall.message:'')));
-    $('updStatus').replaceChildren(...L);
+    L.forEach(x=>x.classList.add('fx-msg'));swapFx($('updStatus'),()=>$('updStatus').replaceChildren(...L));
     if(document.activeElement!==$('updHours'))$('updHours').value=String(v.settings.checkHours);
     if(![...$('updHours').options].some(o=>o.value===String(v.settings.checkHours))){$('updHours').append(el('option','',v.settings.checkHours+' giờ'));$('updHours').lastChild.value=String(v.settings.checkHours);$('updHours').value=String(v.settings.checkHours)}
     $('updAuto').checked=!!v.settings.autoInstall;
@@ -82,7 +86,7 @@
   });
   $('btnUpdInstall').addEventListener('click',async()=>{
     if(!view||!view.latest)return;
-    if(!window.confirm('Cập nhật lên bản '+view.latest.version+'? Server sẽ đợi lúc không có tín hiệu, rồi tắt và bật lại trong vài phút. Cài đặt, khóa và dữ liệu được giữ nguyên; cài hỏng thì tự quay lại bản cũ.'))return;
+    if(!await askFx('Cập nhật lên bản '+view.latest.version+'? Server sẽ đợi lúc không có tín hiệu, rồi tắt và bật lại trong vài phút. Cài đặt, khóa và dữ liệu được giữ nguyên; cài hỏng thì tự quay lại bản cũ.',{ok:'Cập nhật'}))return;
     const d=await post({action:'install'});
     if(d)msg('ok','Đã bắt đầu: tải bộ cài, kiểm SHA-256, chờ lúc rảnh rồi cài.');
   });

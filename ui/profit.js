@@ -6,6 +6,8 @@
 (function(){
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   const $=id=>document.getElementById(id);
+  // Hộp xác nhận có hiệu ứng (ui/fx.js); thiếu fx.js thì dùng window.confirm.
+  const askFx=(m,o)=>window.oceanFx&&window.oceanFx.confirm?window.oceanFx.confirm(m,o):Promise.resolve(window.confirm(m));
   if(!$('pfBody'))return;
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   const fx=(b,p)=>window.oceanFx&&window.oceanFx.busy?window.oceanFx.busy(b,p):p;
@@ -34,8 +36,9 @@
   async function load(){
     if(loading)return;
     loading=true;
-    if(!data)$('pfBody').replaceChildren(el('div','pf-skel','Đang tải cài đặt ảnh tổng kết…'));
-    try{data=await api('GET','/api/profit');lastLoad=Date.now();dirty=false;render()}
+    if(!data)$('pfBody').replaceChildren(el('div','pf-skel fx-skel','Đang tải cài đặt ảnh tổng kết…'));
+    // Khung chờ biến mất thì cài đặt mờ dần vào (ui/fx.js swap).
+    try{data=await api('GET','/api/profit');lastLoad=Date.now();dirty=false;if(window.oceanFx)window.oceanFx.swap($('pfBody'),render);else render()}
     catch(e){msg('bad',e.message)}
     finally{loading=false}
   }
@@ -188,12 +191,12 @@
     const dirtyTag=el('span','pf-dirty','Có thay đổi chưa lưu');dirtyTag.id='pfDirty';dirtyTag.hidden=!dirty;
     acts.append(btn('Lưu','primary',()=>save(collect(logoData))),
       btn('Gửi ngay vào nhóm','ghost',async()=>{
-        if(dirty&&!window.confirm('Có thay đổi chưa lưu. Gửi theo cài đặt ĐÃ LƯU?'))return;
-        if(!window.confirm('Gửi ảnh tổng kết '+(c.every_h||24)+' giờ qua vào các nhóm đã chọn ngay bây giờ?'))return;
+        if(dirty&&!await askFx('Có thay đổi chưa lưu. Gửi theo cài đặt ĐÃ LƯU?',{ok:'Gửi bản đã lưu'}))return;
+        if(!await askFx('Gửi ảnh tổng kết '+(c.every_h||24)+' giờ qua vào các nhóm đã chọn ngay bây giờ?',{ok:'Gửi ngay'}))return;
         msg('warn','Đang dựng ảnh và gửi…');
         try{const r=await api('POST','/api/profit/send',{kind:'period'});
           const lines=r.sent.map(it=>{const x=it.results[0]||{};return x.chat+': '+(x.ok?'đã gửi ('+it.count+' lệnh, '+it.total+')':'lỗi '+x.error)});
-          if(r.skipped&&r.skipped.length)lines.push(r.skipped.join(', ')+': không có lệnh khớp cài đặt, không gửi');
+          if(r.skipped&&r.skipped.length)lines.push(r.skipped.join(', ')+': không có lệnh khớp cài đặt, không gửi');if(r.off&&r.off.length)lines.push(r.off.join(', ')+': nhóm tắt loại ảnh này, không gửi');
           msg(r.sent.every(it=>it.results.every(x=>x.ok))?'ok':'bad',lines.join(' · ')||'Không có nhóm nào để gửi.');load()}
         catch(e){msg('bad',e.message)}
       }),dirtyTag);
@@ -264,8 +267,10 @@
       const buf=await r.arrayBuffer();
       if(!buf.byteLength)throw new Error('Server trả ảnh rỗng. Xem nhật ký Server (C:\\ProgramData\\OceanRelay\\logs).');
       previewUrl=toDataUrl(buf,(r.headers.get('content-type')||'').split(';')[0]);
-      const img=$('pfPreview');if(img&&previewUrl){img.src=previewUrl;img.hidden=false}
-      if(pv)pv.classList.add('has');
+      // Ảnh mới: giữ ảnh cũ tới khi ảnh mới sẵn sàng rồi mờ vào; khung xem trước đổi chiều cao dần (ui/fx.js img).
+      const img=$('pfPreview'),show=()=>{if(img)img.hidden=false;if(pv)pv.classList.add('has')};
+      if(img&&previewUrl&&window.oceanFx&&window.oceanFx.img)window.oceanFx.img(img,previewUrl,{box:pv,apply:show});
+      else{if(img&&previewUrl)img.src=previewUrl;if(img&&previewUrl)img.hidden=false;if(pv)pv.classList.add('has')}
       msg('ok',(saved?'Đã lưu. ':'')+(r.headers.get('x-ocean-demo')==='1'?'Chưa có lệnh nào đóng nên ảnh dùng số liệu mẫu. ':'')+'Ảnh xem trước theo cài đặt đã lưu (chưa gửi gì).');
     }catch(e){msg('bad',e.message);if(pv)pv.classList.remove('busy')}
   }

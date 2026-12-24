@@ -114,8 +114,11 @@ tgPush = new TelegramPush({
   log,
   resolver: localTgResolver(() => app.telegram),
   worker: () => (cfg.workerUrl && cfg.syncKey ? { url: cfg.workerUrl, key: cfg.syncKey, serverId: cfg.serverId } : null),
+  // Ảnh chart vị thế (chart-capture): tin Entry tới nhóm bật "Ảnh chart" thì gửi ảnh trả lời tin đó.
+  onEntrySent: (x) => app.chart.entrySent(x),
 })
 tgPush.start()
+app.chart.start()
 // Cảnh báo sức khỏe qua Telegram (terminal mất liên lạc, Algo Trading tắt, gửi Telegram lỗi khi VPS chạy một mình). Nhóm nhận do người dùng chọn.
 const health = new HealthMonitor({
   db: app.store.db,
@@ -156,6 +159,7 @@ const shutdown = () => {
   retention.stop()
   updater.stop()
   tgPush?.stop()
+  app.chart.stop()
   health.stop()
   runtime?.stop()
   app.close()

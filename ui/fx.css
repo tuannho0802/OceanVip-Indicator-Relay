@@ -1,0 +1,15 @@
+/* Hiệu ứng chung (đi cùng ui/fx.js). Worker chép y nguyên tệp này (FX_CSS trong worker/src/ui-fx.ts), test/ui-fx.test.ts kiểm hai bản giống nhau. */
+.fx-clip{overflow:hidden!important}
+.fx-clip-x{white-space:nowrap!important}
+.fx-ghost{pointer-events:none!important;user-select:none}
+.fx-skel{position:relative;overflow:hidden;color:var(--muted)}
+.fx-skel::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(127,163,179,.16),transparent);animation:fxShimmer 1.2s ease-in-out infinite}
+@keyframes fxShimmer{to{transform:translateX(100%)}}
+.fx-modal{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(4,14,20,.55)}
+.fx-modal.fx-out{pointer-events:none}
+.fx-modal-box{background:var(--panel);color:var(--text);border:1px solid var(--line2);border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.35);padding:18px 18px 14px;width:100%;max-width:420px}
+.fx-modal-msg{margin:0 0 16px;line-height:1.5;white-space:pre-line}
+.fx-modal-act{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.fx-modal-act button{min-width:84px}
+.fx-modal .fx-danger{background:var(--sell,var(--bad));border-color:var(--sell,var(--bad));color:#fff}
+@media (prefers-reduced-motion: reduce){.fx-skel::after{animation:none}}

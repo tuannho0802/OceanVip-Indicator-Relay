@@ -7,6 +7,10 @@ import { dropServerEa, dropUserEa, eaRoute } from './ea'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
 import { dropServerTg, tgRoute } from './telegram'
+import './zalo-api'
+import { zlRoute } from './zalo-routes'
+import { pfRoute, vsRoute } from './parity'
+import { chartRoute } from './chart'
 import { MAX_RETENTION_DAYS, getRetentionDays, lastRun, purge, setRetentionDays, stats } from './retention'
 
 /**
@@ -232,7 +236,7 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
   const m = req.method
   const parts = p.split('/').filter(Boolean) // ['api', 'servers', ':id', 'code']
   const head = parts[1] ?? ''
-  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea', 'tg'].includes(head)) return null
+  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea', 'tg', 'zl', 'pf', 'vset', 'chart'].includes(head)) return null
 
   // Chống CSRF: yêu cầu ghi từ trình duyệt phải cùng nguồn (cookie còn SameSite=Strict).
   if (m !== 'GET' && m !== 'HEAD') {
@@ -307,6 +311,14 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
 
   // ---- Bot + nhóm Telegram theo VPS (telegram.ts) ----
   if (head === 'tg') return tgRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req, 64 * 1024), { now, fetchFn: deps.fetchFn, ctx })
+
+  // ---- Bot + nhóm Zalo theo VPS (zalo-routes.ts → zalo.ts) ----
+  // Ảnh tổng kết lợi nhuận + cài đặt chung của VPS ngay trên trang Worker (bản 0.1.7, parity.ts). Logo tối đa 300 KB nên cho body lớn hơn.
+  if (head === 'pf') return pfRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req, 640 * 1024), { now, fetchFn: deps.fetchFn, ctx })
+  if (head === 'vset') return vsRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req, 16 * 1024), { now, fetchFn: deps.fetchFn, ctx })
+  // Ảnh chart vị thế: xem trước nhờ VPS dựng (chart-capture).
+  if (head === 'chart') return chartRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, { now, fetchFn: deps.fetchFn, ctx })
+  if (head === 'zl') return zlRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req, 64 * 1024), { now, fetchFn: deps.fetchFn, ctx })
 
   // ---- Dọn tín hiệu: cấu hình tự dọn (chỉ Admin đổi) và xóa thủ công (Admin: của mọi người; User: của mình) ----
   if (head === 'signals' && parts[2] === 'retention') {

@@ -3,6 +3,8 @@
 (function(){
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   const $=id=>document.getElementById(id);
+  // Dựng lại một khung, phần đổi có hiệu ứng (ui/fx.js swap): dòng mới trượt vào, dòng mất thu lại, chữ đổi mờ vào.
+  const swapFx=(box,fn)=>window.oceanFx?window.oceanFx.swap(box,fn):fn();
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   const btn=(text,cls,fn)=>{const b=el('button','btn sm '+(cls||'ghost'),text);b.type='button';b.addEventListener('click',e=>{const r=fn(e);if(window.oceanFx)window.oceanFx.busy(b,r)});return b};
   const ago=s=>s<60?s+' giây':s<3600?Math.floor(s/60)+' phút':s<86400?Math.floor(s/3600)+' giờ':Math.floor(s/86400)+' ngày';
@@ -67,13 +69,13 @@
     const st=hc.status;
     if(st){
       const now=Math.floor(Date.now()/1000);
-      const ul=el('ul','tg-res');
-      for(const a of st.active||[])ul.append(el('li',a.sent?'bad':'warn',plain(a.text)+' · từ '+ago(Math.max(0,now-a.since))+' trước'+(a.sent?'':' (chưa đủ ngưỡng để báo)')));
-      for(const [id,e] of Object.entries(st.errors||{})){const c=tg.chats.find(x=>x.id===id);ul.append(el('li','bad','Gửi cảnh báo tới "'+(c?c.name:id)+'" lỗi: '+e.error))}
+      const ul=el('ul','tg-res');ul.dataset.fxKey='active';
+      for(const a of st.active||[])ul.append(el('li','fx-msg '+(a.sent?'bad':'warn'),plain(a.text)+' · từ '+ago(Math.max(0,now-a.since))+' trước'+(a.sent?'':' (chưa đủ ngưỡng để báo)')));
+      for(const [id,e] of Object.entries(st.errors||{})){const c=tg.chats.find(x=>x.id===id);ul.append(el('li','fx-msg bad','Gửi cảnh báo tới "'+(c?c.name:id)+'" lỗi: '+e.error))}
       if(ul.childNodes.length)out.append(el('div','tg-name','Trên VPS này'),ul);
       else if(cfg.chats.length)out.append(el('div','tg-sum ok','Không có sự cố nào VPS này đang theo dõi.'));
     }
-    box.replaceChildren(out);
+    swapFx(box,()=>box.replaceChildren(out));
   }
 
   async function save(){

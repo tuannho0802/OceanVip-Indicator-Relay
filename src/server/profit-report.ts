@@ -1,9 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { cardSkipKind, isSkipped } from '../shared/msg-skip'
 import { type AlertTarget, defaultHealthCfg } from '../shared/health'
-import { CARD_MAX_ROWS, CARD_THEMES, type CardData, type CardKind, type CardLang, type CardTheme, type Challenge, DEFAULT_CAPTION, type Deal, LEGACY_CAPTION_VI, baseSymbol, buildCaption, buildCardSvg, challengeText, demoDeals, fmtTime, money, summarize } from '../shared/profit-card'
+import { CARD_THEMES, type CardData, type CardKind, type Challenge, DEFAULT_CAPTION, type Deal, baseSymbol, buildCaption, buildCardSvg, challengeText, demoDeals, fmtTime, money, summarize } from '../shared/profit-card'
+import { type GroupOpt, PROFIT_TEXTS, type ProfitCfg, applyProfitEdit, cardLabel, defaultGroupOpt, defaultProfitCfg, groupOpt, sanitizeProfitCfg } from '../shared/profit-cfg'
 import { normSymbol } from '../shared/symbols'
 import { DEFAULT_FOLLOW_URL } from '../shared/telegram'
 import { type TgOutcome, backoffSec, tgSendPhoto } from '../shared/telegram-push'
+import { type ZlOutcome, tgHtmlToZalo, zlSendPhoto } from '../shared/zalo'
+
+const zlAsTg = (o: ZlOutcome, chat: string): TgOutcome => (o.kind === 'ok' ? { kind: 'ok', messageId: o.messageId, chat } : o)
+import { SKEW_SEC, safeEqual, signBody } from '../shared/hmac'
 import type { DealIn, Store, TerminalRow } from './db'
 import type { Logger } from './log'
 import { svgToPng } from './png'
@@ -24,277 +30,13 @@ import type { TgService } from './telegram'
  * Mốc thời gian của lịch định kỳ / chạm mốc lưu trong `meta` nên Server khởi động lại không gửi trùng.
  */
 
-export type ProfitCfg = {
-  enabled: boolean
-  /** Tài khoản MT làm mốc thống kê (null = chưa chọn: không gửi gì). */
-  login: string | null
-  /** Mã bản ghi nhóm Telegram (`c_…`) nhận ảnh. */
-  chats: string[]
-  /** Gửi tổng kết mỗi N giờ (0 = tắt). */
-  every_h: number
-  /** Bỏ qua kỳ tổng kết có tổng lỗ. */
-  skip_loss: boolean
-  /** Gửi ngay khi lãi trong `window_h` giờ đạt ngưỡng. */
-  goal_on: boolean
-  window_h: number
-  goal_mode: 'pct' | 'amount'
-  /** % số dư (mặc định 1). */
-  goal_pct: number
-  /** Số tiền theo tiền tệ tài khoản (USD, hoặc USC với tài khoản cent). */
-  goal_amount: number
-  /** Cài riêng từng nhóm (khóa = mã nhóm `c_…`). Nhóm chưa có dòng = mặc định (theo symbol của nhóm, chỉ lệnh Indicator). */
-  groups: Record<string, GroupOpt>
-  title: string
-  badge: string
-  logo: string | null
-  footer_lead: string
-  /** Không còn dùng để vẽ: link theo dõi nằm ở từng nhóm (ô "Link theo dõi" của nhóm Telegram). Giữ để đọc cấu hình cũ. */
-  footer_site: string
-  footer_btn: string
-  disclaimer: string
-  caption: string
-  challenge: { on: boolean; name: string; start: string; days: number; base: number | null }
-  /** Kích thước pip riêng theo symbol (ví dụ { XAUUSD: 0.1 }). */
-  pips: Record<string, number>
-  /** Ngôn ngữ chữ trên ảnh + chữ kèm ảnh (bản 0.1.6, mặc định tiếng Anh). */
-  lang: CardLang
-  /** Bảng màu: ocean (xanh biển) hoặc gold (vàng kim). */
-  theme: CardTheme
-  show_pips: boolean
-  show_pct: boolean
-  /** Số dòng lệnh vẽ tối đa trên ảnh (1–8). */
-  max_rows: number
-}
-
-/**
- * `mode`: 'group' = chỉ các symbol nhóm nhận tín hiệu (ô "Symbol gửi Telegram" của nhóm), 'all' = mọi symbol của tài khoản.
- * `ea_only`: true = chỉ lệnh của Indicator (EA đặt theo tín hiệu, đúng magic), false = tính cả lệnh tay / EA khác.
- */
-export type GroupOpt = { mode: 'group' | 'all'; ea_only: boolean }
-export const defaultGroupOpt = (): GroupOpt => ({ mode: 'group', ea_only: true })
-export const groupOpt = (c: Pick<ProfitCfg, 'groups'>, id: string): GroupOpt => c.groups[id] ?? defaultGroupOpt()
-
-export const PROFIT_EVERY = [0, 1, 2, 3, 4, 5, 6, 8, 12, 24] as const
-export const MAX_PROFIT_CHATS = 10
-export const LOGO_MAX_BYTES = 300 * 1024
-const CHAT_REC_RE = /^c_[a-z0-9]{12}$/
-
-/** Chữ mặc định trên ảnh theo ngôn ngữ (bản 0.1.6: thương hiệu mặc định "OCEAN VIP", thay cho "Ocean Relay"). */
-export type ProfitTexts = Pick<ProfitCfg, 'title' | 'badge' | 'footer_lead' | 'footer_btn' | 'disclaimer'>
-export const PROFIT_TEXTS: Record<CardLang, ProfitTexts> = {
-  en: { title: 'OCEAN VIP · XAUUSD Signals', badge: 'OCEAN VIP', footer_lead: 'Follow our signals every day at', footer_btn: 'Join now', disclaimer: 'For reference only. Not investment advice.' },
-  vi: { title: 'OCEAN VIP · XAUUSD Signals', badge: 'OCEAN VIP', footer_lead: 'Theo dõi tín hiệu mỗi ngày tại', footer_btn: 'Tham gia ngay', disclaimer: 'Tham khảo, không phải lời khuyên đầu tư.' },
-}
-/**
- * Chữ mặc định của các bản cũ (0.1.5 trở về trước). Cấu hình đã lưu còn đúng các chữ này nghĩa là người dùng chưa tự sửa:
- * khi đọc được đổi sang mặc định mới (theo ngôn ngữ đang chọn), để "Ocean Relay" / chữ Việt không còn trên ảnh sau khi cập nhật.
- */
-const LEGACY_TEXTS: Record<keyof ProfitTexts, string[]> = {
-  title: ['Ocean Relay · XAUUSD Signals', 'OCEAN Relay · XAUUSD Signals', 'Ocean Relay'],
-  badge: ['OCEAN RELAY', 'OCEAN'],
-  footer_lead: ['Theo dõi tín hiệu mỗi ngày tại', 'Theo dõi tín hiệu hằng ngày tại'],
-  footer_btn: ['Tham gia ngay', 'Vào web ngay', 'Vào web ngay →'],
-  disclaimer: ['Tham khảo, không phải lời khuyên đầu tư.'],
-}
-const TEXT_KEYS = Object.keys(LEGACY_TEXTS) as (keyof ProfitTexts)[]
-/** Chữ `v` của trường `k` có phải chữ mặc định (của bất kỳ ngôn ngữ nào, hoặc của bản cũ) không. */
-const isDefaultText = (k: keyof ProfitTexts, v: string): boolean => v === PROFIT_TEXTS.en[k] || v === PROFIT_TEXTS.vi[k] || LEGACY_TEXTS[k].includes(v)
-
-export const defaultProfitCfg = (): ProfitCfg => ({
-  enabled: true,
-  login: null,
-  chats: [],
-  every_h: 6,
-  skip_loss: false,
-  goal_on: true,
-  window_h: 12,
-  goal_mode: 'pct',
-  goal_pct: 1,
-  goal_amount: 0,
-  groups: {},
-  ...PROFIT_TEXTS.en,
-  logo: null,
-  // Yêu cầu 23/12/2026: dải cuối ảnh mời vào kênh Telegram thay cho trang web.
-  footer_site: 'https://t.me/oceansignalgood',
-  caption: DEFAULT_CAPTION,
-  challenge: { on: false, name: 'Challenge #01', start: '', days: 5, base: null },
-  pips: {},
-  lang: 'en',
-  theme: 'ocean',
-  show_pips: true,
-  show_pct: true,
-  max_rows: CARD_MAX_ROWS,
-})
+// Cấu hình (kiểu, mặc định, kiểm tra, sửa) chuyển sang src/shared/profit-cfg.ts để Worker dùng chung; xuất lại cho mã/test cũ.
+export { type EditCtx, type GroupOpt, LOGO_MAX_BYTES, MAX_PROFIT_CHATS, PROFIT_EVERY, PROFIT_TEXTS, type ProfitCfg, type ProfitTexts, applyProfitEdit, cardLabel, defaultGroupOpt, defaultProfitCfg, groupOpt, sanitizeProfitCfg } from '../shared/profit-cfg'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-const str = (v: unknown, max: number): string | null => (typeof v === 'string' ? [...v.normalize('NFC').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')].slice(0, max).join('') : null)
 const num = (v: unknown): number | null => {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v.replace(',', '.')) : v
   return typeof n === 'number' && Number.isFinite(n) ? n : null
-}
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-
-/** Đọc cấu hình đã lưu (meta). Trường hỏng lấy mặc định. */
-export function sanitizeProfitCfg(v: unknown): ProfitCfg {
-  const d = defaultProfitCfg()
-  if (!isObj(v)) return d
-  // Cấu hình của bản cũ không có `lang`: là tiếng Anh (mặc định mới). Chữ còn là mặc định cũ thì lấy mặc định mới.
-  const lang: CardLang = v.lang === 'vi' ? 'vi' : 'en'
-  const src: Record<string, unknown> = { ...v, lang }
-  for (const k of TEXT_KEYS) if (typeof src[k] === 'string' && isDefaultText(k, (src[k] as string).normalize('NFC').trim())) src[k] = PROFIT_TEXTS[lang][k]
-  if (typeof src.caption === 'string' && src.caption.normalize('NFC').trim() === LEGACY_CAPTION_VI) src.caption = DEFAULT_CAPTION
-  const r = applyProfitEdit(d, src, { logins: null, liveChats: null, balanceOf: () => null })
-  return r.ok ? r.cfg : d
-}
-
-export type EditCtx = { logins: Set<string> | null; liveChats: Set<string> | null; balanceOf: (login: string) => number | null }
-
-/** Áp một lần sửa từ giao diện. Trường vắng = giữ nguyên. Lỗi trả tiếng Việt. `ctx.*: null` = không kiểm (đọc từ DB). */
-export function applyProfitEdit(cur: ProfitCfg, b: Record<string, unknown>, ctx: EditCtx): { ok: true; cfg: ProfitCfg } | { ok: false; error: string } {
-  const c: ProfitCfg = { ...cur, chats: [...cur.chats], groups: { ...cur.groups }, challenge: { ...cur.challenge }, pips: { ...cur.pips } }
-  const bad = (error: string) => ({ ok: false as const, error })
-  if ('enabled' in b) c.enabled = b.enabled !== false
-  if ('login' in b) {
-    if (b.login === null || b.login === '') c.login = null
-    else if (typeof b.login === 'string' && /^\d{1,20}$/.test(b.login) && (ctx.logins === null || ctx.logins.has(b.login))) c.login = b.login
-    else return bad('Tài khoản làm mốc không có trên VPS này (EA của tài khoản đó phải đang chạy).')
-  }
-  if ('chats' in b) {
-    if (!Array.isArray(b.chats) || b.chats.some((x) => typeof x !== 'string' || !CHAT_REC_RE.test(x))) return bad('Danh sách nhóm nhận ảnh không hợp lệ.')
-    const ids = [...new Set(b.chats as string[])]
-    if (ids.length > MAX_PROFIT_CHATS) return bad(`Tối đa ${MAX_PROFIT_CHATS} nhóm nhận ảnh.`)
-    if (ctx.liveChats && ids.some((x) => !ctx.liveChats?.has(x))) return bad('Có nhóm đã bị xóa. Tải lại trang rồi chọn lại.')
-    c.chats = ids
-  }
-  if ('every_h' in b) {
-    const n = num(b.every_h)
-    if (n === null || !(PROFIT_EVERY as readonly number[]).includes(n)) return bad('Chu kỳ tổng kết phải là 1, 2, 3, 4, 5, 6, 8, 12 hoặc 24 giờ (0 = tắt).')
-    c.every_h = n
-  }
-  if ('skip_loss' in b) c.skip_loss = b.skip_loss === true
-  if ('goal_on' in b) c.goal_on = b.goal_on !== false
-  if ('window_h' in b) {
-    const n = num(b.window_h)
-    if (n === null || !Number.isInteger(n) || n < 1 || n > 168) return bad('Khoảng thời gian X phải là số giờ nguyên từ 1 đến 168 (mặc định 12).')
-    c.window_h = n
-  }
-  if ('goal_mode' in b) {
-    if (b.goal_mode !== 'pct' && b.goal_mode !== 'amount') return bad('Ngưỡng phải là % tài khoản hoặc số tiền.')
-    c.goal_mode = b.goal_mode
-  }
-  if ('goal_pct' in b) {
-    const n = num(b.goal_pct)
-    if (n === null || n < 0.01 || n > 1000) return bad('Ngưỡng % phải từ 0,01 đến 1000 (mặc định 1).')
-    c.goal_pct = Math.round(n * 100) / 100
-  }
-  if ('goal_amount' in b) {
-    const n = num(b.goal_amount)
-    if (n === null || n < 0 || n > 1e9) return bad('Ngưỡng số tiền phải là số dương (theo tiền tệ tài khoản: USD, hoặc USC với tài khoản cent).')
-    c.goal_amount = Math.round(n * 100) / 100
-  }
-  if (c.goal_mode === 'amount' && c.goal_on && c.goal_amount <= 0 && ('goal_mode' in b || 'goal_amount' in b)) return bad('Nhập số tiền làm ngưỡng (lớn hơn 0), hoặc chọn ngưỡng theo % tài khoản.')
-  if ('groups' in b) {
-    if (!isObj(b.groups)) return bad('Cài đặt theo nhóm không hợp lệ.')
-    const entries = Object.entries(b.groups)
-    if (entries.length > 200) return bad('Quá nhiều nhóm.')
-    for (const [id, v] of entries) {
-      if (!CHAT_REC_RE.test(id) || !isObj(v)) return bad('Cài đặt theo nhóm không hợp lệ.')
-      const cur0 = c.groups[id] ?? defaultGroupOpt()
-      const mode = 'mode' in v ? v.mode : cur0.mode
-      if (mode !== 'group' && mode !== 'all') return bad('Cách thống kê của nhóm phải là "mọi symbol" hoặc "theo symbol của nhóm".')
-      c.groups[id] = { mode, ea_only: 'ea_only' in v ? v.ea_only !== false : cur0.ea_only }
-    }
-  }
-  for (const [k, max] of [['title', 48], ['badge', 24], ['footer_lead', 48], ['footer_site', 40], ['footer_btn', 20], ['disclaimer', 90]] as const) {
-    if (k in b) {
-      const v = str(b[k], max)
-      if (v === null) return bad('Chữ trên ảnh không hợp lệ.')
-      c[k] = v.trim()
-    }
-  }
-  if ('lang' in b) {
-    if (b.lang !== 'en' && b.lang !== 'vi') return bad('Ngôn ngữ của ảnh phải là English hoặc Tiếng Việt.')
-    // Đổi ngôn ngữ: chữ nào còn là chữ mặc định (kể cả chữ mặc định giao diện vừa gửi lại) thì đổi theo ngôn ngữ mới.
-    if (b.lang !== c.lang) for (const k of TEXT_KEYS) if (isDefaultText(k, c[k])) c[k] = PROFIT_TEXTS[b.lang][k]
-    c.lang = b.lang
-  }
-  if ('theme' in b) {
-    if (!(CARD_THEMES as readonly unknown[]).includes(b.theme)) return bad('Màu ảnh phải là Ocean hoặc Gold.')
-    c.theme = b.theme as CardTheme
-  }
-  if ('show_pips' in b) c.show_pips = b.show_pips !== false
-  if ('show_pct' in b) c.show_pct = b.show_pct !== false
-  if ('max_rows' in b) {
-    const n = num(b.max_rows)
-    if (n === null || !Number.isInteger(n) || n < 1 || n > CARD_MAX_ROWS) return bad(`Số dòng lệnh trên ảnh phải từ 1 đến ${CARD_MAX_ROWS}.`)
-    c.max_rows = n
-  }
-  if ('caption' in b) {
-    const v = str(b.caption ?? '', 1024)
-    if (v === null) return bad('Chữ kèm ảnh không hợp lệ.')
-    c.caption = v.replace(/\r\n?/g, '\n').trim() || DEFAULT_CAPTION
-  }
-  if ('logo' in b) {
-    if (b.logo === null || b.logo === '') c.logo = null
-    else if (typeof b.logo === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(b.logo)) {
-      if (b.logo.length > (LOGO_MAX_BYTES * 4) / 3 + 64) return bad('Logo quá lớn (tối đa 300 KB). Dùng ảnh vuông khoảng 300×300.')
-      c.logo = b.logo
-    } else return bad('Logo phải là ảnh PNG hoặc JPEG.')
-  }
-  if ('challenge' in b) {
-    const ch = b.challenge
-    if (!isObj(ch)) return bad('Cài đặt challenge không hợp lệ.')
-    if ('on' in ch) c.challenge.on = ch.on === true
-    if ('name' in ch) c.challenge.name = (str(ch.name, 28) ?? '').trim() || 'Challenge'
-    if ('start' in ch) {
-      if (ch.start === '' || ch.start === null) c.challenge.start = ''
-      else if (typeof ch.start === 'string' && DATE_RE.test(ch.start)) c.challenge.start = ch.start
-      else return bad('Ngày bắt đầu challenge phải có dạng năm-tháng-ngày.')
-    }
-    if ('days' in ch) {
-      const n = num(ch.days)
-      if (n === null || !Number.isInteger(n) || n < 1 || n > 365) return bad('Số ngày challenge phải từ 1 đến 365.')
-      c.challenge.days = n
-    }
-    if ('base' in ch) {
-      if (ch.base === null || ch.base === '') c.challenge.base = null
-      else {
-        const n = num(ch.base)
-        if (n === null || n <= 0) return bad('Số dư lúc bắt đầu challenge phải lớn hơn 0.')
-        c.challenge.base = Math.round(n * 100) / 100
-      }
-    }
-    // Bật challenge mà chưa có số dư gốc: lấy số dư hiện tại của tài khoản mốc.
-    if (c.challenge.on && c.challenge.base === null && c.login) c.challenge.base = ctx.balanceOf(c.login)
-    if (c.challenge.on && !c.challenge.start) return bad('Chọn ngày bắt đầu challenge.')
-  }
-  if ('pips' in b) {
-    const m: Record<string, number> = {}
-    const pairs: [string, unknown][] = isObj(b.pips) ? Object.entries(b.pips) : typeof b.pips === 'string' ? b.pips.split(/[,;\n]+/).filter((x) => x.trim()).map((x) => x.split('=') as [string, unknown]) : []
-    if (!isObj(b.pips) && typeof b.pips !== 'string') return bad('Kích thước pip không hợp lệ.')
-    for (const [k, v] of pairs) {
-      const n = num(typeof v === 'string' ? v.trim() : v)
-      const key = normSymbol(String(k))
-      if (!/^[A-Z0-9._#@+-]{1,32}$/.test(key) || n === null || n <= 0 || n > 1000) return bad(`Kích thước pip "${String(k).slice(0, 20)}" không hợp lệ (dạng XAUUSD=0.1).`)
-      m[key] = n
-    }
-    if (Object.keys(m).length > 30) return bad('Tối đa 30 dòng kích thước pip.')
-    c.pips = m
-  }
-  return { ok: true, cfg: c }
-}
-
-/** Nhãn nhỏ trên ảnh (phía trên tên symbol), theo ngôn ngữ của ảnh. */
-export function cardLabel(c: Pick<ProfitCfg, 'lang' | 'every_h' | 'goal_mode' | 'goal_pct' | 'goal_amount' | 'window_h'>, kind: CardKind, cur: string): string {
-  const h = c.every_h || 24
-  if (c.lang === 'vi') {
-    if (kind === 'period') return `Tổng kết ${h} giờ`
-    if (kind === 'goal') return c.goal_mode === 'pct' ? `Đạt mốc +${String(c.goal_pct).replace('.', ',')}% / ${c.window_h} giờ` : `Đạt mốc ${money(c.goal_amount, cur)} / ${c.window_h} giờ`
-    return 'Kết quả lệnh'
-  }
-  if (kind === 'period') return `${h}-hour summary`
-  if (kind === 'goal') return c.goal_mode === 'pct' ? `Target +${c.goal_pct}% in ${c.window_h}h` : `Target ${money(c.goal_amount, cur)} in ${c.window_h}h`
-  return 'Trade results'
 }
 
 /** Lệnh đã đóng từ Gateway (dữ liệu lạ): dòng hỏng bị bỏ. `ea`: 1 lệnh của EA, 0 lệnh tay, null không rõ. */
@@ -359,10 +101,14 @@ export type ProfitDeps = {
   /** SVG → PNG (test thay bằng bản giả). */
   render?: (svg: string) => Promise<Uint8Array>
   symbolMap?: () => Record<string, string> | null
+  /** Khóa riêng của VPS (mã kết nối) để kiểm chữ ký của Worker ở /api/profit/remote. Không có = từ chối. */
+  syncKey?: () => string
 }
 
 /** Một nhóm nhận ảnh: đích gửi + symbol nhóm nhận tín hiệu + cài riêng. */
-export type Target = AlertTarget & { syms: string[]; follow: string; opt: GroupOpt }
+/** `channel: 'zl'` = nhóm Zalo (công tắc "Nhận ảnh tổng kết" của nhóm Zalo, mặc định bật); vắng = nhóm Telegram đã chọn ở trang này. */
+/** `skip`: loại tin nhóm không nhận (msg-skip: card_period, card_goal là ảnh tổng kết). */
+export type Target = AlertTarget & { syms: string[]; follow: string; opt: GroupOpt; channel?: 'zl'; skip?: string[] }
 type LogItem = { at: number; kind: CardKind; count: number; total: string; results: { chat: string; ok: boolean; error?: string }[] }
 type HttpHelpers = { json: (res: ServerResponse, code: number, body: unknown) => void; readBody: (req: IncomingMessage, max?: number) => Promise<string>; local: boolean }
 
@@ -399,14 +145,29 @@ export class ProfitReport {
   }
 
   /** Các nhóm nhận ảnh còn gửi được, kèm symbol nhóm nhận tín hiệu và cài riêng của nhóm. */
-  targets(c: ProfitCfg): Target[] {
+  targets(c: ProfitCfg, withZalo = true): Target[] {
     const chats = new Map(this.tg.view().chats.map((ch) => [ch.id, ch]))
-    return [...this.tg.alertTargets({ ...defaultHealthCfg(), chats: c.chats }).values()].map((t) => ({
+    const tg: Target[] = [...this.tg.alertTargets({ ...defaultHealthCfg(), chats: c.chats }).values()].map((t) => ({
       ...t,
       syms: chats.get(t.id)?.syms ?? ['XAUUSD'],
       follow: chats.get(t.id)?.follow ?? DEFAULT_FOLLOW_URL,
       opt: groupOpt(c, t.id),
+      skip: chats.get(t.id)?.skip ?? [],
     }))
+    return withZalo ? [...tg, ...this.zaloTargets(c)] : tg
+  }
+
+  /** Nhóm Zalo nhận ảnh: đang bật, có bot, bật "Nhận ảnh tổng kết" (mặc định). Symbol theo nhóm Zalo; link theo dõi mặc định. */
+  private zaloTargets(c: ProfitCfg): Target[] {
+    let list: ReturnType<TgService['zalo']['routes']> = []
+    try {
+      list = this.tg.zalo?.routes() ?? []
+    } catch {
+      list = []
+    }
+    return list
+      .filter((r) => r.group.card)
+      .map((r) => ({ id: r.group.id, name: `Zalo: ${r.group.name}`, chat_id: r.group.chat_id, token: r.bot.token, syms: r.group.syms, follow: r.group.follow ?? DEFAULT_FOLLOW_URL, opt: groupOpt(c, r.group.id), channel: 'zl' as const, skip: r.group.skip ?? [] }))
   }
 
   /** Nhóm giả cho nút Xem trước khi chưa chọn nhóm nào: theo mặc định (XAUUSD, chỉ lệnh Indicator). */
@@ -541,6 +302,8 @@ export class ProfitReport {
           // Ghi kỳ trước khi gửi: Server khởi động lại giữa chừng thì không gửi lại kỳ này.
           this.store.setMeta('profit_slot', slot.key)
           for (const t of targets) {
+            // Nhóm tắt ảnh tổng kết định kỳ (msg-skip).
+            if (isSkipped(t.skip, 'card_period')) continue
             const deals = this.deals(c, slot.from, slot.to, t)
             if (deals.length === 0 || (c.skip_loss && summarize(deals, null).total < 0)) continue
             await this.send(c, 'period', t, deals, now)
@@ -556,6 +319,14 @@ export class ProfitReport {
           if (map[t.id] === undefined) {
             map[t.id] = now
             changed = true
+            continue
+          }
+          // Nhóm tắt ảnh chạm mốc (msg-skip): đếm lại từ bây giờ, để khi bật lại không gửi ngay vì lệnh dồn từ lúc còn tắt.
+          if (isSkipped(t.skip, 'card_goal')) {
+            if (map[t.id] !== now) {
+              map[t.id] = now
+              changed = true
+            }
             continue
           }
           const g = this.goalState(c, now, t)
@@ -584,7 +355,8 @@ export class ProfitReport {
       let chat = t.chat_id
       let out: TgOutcome = { kind: 'unknown', error: 'not_sent' }
       for (let i = 1; i <= 4; i++) {
-        out = await tgSendPhoto(this.d.fetchFn ?? fetch, t.token, chat, png, caption)
+        // Zalo: sendPhoto multipart, chữ kèm ảnh là chữ thường (Zalo không đọc HTML của Telegram trong caption).
+        out = t.channel === 'zl' ? zlAsTg(await zlSendPhoto(this.d.fetchFn ?? fetch, t.token, chat, png, tgHtmlToZalo(caption).text), chat) : await tgSendPhoto(this.d.fetchFn ?? fetch, t.token, chat, png, caption)
         if (out.kind === 'migrate') {
           this.tg.migrateChat(t.id, out.chat)
           chat = out.chat
@@ -608,8 +380,7 @@ export class ProfitReport {
     return item
   }
 
-  view(): Record<string, unknown> {
-    const c = this.cfg()
+  view(c: ProfitCfg = this.cfg()): Record<string, unknown> {
     const now = this.now
     const tz = this.tz()
     const accounts = new Map<string, Record<string, unknown>>()
@@ -640,7 +411,9 @@ export class ProfitReport {
       themes: CARD_THEMES,
       accounts: [...accounts.values()],
       chats: live,
-      missing: c.chats.filter((id) => !this.targets({ ...c, chats: [id] }).length),
+      missing: c.chats.filter((id) => !this.targets({ ...c, chats: [id] }, false).length),
+      // Nhóm Zalo cũng nhận ảnh (bật/tắt ở trang Zalo, công tắc "Nhận ảnh tổng kết").
+      zalo: this.zaloTargets(c).map((t) => ({ id: t.id, name: t.name, syms: t.syms })),
       next_period: slot ? { at: slot.next, text: `${fmtTime(slot.next, tz).time} ${fmtTime(slot.next, tz).date}` } : null,
       goals,
       challenge_text: (() => {
@@ -655,6 +428,8 @@ export class ProfitReport {
   /** /api/profit… cho trang Cài đặt (chỉ từ chính VPS). Trả true nếu đã xử lý. */
   async http(req: IncomingMessage, res: ServerResponse, p: string, h: HttpHelpers): Promise<boolean> {
     if (p !== '/api/profit' && !p.startsWith('/api/profit/')) return false
+    // Worker hỏi (ký HMAC): không cần ngồi trên VPS.
+    if (p === '/api/profit/remote') return this.remote(req, res, h)
     if (!h.local) return h.json(res, 403, { error: 'local_only' }), true
     const m = req.method ?? 'GET'
     if (m !== 'GET' && (req.headers['x-ocean-setup'] !== '1' || !String(req.headers['content-type'] ?? '').startsWith('application/json'))) return h.json(res, 400, { error: 'bad_request' }), true
@@ -679,6 +454,8 @@ export class ProfitReport {
       if (!r.ok) return h.json(res, 400, { ok: false, error: r.error }), true
       const before = this.cfg()
       this.store.setMeta('profit_cfg', JSON.stringify(r.cfg))
+      // Gửi lên Worker (trang Worker sửa được cùng cấu hình này, xem src/shared/profit-cfg.ts).
+      this.tg.localChanged()
       // Đổi tài khoản mốc: cửa sổ chạm mốc tính lại từ bây giờ (không gửi ngay vì lệnh cũ của tài khoản mới).
       if (before.login !== r.cfg.login) this.store.setMeta('profit_goal_map', '{}')
       return h.json(res, 200, { ...this.view(), saved: true }), true
@@ -687,46 +464,109 @@ export class ProfitReport {
     if (p === '/api/profit/preview') {
       if (m !== 'GET') return h.json(res, 405, { error: 'method_not_allowed' }), true
       const q = new URL(req.url ?? '/', 'http://x').searchParams
-      const kind = this.kindOf(q.get('kind'))
-      const c = this.cfg()
-      // Nhóm xem trước: nhóm chỉ định (?chat=c_…), không thì nhóm đầu tiên đã chọn, không có nhóm nào thì theo mặc định.
-      const ts = this.targets(c)
-      const t = ts.find((x) => x.id === q.get('chat')) ?? ts[0] ?? this.pseudoTarget()
-      const { deals } = this.dealsFor(c, kind, now, t)
-      const demo = deals.length === 0
-      try {
-        const png = await this.png(this.card(c, kind, demo ? demoDeals(now) : deals, now, demo, t.follow))
-        res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-ocean-demo': demo ? '1' : '0' })
-        res.end(png)
-      } catch (e) {
-        h.json(res, 500, { ok: false, error: `Không vẽ được ảnh: ${String((e as Error)?.message ?? e).slice(0, 160)}` })
-      }
+      const r = await this.previewPng(this.cfg(), this.kindOf(q.get('kind')), q.get('chat'), now)
+      if (!r.ok) return h.json(res, 500, { ok: false, error: r.error }), true
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-ocean-demo': r.demo ? '1' : '0' })
+      res.end(r.png)
       return true
     }
     // Gửi ngay (người dùng bấm): ảnh của kỳ đang chọn, chỉ khi có lệnh thật.
     if (p === '/api/profit/send') {
       if (m !== 'POST') return h.json(res, 405, { error: 'method_not_allowed' }), true
-      const c = this.cfg()
-      if (!c.login) return h.json(res, 400, { ok: false, error: 'Chưa chọn tài khoản làm mốc.' }), true
-      if (this.targets(c).length === 0) return h.json(res, 400, { ok: false, error: 'Chưa chọn nhóm nhận ảnh (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.' }), true
-      const kind = this.kindOf(typeof body.kind === 'string' ? body.kind : null)
-      const sent: LogItem[] = []
-      const skipped: string[] = []
-      let hours = 0
-      try {
-        for (const t of this.targets(c)) {
-          const r = this.dealsFor(c, kind, now, t)
-          hours = r.hours
-          if (r.deals.length === 0) skipped.push(t.name)
-          else sent.push(await this.send(c, kind, t, r.deals, now))
-        }
-        if (sent.length === 0) return h.json(res, 400, { ok: false, error: `Tài khoản ${c.login} chưa có lệnh nào đóng trong ${hours} giờ qua khớp cài đặt của các nhóm đã chọn (symbol, chỉ lệnh Indicator), chưa có gì để gửi.` }), true
-        return h.json(res, 200, { ok: true, sent, skipped }), true
-      } catch (e) {
-        return h.json(res, 500, { ok: false, error: `Không gửi được: ${String((e as Error)?.message ?? e).slice(0, 160)}` }), true
-      }
+      const r = await this.sendNow(this.cfg(), this.kindOf(typeof body.kind === 'string' ? body.kind : null), now)
+      return h.json(res, r.ok ? 200 : r.status, r.ok ? r : { ok: false, error: r.error }), true
     }
     return h.json(res, 404, { error: 'not_found' }), true
+  }
+
+  /** Ảnh xem trước (không gửi gì): nhóm chỉ định, không thì nhóm đầu tiên đã chọn, không có nhóm nào thì theo mặc định. Chưa có lệnh thì số liệu mẫu. */
+  async previewPng(c: ProfitCfg, kind: CardKind, chat: string | null, now: number): Promise<{ ok: true; png: Uint8Array; demo: boolean } | { ok: false; error: string }> {
+    const ts = this.targets(c)
+    const t = ts.find((x) => x.id === chat) ?? ts[0] ?? this.pseudoTarget()
+    const { deals } = this.dealsFor(c, kind, now, t)
+    const demo = deals.length === 0
+    try {
+      return { ok: true, png: await this.png(this.card(c, kind, demo ? demoDeals(now) : deals, now, demo, t.follow)), demo }
+    } catch (e) {
+      return { ok: false, error: `Không vẽ được ảnh: ${String((e as Error)?.message ?? e).slice(0, 160)}` }
+    }
+  }
+
+  /** Gửi ngay (người dùng bấm, trên VPS hoặc trên trang Worker): ảnh của kỳ đang chọn vào các nhóm đã chọn, chỉ khi có lệnh thật. */
+  async sendNow(c: ProfitCfg, kind: CardKind, now: number): Promise<{ ok: true; sent: LogItem[]; skipped: string[]; off?: string[] } | { ok: false; status: number; error: string }> {
+    if (!c.login) return { ok: false, status: 400, error: 'Chưa chọn tài khoản làm mốc.' }
+    if (this.targets(c).length === 0) return { ok: false, status: 400, error: 'Chưa chọn nhóm nhận ảnh (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.' }
+    const sent: LogItem[] = []
+    const skipped: string[] = []
+    // Nhóm đã tắt loại ảnh này (msg-skip): Gửi ngay cũng không gửi vào, báo riêng.
+    const sk = cardSkipKind(kind)
+    const off = this.targets(c).filter((t) => isSkipped(t.skip, sk)).map((t) => t.name)
+    if (off.length === this.targets(c).length) return { ok: false, status: 400, error: `Các nhóm đã chọn đều tắt loại ảnh này (${off.join(', ')}). Bật lại ở mục "Bỏ qua loại tin" của nhóm nếu muốn gửi.` }
+    let hours = 0
+    try {
+      for (const t of this.targets(c)) {
+        if (isSkipped(t.skip, sk)) continue
+        const r = this.dealsFor(c, kind, now, t)
+        hours = r.hours
+        if (r.deals.length === 0) skipped.push(t.name)
+        else sent.push(await this.send(c, kind, t, r.deals, now))
+      }
+      if (sent.length === 0) return { ok: false, status: 400, error: `Tài khoản ${c.login} chưa có lệnh nào đóng trong ${hours} giờ qua khớp cài đặt của các nhóm đã chọn (symbol, chỉ lệnh Indicator), chưa có gì để gửi.` }
+      return { ok: true, sent, skipped, ...(off.length > 0 ? { off } : {}) }
+    } catch (e) {
+      return { ok: false, status: 500, error: `Không gửi được: ${String((e as Error)?.message ?? e).slice(0, 160)}` }
+    }
+  }
+
+  /**
+   * Trang Worker hỏi VPS (bản 0.1.7, worker-parity): POST /api/profit/remote, ký HMAC bằng khóa riêng của VPS như /api/tg/notify, đi qua đúng
+   * đường Worker → VPS đang dùng để đẩy tín hiệu. Body {op, cfg, kind?, chat?}: `cfg` là cấu hình đang thấy trên trang Worker (có thể mới hơn
+   * bản VPS vừa đồng bộ), nên ảnh xem trước / gửi ngay khớp đúng những gì người dùng vừa sửa.
+   *  - status: tài khoản (số dư, số lệnh đã báo), tiến độ chạm mốc, kỳ tới, nhật ký gửi;
+   *  - preview: ảnh PNG thật (lệnh thật của tài khoản mốc; chưa có lệnh thì số liệu mẫu), vẽ bằng resvg + phông đóng kèm như ảnh gửi đi;
+   *  - send: gửi ngay vào các nhóm (người dùng đã xác nhận trên trang Worker).
+   */
+  private async remote(req: IncomingMessage, res: ServerResponse, h: HttpHelpers): Promise<boolean> {
+    const key = this.d.syncKey?.() ?? ''
+    if ((req.method ?? 'GET') !== 'POST') return h.json(res, 405, { error: 'method_not_allowed' }), true
+    if (!key) return h.json(res, 503, { error: 'worker_disabled' }), true
+    let raw: string
+    try {
+      raw = await h.readBody(req, 640 * 1024)
+    } catch {
+      return h.json(res, 413, { error: 'too_large' }), true
+    }
+    const ts = Number(req.headers['x-ocean-ts'])
+    const sig = String(req.headers['x-ocean-sig'] ?? '')
+    if (!Number.isInteger(ts) || Math.abs(this.now - ts) > SKEW_SEC) return h.json(res, 401, { error: 'bad_time' }), true
+    if (!safeEqual(sig, await signBody(key, ts, raw))) return h.json(res, 401, { error: 'bad_sig' }), true
+    let b: Record<string, unknown>
+    try {
+      const v: unknown = JSON.parse(raw)
+      if (!isObj(v)) throw new Error('x')
+      b = v
+    } catch {
+      return h.json(res, 400, { error: 'bad_json' }), true
+    }
+    const c = isObj(b.cfg) ? sanitizeProfitCfg(b.cfg) : this.cfg()
+    const now = this.now
+    const kind = this.kindOf(typeof b.kind === 'string' ? b.kind : null)
+    if (b.op === 'status') {
+      const v = this.view(c)
+      return h.json(res, 200, { ok: true, accounts: v.accounts, goals: v.goals, next_period: v.next_period, log: v.log, challenge_text: v.challenge_text, zalo: v.zalo, missing: v.missing }), true
+    }
+    if (b.op === 'preview') {
+      const r = await this.previewPng(c, kind, typeof b.chat === 'string' ? b.chat : null, now)
+      if (!r.ok) return h.json(res, 500, { ok: false, error: r.error }), true
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'x-ocean-demo': r.demo ? '1' : '0' })
+      res.end(r.png)
+      return true
+    }
+    if (b.op === 'send') {
+      const r = await this.sendNow(c, kind, now)
+      return h.json(res, r.ok ? 200 : r.status, r.ok ? r : { ok: false, error: r.error }), true
+    }
+    return h.json(res, 400, { error: 'bad_op' }), true
   }
 
   private kindOf(v: string | null): CardKind {

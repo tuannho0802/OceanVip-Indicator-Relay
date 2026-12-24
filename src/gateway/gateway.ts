@@ -106,6 +106,67 @@ export function parseDeals(line: string): GwDeal[] {
   return out
 }
 
+/**
+ * Nến EA gửi về cho ảnh chart (`bars=` trong thân /v1/ping hoặc /v1/poll, EA MT5 0.10.0 / MT4 0.9.0):
+ * `id|tfPhút|t,o,h,l,c;t,o,h,l,c;...` (nến cũ trước, t = giờ mở nến UTC giây) hoặc `id|err|mã`.
+ */
+export type GwBars = { id: number; tf_min: number; items: [number, number, number, number, number][] } | { id: number; error: string }
+/** Tối đa số nến mỗi câu trả lời (EA tự chặn ở 1000; Server tự gộp nến sang khung của tín hiệu). */
+export const MAX_BARS = 1000
+/** Yêu cầu nến Server gửi kèm phản hồi /api/gw/ping: tối đa chừng này mỗi lần, mỗi yêu cầu 1..300 nến. */
+export const MAX_BARS_REQ = 4
+/** Câu trả lời nến chưa gửi được lên Server (Server lỗi/mất liên lạc) giữ để gửi lại tối đa chừng này. */
+export const BARS_RETRY_MS = 30_000
+
+/** Đọc `bars=` của EA. Sai dạng thì trả null (bỏ qua). Dòng nến hỏng (số lạ, h/l sai, giờ không tăng dần) bị bỏ. */
+export function parseBars(raw: string | undefined): GwBars | null {
+  if (raw === undefined) return null
+  const parts = raw.trim().split('|')
+  if (parts.length !== 3) return null
+  const id = Number(parts[0])
+  if (!/^\d{1,15}$/.test(parts[0] ?? '') || !Number.isSafeInteger(id) || id <= 0) return null
+  if (parts[1] === 'err') {
+    const code = (parts[2] ?? '').trim()
+    return /^[a-z_]{1,24}$/.test(code) ? { id, error: code } : null
+  }
+  const tfMin = Number(parts[1])
+  if (!/^\d{1,6}$/.test(parts[1] ?? '') || !Number.isInteger(tfMin) || tfMin <= 0 || tfMin > 43_200) return null
+  const items: [number, number, number, number, number][] = []
+  let lastT = 0
+  for (const row of (parts[2] ?? '').split(';')) {
+    if (row.trim() === '') continue
+    const f = row.split(',')
+    if (f.length !== 5 || f.some((x) => x.trim() === '')) continue
+    const [t, o, h, l, c] = f.map((x) => Number(x)) as [number, number, number, number, number]
+    if (![t, o, h, l, c].every((x) => Number.isFinite(x))) continue
+    if (!Number.isSafeInteger(t) || t <= 0 || t <= lastT) continue
+    if (h < Math.max(o, c) || l > Math.min(o, c)) continue
+    items.push([t, o, h, l, c])
+    lastT = t
+  }
+  // Giữ phần MỚI NHẤT nếu EA gửi quá nhiều (nến cũ trước).
+  const kept = items.length > MAX_BARS ? items.slice(-MAX_BARS) : items
+  if (kept.length === 0) return { id, error: 'no_data' }
+  return { id, tf_min: tfMin, items: kept }
+}
+
+/** Kiểm `bars_req` của Server: tối đa MAX_BARS_REQ mục hợp lệ (id nguyên > 0, n 1..300, symbol/tf ngắn, không rỗng). */
+export function validBarsReq(v: unknown): { id: number; symbol: string; tf: string; n: number }[] {
+  if (!Array.isArray(v)) return []
+  const out: { id: number; symbol: string; tf: string; n: number }[] = []
+  for (const r of v) {
+    if (out.length >= MAX_BARS_REQ) break
+    if (typeof r !== 'object' || r === null) continue
+    const { id, symbol, tf, n } = r as Record<string, unknown>
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) continue
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 300) continue
+    if (typeof symbol !== 'string' || symbol.trim() === '' || symbol.length > 32) continue
+    if (typeof tf !== 'string' || !/^[A-Za-z0-9]{1,8}$/.test(tf.trim())) continue
+    out.push({ id, symbol: symbol.trim(), tf: tf.trim(), n })
+  }
+  return out
+}
+
 const clean = (s: string) => s.replace(/[|\n\r;,]/g, ' ').trim().slice(0, 40)
 const fmt = (n: number | null) => (n === null ? '' : String(n))
 
@@ -135,6 +196,14 @@ export class Gateway {
   waitMode: 'unknown' | 'on' | 'off' = 'unknown'
   /** Từng terminal: phiên bản Server lúc Gateway hỏi Server thay nó lần gần nhất, lúc hỏi (ms) và lúc EA hỏi Gateway gần nhất (ms). */
   private served = new Map<string, { v: string | null; at: number; seen: number }>()
+  /**
+   * Từng terminal: EA có hiểu dòng `C|` (yêu cầu nến) không, theo `cap=` của ping đầy đủ gần nhất (/v1/poll không mang).
+   * Không dựa vào số phiên bản: MT4 0.9.0 (mới, hiểu `C|`) trùng số với MT5 0.9.0 (cũ). EA cũ gặp `C|` sẽ ack nhầm id
+   * yêu cầu nến như id tín hiệu ("received"), nên chỉ gửi `C|` cho terminal đã báo `cap=bars`.
+   */
+  private barsCap = new Map<string, { ok: boolean; seen: number }>()
+  /** Câu trả lời nến chưa gửi được lên Server: gửi lại ở yêu cầu kế tiếp của terminal (như ack), tối đa BARS_RETRY_MS. */
+  private pendingBars = new Map<string, { bars: GwBars; at: number }>()
   /** Đếm để hiện trên /v1/status: ping nhẹ trả từ bộ nhớ và ping nhẹ phải hỏi Server. */
   pollStats = { cached: 0, forwarded: 0 }
   private watching = false
@@ -227,8 +296,12 @@ export class Gateway {
     const setup = parseCfgLine(kv.cfg)
     // Lệnh đã đóng (EA MT5 0.9.0 / MT4 0.8.0, mỗi ~30 giây): ticket,symbol,side,vol,open,close,openUTC,closeUTC,profit,ea;...
     const deals = kv.dl !== undefined ? parseDeals(kv.dl) : undefined
+    // EA MT5 0.10.0 / MT4 0.9.0 báo `cap=bars` (hiểu dòng C|): nhớ theo terminal vì /v1/poll không mang `cap`.
+    const capBars = (kv.cap ?? '').split(',').map((x) => x.trim()).includes('bars')
+    this.barsCap.set(tid, { ok: capBars, seen: this.msClock() })
+    const bars = this.takeBars(tid, kv.bars)
 
-    const r = await this.exchange(tid, login, acks, {
+    const r = await this.exchange(tid, login, acks, bars, {
       tid, login, server,
       balance: nz(kv.bal), equity: nz(kv.eq), margin: nz(kv.mg), free_margin: nz(kv.fm),
       ea_ver: kv.ver, positions, acks,
@@ -243,6 +316,9 @@ export class Gateway {
       // Ảnh tổng kết lợi nhuận: tiền tệ tài khoản + lệnh đã đóng. EA đời cũ không gửi thì để undefined (Server giữ nguyên).
       currency: kv.cur !== undefined && /^[A-Za-z]{2,8}$/.test(kv.cur.trim()) ? kv.cur.trim() : undefined,
       deals,
+      // Nến cho ảnh chart (trả lời dòng C|) và việc EA có hiểu C| không. EA đời cũ: bars vắng, bars_cap false.
+      bars: bars ?? undefined,
+      bars_cap: capBars,
     })
     return { status: r.status, text: r.lines.join('\n') }
   }
@@ -260,10 +336,12 @@ export class Gateway {
     const { login, server, tid } = id
     const nowMs = this.msClock()
     const acks = this.collectAcks(tid, kv.acks)
+    const bars = this.takeBars(tid, kv.bars)
     const last = this.served.get(tid)
     const fresh =
       last === undefined ||
       acks.length > 0 ||
+      bars !== null ||
       (this.version === null ? nowMs - last.at >= POLL_FALLBACK_MS : last.v !== this.version)
     if (!fresh) {
       this.pollStats.cached++
@@ -271,7 +349,7 @@ export class Gateway {
       return { status: 200, text: 'OK\nF|0' }
     }
     this.pollStats.forwarded++
-    const r = await this.exchange(tid, login, acks, { tid, login, server, acks, lite: true })
+    const r = await this.exchange(tid, login, acks, bars, { tid, login, server, acks, lite: true, ...(bars ? { bars } : {}) })
     if (r.status !== 200) return { status: r.status, text: r.lines.join('\n') }
     return { status: 200, text: ['OK', 'F|1', ...r.lines.slice(1)].join('\n') }
   }
@@ -280,7 +358,7 @@ export class Gateway {
    * Gửi một ping (đầy đủ hoặc nhẹ) lên Server thay EA và dựng các dòng trả lời cho EA. Ghi nhớ phiên bản Server đã phục vụ
    * cho terminal (để ping nhẹ sau biết còn gì mới không).
    */
-  private async exchange(tid: string, login: string, acks: Ack[], payload: Record<string, unknown>): Promise<{ status: number; lines: string[] }> {
+  private async exchange(tid: string, login: string, acks: Ack[], bars: GwBars | null, payload: Record<string, unknown>): Promise<{ status: number; lines: string[] }> {
     // Phiên bản TRƯỚC khi hỏi: tín hiệu đến trong lúc đang hỏi sẽ làm phiên bản đổi và ping nhẹ kế tiếp hỏi lại.
     const vBefore = this.version
     const startMs = this.msClock()
@@ -296,6 +374,7 @@ export class Gateway {
       this.lastError = `server: ${(e as Error).message}`
       this.log.warn(`ping lỗi: ${this.lastError}`)
       this.keepAcks(tid, acks)
+      this.keepBars(tid, bars)
       return { status: 502, lines: ['ERR server_unreachable'] }
     }
     if (!res.ok) {
@@ -305,14 +384,16 @@ export class Gateway {
           (res.status === 401 ? ' (OCEAN_EA_KEY không khớp Server?)' : res.status === 403 ? ` (tài khoản MT5 ${login} không nằm trong danh sách tài khoản của Server: thêm ở trang Cài đặt http://127.0.0.1:8090/#setup)` : ''),
       )
       this.keepAcks(tid, acks)
+      this.keepBars(tid, bars)
       return { status: 502, lines: [`ERR server_${res.status}`] }
     }
     // Chỉ bỏ những ack vừa gửi được; ack do ping khác cất vào trong lúc chờ phản hồi thì giữ lại cho lần sau.
     this.dropAcks(tid, acks)
+    this.dropBars(tid, bars)
     this.lastServerOk = this.clock()
     this.lastError = ''
 
-    const data = (await res.json()) as { now: number; signals: CloudSignal[]; remote?: boolean; params?: unknown; config?: { tfs?: unknown; symbolMap?: unknown } }
+    const data = (await res.json()) as { now: number; signals: CloudSignal[]; remote?: boolean; params?: unknown; config?: { tfs?: unknown; symbolMap?: unknown }; bars_req?: unknown }
     this.applyLiveConfig(data.config)
     const lines = ['OK']
     // Dòng `R|0` = tài khoản này đang bị TẮT từ xa (EA mới hiện trạng thái trên biểu đồ). Chỉ có 2 trường nên EA cũ bỏ qua, không lỗi.
@@ -348,20 +429,62 @@ export class Gateway {
         lines.push(['U', s.id, s.side ?? '', clean(s.status ?? ''), clean(sym), tf, fmt(s.entry), fmt(s.sl), fmt(s.tp), age].join('|'))
       }
     }
+    // Yêu cầu nến cho ảnh chart: `C|id|SYMBOL|TF|N` (symbol ánh xạ như dòng S|). Chỉ gửi cho EA đã báo `cap=bars`:
+    // EA đời cũ đọc dòng 5 trường có id ở trường 2 như tín hiệu và ack nhầm "received" cho id đó.
+    let barsLines = 0
+    if (this.barsCap.get(tid)?.ok === true) {
+      for (const q of validBarsReq(data.bars_req)) {
+        const sym = clean(this.symbolMap[q.symbol.toUpperCase()] ?? q.symbol)
+        if (!sym) continue
+        lines.push(['C', q.id, sym, q.tf.toUpperCase(), q.n].join('|'))
+        barsLines++
+      }
+    }
     // Ack do lọc sẽ lên Server ở ping kế tiếp (nhờ vậy tín hiệu bị bỏ cũng hiện trên giao diện).
     // GỘP với ack đang chờ (không ghi đè): một ping khác của cùng terminal có thể vừa hụt và đã cất ack của EA vào đây.
     if (skipped.length > 0) this.keepAcks(tid, skipped)
     // Có giao tín hiệu cho EA thì KHÔNG coi là "đã phục vụ tới phiên bản này": nếu câu trả lời không tới được EA (EA hết
     // timeout), ping nhẹ kế tiếp vẫn hỏi lại Server và Server giao lại (chưa có ack). EA lọc trùng theo id nên không mở lệnh hai lần.
     const prev = this.served.get(tid)
-    this.served.set(tid, { v: delivered > 0 ? (prev?.v ?? null) : vBefore, at: startMs, seen: startMs })
+    // Dòng C| cũng vậy: câu trả lời lạc thì lần hỏi sau Server hỏi nến lại.
+    this.served.set(tid, { v: delivered > 0 || barsLines > 0 ? (prev?.v ?? null) : vBefore, at: startMs, seen: startMs })
     this.pruneServed(startMs)
     return { status: 200, lines }
   }
 
   private pruneServed(nowMs: number): void {
+    if (this.barsCap.size >= 256) for (const [k, v] of this.barsCap) if (nowMs - v.seen > SERVED_TTL_MS) this.barsCap.delete(k)
     if (this.served.size < 256) return
     for (const [k, v] of this.served) if (nowMs - v.seen > SERVED_TTL_MS) this.served.delete(k)
+  }
+
+  /**
+   * Nến cần gửi lên Server ở yêu cầu này: nến EA vừa gửi (mới nhất thắng), không có thì nến còn treo của terminal
+   * (lần trước Server lỗi) nếu chưa quá BARS_RETRY_MS. null = không có gì.
+   */
+  private takeBars(tid: string, raw: string | undefined): GwBars | null {
+    const fresh = parseBars(raw)
+    if (raw !== undefined && fresh === null) this.log.warn('bỏ nến EA gửi: sai định dạng')
+    const pend = this.pendingBars.get(tid)
+    if (pend && (this.msClock() - pend.at > BARS_RETRY_MS || (fresh !== null && fresh.id !== pend.bars.id))) this.pendingBars.delete(tid)
+    if (fresh) return fresh
+    return this.pendingBars.get(tid)?.bars ?? null
+  }
+
+  /** Gửi lên Server hụt: giữ để gửi lại (giữ mốc giờ cũ nếu đúng câu trả lời đang treo, để không giữ mãi). */
+  private keepBars(tid: string, bars: GwBars | null): void {
+    if (!bars) return
+    const cur = this.pendingBars.get(tid)
+    if (cur?.bars === bars) return
+    // Câu trả lời mới hơn (EA gửi sau) thắng; câu cùng id mà EA gửi lại giữ mốc giờ đầu tiên.
+    this.pendingBars.set(tid, { bars, at: cur && cur.bars.id === bars.id ? cur.at : this.msClock() })
+  }
+
+  /** Server đã nhận: bỏ câu trả lời treo nếu đúng là câu vừa gửi (hoặc cùng id); câu mới hơn đến trong lúc chờ thì giữ. */
+  private dropBars(tid: string, bars: GwBars | null): void {
+    if (!bars) return
+    const cur = this.pendingBars.get(tid)
+    if (cur && (cur.bars === bars || cur.bars.id === bars.id)) this.pendingBars.delete(tid)
   }
 
   /**
@@ -538,7 +661,8 @@ export class Gateway {
         let size = 0
         for await (const c of req) {
           size += (c as Buffer).length
-          if (size > 64 * 1024) return reply(413, 'ERR too_large')
+          // 256 KB: ping có `bars=` (tới 1000 nến, ~55 KB) cộng vị thế/lịch sử lệnh vẫn lọt.
+          if (size > 256 * 1024) return reply(413, 'ERR too_large')
           chunks.push(c as Buffer)
         }
         const text = Buffer.concat(chunks).toString('utf8')

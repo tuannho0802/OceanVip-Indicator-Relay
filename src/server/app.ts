@@ -13,14 +13,18 @@ import { type PurgeSpec, type SignalRow, Store } from './db'
 import { type Logger, nullLogger } from './log'
 import { LatencyBook } from './latency'
 import { FailLimiter } from './ratelimit'
-import { MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
+import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
 import { GW_WAIT_MAX_MS, GwVersion } from './gw-wait'
 import type { SetupController } from './setup'
 import type { EaFlags } from './health'
 import { TgService } from './telegram'
+import { zaloHttp } from './zalo-routes'
 import { ProfitReport, sanitizeDeals } from './profit-report'
 import type { TunnelStatus } from './tunnel'
 import type { IngestResult, WorkerItem } from './worker-sync'
+import { ChartBars } from './chart/bars'
+import { ChartService } from './chart/chart-service'
+import { localTgResolver } from './telegram-routes'
 
 const MAX_BODY = 16 * 1024
 const ONLINE_SEC = 20
@@ -120,6 +124,8 @@ export type AppDeps = {
   telegramFetch?: typeof fetch
   /** Chỉ để test: thay bộ đổi SVG → PNG của ảnh tổng kết lợi nhuận. */
   renderPng?: (svg: string) => Promise<Uint8Array>
+  /** Chỉ để test: thời gian chờ nến của EA cho ảnh chart (ms). */
+  chartWaitMs?: number
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
   /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
@@ -147,6 +153,10 @@ export type App = {
   eaFlags: EaFlags
   /** Đo độ trễ từng chặng + lệch giờ với Worker (latency.ts). */
   latency: LatencyBook
+  /** Ảnh chart vị thế kèm tin Entry (chart-capture): main.ts nối với đường đẩy Telegram và gọi chart.start(). */
+  chart: ChartService
+  /** Xin nến của EA qua Gateway cho ảnh chart. */
+  chartBars: ChartBars
   close: () => void
 }
 
@@ -178,9 +188,31 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   const gwLink = { at: 0, port: 0, error: '' }
   const telegram = new TgService(store.db, { cfg, clock, log, fetchFn: deps.telegramFetch })
   // Ảnh tổng kết lợi nhuận gửi Telegram (tài khoản mốc, định kỳ / chạm mốc). main.ts gọi profit.start().
-  const profit = new ProfitReport(store, telegram, { clock, log, fetchFn: deps.telegramFetch, render: deps.renderPng, symbolMap: () => cfg.symbolMap })
+  const profit = new ProfitReport(store, telegram, { clock, log, fetchFn: deps.telegramFetch, render: deps.renderPng, symbolMap: () => cfg.symbolMap, syncKey: () => cfg.syncKey })
+  // Cài đặt chung (tài khoản, ánh xạ symbol, khung giờ, số ngày tự xóa) đi cùng bản đồng bộ Telegram để trang Worker sửa được (bản 0.1.7).
+  if (deps.setup) {
+    const setup = deps.setup
+    telegram.vsHook = {
+      read: () => ({ settings: setup.sharedSettings(), eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS } }),
+      write: (s) => setup.applyRemote(s),
+    }
+  }
   /** Báo Gateway (đang chờ /api/gw/wait) rằng câu trả lời /api/gw/ping có thể đã đổi: EA hỏi nhanh sẽ lấy ngay. */
   const gwVersion = new GwVersion()
+  // Ảnh chart vị thế kèm tin Entry (chart-capture): xin nến của EA qua Gateway, dựng ảnh bằng Lightweight Charts, gửi sau tin chữ.
+  const chartBars = new ChartBars({ db: store.db, clock, bump: () => gwVersion.bump() })
+  const chart = new ChartService({
+    db: store.db,
+    log,
+    bars: chartBars,
+    routes: () => localTgResolver(() => telegram).routes(),
+    format: () => telegram.format(),
+    fetchFn: () => deps.telegramFetch ?? fetch,
+    clock,
+    render: deps.renderPng,
+    syncKey: () => cfg.syncKey,
+    waitMs: deps.chartWaitMs,
+  })
   const eaFlags: EaFlags = new Map()
   const msNow = deps.msClock ?? (() => Date.now())
   const latency = new LatencyBook(store.db, msNow, log)
@@ -207,6 +239,14 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         deps.onSignal?.(r.id)
       } catch (e) {
         log.error(`telegram: ${String(e).slice(0, 160)}`)
+      }
+      // Ảnh chart: bắt đầu xin nến ngay khi Entry về (không chờ gì, không chặn EA/Telegram).
+      if (parsed.kind === 'entry') {
+        try {
+          chart.prefetch(r.id)
+        } catch (e) {
+          log.warn(`ảnh chart: ${String(e).slice(0, 160)}`)
+        }
       }
     }
     return { r, parsed }
@@ -393,7 +433,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       if (!(await sameSecret(bearer(req), cfg.eaKey))) return reject(401, 'bad_key', 'gateway')
       let b: Record<string, unknown>
       try {
-        b = JSON.parse(await readBody(req, 64 * 1024)) as Record<string, unknown>
+        // 512 KB: ping đầy đủ có thể kèm tới 1000 nến (`bars`, ảnh chart) cùng vị thế và lệnh đã đóng.
+        b = JSON.parse(await readBody(req, 512 * 1024)) as Record<string, unknown>
       } catch {
         return json(res, 400, { error: 'bad_json' })
       }
@@ -467,6 +508,14 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           }
         }
       }
+      // Nến EA gửi cho ảnh chart (EA MT5 0.10.0 / MT4 0.9.0). Lỗi ở đây không được làm hỏng nhịp ping.
+      if (b.bars !== undefined) {
+        try {
+          chartBars.accept(tid, b.bars)
+        } catch (e) {
+          log.warn(`ảnh chart: nến lỗi: ${String((e as Error)?.message ?? e).slice(0, 120)}`)
+        }
+      }
       if (newAccount && loginStr) deps.onNewAccount?.(loginStr)
       // EA đổi input tại chỗ: báo Worker ngay (notifyAccounts gộp 1 giây, reportAccounts bỏ qua nếu nội dung không đổi) thay vì đợi nhịp kéo bù tới 300 giây.
       else if (setupBefore !== null && loginStr !== undefined && JSON.stringify(store.setupOf(loginStr)) !== setupBefore) deps.onParamsChanged?.()
@@ -526,7 +575,9 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       const pr = store.getParams(t.login)
       // `params` chỉ có khi EA mới báo `prev` (EA đời cũ không báo thì không gửi) và Server có bộ ghi đè mới hơn.
       const params = pr !== undefined && b.prev !== undefined && pr.rev > prev ? paramsLine(pr.rev, store.paramValues(t.login)) : undefined
-      return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap } })
+      // Xin nến cho ảnh chart: Gateway chỉ chuyển dòng `C|` cho EA đã báo hỗ trợ (cap=bars).
+      const barsReq = off ? [] : chartBars.forTerminal(tid)
+      return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), ...(barsReq.length > 0 ? { bars_req: barsReq } : {}), config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap } })
     }
 
     // 3a) Gateway chờ "có gì mới cho EA không" (long-poll): trả ngay nếu phiên bản khác `v` Gateway đang biết, không thì giữ
@@ -640,6 +691,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           return json(res, 400, { ok: false, error: 'Dữ liệu gửi lên không đọc được.' })
         }
         const r = await deps.setup.save(body)
+        // Cài đặt chung đổi thì gửi lên Worker (trang Worker hiện và sửa được cùng các ô này).
+        if (r.ok) telegram.localChanged()
         return json(res, r.ok ? 200 : 400, r)
       }
       return json(res, 405, { error: 'method_not_allowed' })
@@ -650,8 +703,12 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
 
     // Telegram: trang Cài đặt (chỉ từ chính VPS) và Worker báo đổi cấu hình (/api/tg/notify, ký HMAC). Xem telegram.ts.
     if (await telegram.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
+    // Zalo: bot và nhóm (trang Cài đặt, chỉ từ chính VPS). Lưu trữ/kiểm tra/gửi thử ở ZaloStore (telegram.zalo, zalo.ts); route ở zalo-routes.ts.
+    if (await zaloHttp(req, res, p, { json, readBody, local: isLocalAdmin(req) }, () => ({ zalo: telegram.zalo, tg: telegram }))) return
     // Ảnh tổng kết lợi nhuận: cấu hình, xem trước, gửi ngay (chỉ từ chính VPS). Xem profit-report.ts.
     if (await profit.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
+    // Ảnh chart vị thế: xem trước từ tín hiệu Entry gần nhất (bản cài) và qua Worker (ký HMAC).
+    if (await chart.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
 
     // Xóa bớt log tín hiệu đã xong: chỉ từ chính VPS (cùng điều kiện trang Cài đặt), POST + x-ocean-setup + JSON.
     // Body: {mode:'older', days:1..3650} (xóa cũ hơn N ngày) hoặc {mode:'all'} (xóa mọi tín hiệu đã xong). Tín hiệu còn hạn giao cho EA luôn được giữ.
@@ -741,7 +798,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     })
   })
   return {
-    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency,
-    close: () => { telegram.stop(); profit.stop(); gwVersion.close(); server.close(); store.db.close() },
+    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency, chart, chartBars,
+    close: () => { telegram.stop(); profit.stop(); chart.stop(); gwVersion.close(); server.close(); store.db.close() },
   }
 }

@@ -4,6 +4,8 @@
 (function(){
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   const $=id=>document.getElementById(id);
+  // Hộp xác nhận có hiệu ứng (ui/fx.js); thiếu fx.js thì dùng window.confirm.
+  const askFx=(m,o)=>window.oceanFx&&window.oceanFx.confirm?window.oceanFx.confirm(m,o):Promise.resolve(window.confirm(m));
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   // Nút chờ máy chủ thì hiện vòng quay và không bấm lặp được (ui/fx.js).
   const btn=(text,cls,fn)=>{const b=el('button','btn sm '+(cls||'ghost'),text);b.type='button';b.addEventListener('click',e=>{const r=fn(e);if(window.oceanFx)window.oceanFx.busy(b,r)});return b};
@@ -17,6 +19,48 @@
 
   function msg(kind,text){const m=$('tgMsg');m.textContent=text;m.className='msg sm'+(text?' '+kind:'')}
   const visible=()=>!$('setupView').hidden;
+  // Dựng lại một khung, phần đổi có hiệu ứng (ui/fx.js swap theo data-fx-key).
+  const swapFx=(box,fn)=>window.oceanFx?window.oceanFx.swap(box,fn):fn();
+
+  // ---------- Bỏ qua từng loại tin theo nhóm (msg-skip, src/shared/msg-skip.ts) ----------
+  // Dùng chung cho nhóm Telegram (mục này) và nhóm Zalo (ui/zalo.js gọi window.oceanSkip.block). Công tắc bật = gửi loại tin đó vào nhóm;
+  // tắt = bỏ qua. Entry luôn bật, khóa (tin mốc của lệnh: các tin sau trả lời/trích đúng tin này). test/msg-skip.test.ts kiểm danh sách khớp Server.
+  const SKIP_KINDS=[
+    ['entry','Entry','Tin vào lệnh luôn được gửi: các tin sau của lệnh trả lời (Telegram) hoặc trích (Zalo) đúng tin này.'],
+    ['protect','30%','Tin "TP 30% PROTECTED" (dời SL về hòa vốn).'],
+    ['tp1','TP1','Tin chạm TP1.'],['tp2','TP2','Tin chạm TP2.'],['tp3','TP3','Tin chạm TP3.'],['sl','SL','Tin chạm Stop Loss.'],
+    ['other','Tin khác','Tin cập nhật của lệnh không khớp từ khóa loại nào ở trên.'],
+    ['card_period','Ảnh định kỳ','Ảnh tổng kết lợi nhuận gửi theo chu kỳ.'],['card_goal','Ảnh chạm mốc','Ảnh gửi khi lợi nhuận chạm mốc trong khung giờ đã đặt.']];
+  // item: nhóm (có `skip`), save(list) → Promise (PATCH {skip}), name: tên để đọc màn hình.
+  function skipBlock(item,save,name){
+    const skip=Array.isArray(item.skip)?item.skip:[];
+    const box=el('div','tg-top tg-syms tg-skip');box.dataset.skip=item.id;
+    box.append(el('span','tg-name tg-fl','Loại tin gửi vào nhóm'));
+    const wrap=el('div','tg-skip-list');wrap.setAttribute('role','group');wrap.setAttribute('aria-label','Loại tin gửi vào nhóm '+name);
+    const boxes=[];
+    for(const [k,label,title] of SKIP_KINDS){
+      const l=el('label','tg-inl tg-chip'+(k==='entry'?' lock':''));l.title=title;
+      const i=el('input');i.type='checkbox';i.dataset.skipKind=k;
+      if(k==='entry'){i.checked=true;i.disabled=true;l.title=title+' Không tắt được.'}
+      else{i.checked=skip.indexOf(k)<0;boxes.push(i)}
+      l.classList.toggle('off',!i.checked);
+      l.append(i,document.createTextNode(' '+label+(k==='entry'?' (luôn gửi)':'')));wrap.append(l);
+    }
+    const now=el('span','tg-sub',skip.length?'Đang bỏ: '+SKIP_KINDS.filter(x=>skip.indexOf(x[0])>=0).map(x=>x[1]).join(', '):'Gửi mọi loại tin (mặc định)');now.dataset.skipNow=item.id;
+    for(const i of boxes)i.addEventListener('change',()=>{
+      i.parentNode.classList.toggle('off',!i.checked);
+      const list=boxes.filter(x=>!x.checked).map(x=>x.dataset.skipKind);
+      // Khóa các công tắc khi đang lưu (bấm dồn không bị mất); lỗi thì trả công tắc về như cũ.
+      for(const x of boxes)x.disabled=true;
+      Promise.resolve(save(list)).then(r=>{
+        for(const x of boxes)x.disabled=false;
+        if(!r){i.checked=!i.checked;i.parentNode.classList.toggle('off',!i.checked)}
+      });
+    });
+    box.append(wrap,now);
+    return box;
+  }
+  window.oceanSkip={block:skipBlock,kinds:SKIP_KINDS};
 
   async function api(method,path,body){
     // Chữ Việt gõ trên Windows có thể ở dạng dấu tách rời (NFD): chuẩn về NFC trước khi gửi (Server cũng chuẩn lại lần nữa).
@@ -52,7 +96,7 @@
   }
 
   function checkBlock(c){
-    const box=el('div');
+    const box=el('div');box.dataset.fxKey='check';
     if(!c)return box;
     box.append(el('div','tg-sum '+c.level,(c.ok?'Đạt: ':c.level==='bad'?'Chưa đạt: ':'Chưa chắc: ')+c.summary));
     const ul=el('ul','tg-res');
@@ -79,18 +123,17 @@
   }
 
   function botRow(b){
-    const row=el('div','tg-row');row.dataset.bot=b.id;
+    const row=el('div','tg-row');row.dataset.bot=b.id;row.dataset.fxKey='bot-'+b.id;
     const top=el('div','tg-top');
     top.append(el('span','tg-name',b.name),el('span','tg-sub',(b.username?'@'+b.username+' · ':'')+b.token_hint),el('span','hint',b.chats+' nhóm'),el('span','tg-sp'));
     top.append(btn('Kiểm tra','ghost',()=>act(()=>api('POST','/api/tg/bots/'+b.id+'/check'))));
     top.append(btn('Sửa','ghost',()=>{editing['b'+b.id]=!editing['b'+b.id];render()}));
     top.append(btn('Xóa','ghost danger',()=>{
-      if(!window.confirm('Xóa bot "'+b.name+'"? '+(b.chats>0?b.chats+' nhóm đang dùng bot này sẽ về "chưa gán bot" và ngừng nhận tín hiệu.':'Token sẽ bị xóa khỏi máy này.')))return;
-      act(()=>api('DELETE','/api/tg/bots/'+b.id),'Đã xóa bot.');
+      return askFx('Xóa bot "'+b.name+'"? '+(b.chats>0?b.chats+' nhóm đang dùng bot này sẽ về "chưa gán bot" và ngừng nhận tín hiệu.':'Token sẽ bị xóa khỏi máy này.'),{ok:'Xóa',danger:true}).then(ok=>ok&&act(()=>api('DELETE','/api/tg/bots/'+b.id),'Đã xóa bot.'));
     }));
     row.append(top);
     if(editing['b'+b.id]){
-      const f=el('div','tg-edit');
+      const f=el('div','tg-edit');f.dataset.fxKey='edit';
       const n=el('input');n.type='text';n.value=b.name;n.maxLength=60;n.setAttribute('aria-label','Tên bot');
       const t=el('input');t.type='password';t.placeholder='Token mới (để trống = giữ token cũ)';t.autocomplete='new-password';t.setAttribute('aria-label','Token mới');
       f.append(n,t,btn('Lưu','primary',async()=>{
@@ -104,7 +147,7 @@
   }
 
   function chatRow(c){
-    const row=el('div','tg-row');row.dataset.chat=c.id;
+    const row=el('div','tg-row');row.dataset.chat=c.id;row.dataset.fxKey='chat-'+c.id;
     const top=el('div','tg-top');
     top.append(el('span','tg-name',c.name),el('span','tg-sub',c.chat_id+(c.chat_type?' · '+(TYPE[c.chat_type]||c.chat_type):'')+(c.title&&c.title!==c.name?' · '+c.title:'')),el('span','tg-sp'),
       el('span','tg-state '+(!c.bot?'warn':c.enabled?'ok':'off'),!c.bot?'Chưa gán bot':c.enabled?'Đang nhận tín hiệu':'Tạm tắt'));
@@ -120,12 +163,11 @@
     if(!c.bot){ck.disabled=true;ck.title='Gán bot trước'}
     const nTpl=Object.keys(c.tpl||{}).length;
     ctl.append(ck,btn('Mẫu tin'+(nTpl?' ('+nTpl+')':''),'ghost',()=>{editing['t'+c.id]=!editing['t'+c.id];if(!editing['t'+c.id])delete editing['t'+c.id];render()}),btn('Sửa','ghost',()=>{editing['c'+c.id]=!editing['c'+c.id];render()}),btn('Xóa','ghost danger',()=>{
-      if(!window.confirm('Xóa nhóm "'+c.name+'" khỏi danh sách? Bot vẫn ở trong nhóm trên Telegram, chỉ là không đẩy tín hiệu vào đó nữa.'))return;
-      act(()=>api('DELETE','/api/tg/chats/'+c.id),'Đã xóa nhóm khỏi danh sách.');
+      return askFx('Xóa nhóm "'+c.name+'" khỏi danh sách? Bot vẫn ở trong nhóm trên Telegram, chỉ là không đẩy tín hiệu vào đó nữa.',{ok:'Xóa',danger:true}).then(ok=>ok&&act(()=>api('DELETE','/api/tg/chats/'+c.id),'Đã xóa nhóm khỏi danh sách.'));
     }));
     row.append(ctl);
     if(editing['c'+c.id]){
-      const f=el('div','tg-edit');
+      const f=el('div','tg-edit');f.dataset.fxKey='edit';
       const n=el('input');n.type='text';n.value=c.name;n.maxLength=60;n.setAttribute('aria-label','Tên nhóm');
       const id=el('input');id.type='text';id.value=c.chat_id;id.maxLength=64;id.setAttribute('aria-label','Chat ID');
       f.append(n,id,btn('Lưu','primary',async()=>{if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{name:n.value,chat_id:id.value}),'Đã lưu nhóm.'))delete editing['c'+c.id],render()}),btn('Hủy','ghost',()=>{delete editing['c'+c.id];render()}));
@@ -148,7 +190,12 @@
     fi.setAttribute('aria-label','Link theo dõi của nhóm '+c.name);fi.dataset.k='follow';fi.title='Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Hiện ở dải cuối ảnh tổng kết lợi nhuận gửi vào nhóm này.';
     const saveFollow=()=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{follow:fi.value}),fi.value.trim()?'Đã lưu link theo dõi của nhóm.':'Đã lưu: ảnh gửi vào nhóm này không có dải link theo dõi.');
     fi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveFollow()}});
-    fr.append(el('span','tg-name tg-fl','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',c.follow_default?'(mặc định)':'ở dải cuối ảnh tổng kết'));fields.append(fr);row.append(fields);
+    fr.append(el('span','tg-name tg-fl','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',c.follow_default?'(mặc định)':'ở dải cuối ảnh tổng kết'));fields.append(fr);
+    // Bỏ qua từng loại tin (msg-skip): công tắc mỗi loại, Entry khóa bật.
+    fields.append(skipBlock(c,list=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{skip:list}),list.length?'Đã lưu: nhóm bỏ qua '+list.length+' loại tin.':'Đã lưu: nhóm nhận mọi loại tin.'),c.name));
+    // Ảnh chart vị thế kèm tin Entry (chart-capture, ui/chart.js).
+    if(window.oceanChart)fields.append(window.oceanChart.row(c,b=>act(()=>api('PATCH','/api/tg/chats/'+c.id,b),b.chart?'Đã bật: tin Entry gửi vào nhóm này sẽ kèm ảnh chart vị thế.':'Đã tắt ảnh chart của nhóm này.')));
+    row.append(fields);
     if(!c.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(c.check));
     return row;
@@ -162,17 +209,16 @@
     return box;
   }
   function previewInto(slot,body){
-    slot.replaceChildren(el('div','hint','Đang dựng bản xem trước…'));
+    swapFx(slot,()=>slot.replaceChildren(el('div','hint fx-skel','Đang dựng bản xem trước…')));
     api('POST','/api/tg/preview',body).then(r=>{
       const KL={};for(const k of data.fmt_meta.kinds)KL[k.key]=k.label;
       const head=el('div','hint',(r.kind?'Nhận là: '+KL[r.kind]:'Không khớp từ khóa nào')+' · '+(r.used==='template'?'dùng mẫu này':'định dạng mặc định')+' · '+r.length+'/4096 ký tự');
-      slot.replaceChildren(head,runsView(r));
-      for(const w of r.warn||[])slot.append(el('div','tg-sum warn',w));
-    }).catch(e=>slot.replaceChildren(el('div','tg-sum bad',e.message)));
+      swapFx(slot,()=>{slot.replaceChildren(head,runsView(r));for(const w of r.warn||[])slot.append(el('div','tg-sum warn',w))});
+    }).catch(e=>swapFx(slot,()=>slot.replaceChildren(el('div','tg-sum bad',e.message))));
   }
   function tplEditor(c){
     const meta=data.fmt_meta;
-    const box=el('div','tg-tpl');
+    const box=el('div','tg-tpl');box.dataset.fxKey='tpl';
     box.append(el('div','hint','Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.'));
     // Chỗ trống: bấm để chèn vào ô mẫu đang gõ (ô gần nhất được chọn); danh sách đầy đủ kèm giải thích ở dưới.
     let lastTa=null;
@@ -196,7 +242,7 @@
       const slot=el('div','tg-prev-slot');
       top.append(btn('Xem trước','ghost',()=>previewInto(slot,{kind:k.key,template:ta.value})));
       top.append(btn('Lưu','primary',async()=>{const b={};b[k.key]=ta.value;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã lưu mẫu "'+k.label+'".'))delete drafts[dk],render()}));
-      const rs=btn('Về mặc định','ghost',async()=>{if(!window.confirm('Bỏ mẫu riêng "'+k.label+'" của nhóm này, dùng lại định dạng mặc định?'))return;const b={};b[k.key]=null;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã về định dạng mặc định.'))delete drafts[dk],render()});
+      const rs=btn('Về mặc định','ghost',async()=>{if(!await askFx('Bỏ mẫu riêng "'+k.label+'" của nhóm này, dùng lại định dạng mặc định?',{ok:'Về mặc định'}))return;const b={};b[k.key]=null;if(await act(()=>api('PATCH','/api/tg/chats/'+c.id,{tpl:b}),'Đã về định dạng mặc định.'))delete drafts[dk],render()});
       if(!own)rs.disabled=true;
       top.append(rs);
       blk.append(top,ta,cnt,slot);
@@ -226,7 +272,7 @@
     brRow.append(br);box.append(brRow,el('div','hint','Dòng chữ nghiêng cuối mỗi tin tín hiệu và chỗ trống {indicator} (mặc định OCEAN VIP). Tên này cũng hiện trên thanh trên cùng của trang bản cài.'));
     const bar=el('div','tg-top');
     bar.append(btn('Lưu từ khóa','primary',()=>{const kw={};for(const k in inputs)kw[k]=inputs[k].value;return act(()=>api('PATCH','/api/tg/format',{keywords:kw,tz:Number(tz.value),brand:br.value}),'Đã lưu từ khóa.')}));
-    bar.append(btn('Về từ khóa mặc định','ghost',()=>{if(window.confirm('Dùng lại từ khóa mặc định cho mọi loại?'))act(()=>api('PATCH','/api/tg/format',{reset:true}),'Đã về từ khóa mặc định.')}));
+    bar.append(btn('Về từ khóa mặc định','ghost',()=>askFx('Dùng lại từ khóa mặc định cho mọi loại?',{ok:'Về mặc định'}).then(ok=>ok&&act(()=>api('PATCH','/api/tg/format',{reset:true}),'Đã về từ khóa mặc định.'))));
     box.append(bar);
     const t=el('textarea','tg-ta');t.rows=2;t.spellcheck=false;t.placeholder='Dán một alert để thử, ví dụ: OCEAN VIP by Duong | SELL | TP 30% PROTECTED | XAUUSD | M3 | Entry: 3603.680 | SL: 3612.245';t.setAttribute('aria-label','Alert để thử nhận diện');t.id='tgTryAlert';
     const slot=el('div','tg-prev-slot');
@@ -241,12 +287,12 @@
     const bl=el('div','tg-list');
     if(data.bots.length===0)bl.append(el('div','tg-empty','Chưa có bot nào. Tạo bot ở @BotFather (/newbot), dán token vào ô bên dưới.'));
     for(const b of data.bots)bl.append(botRow(b));
-    $('tgBots').replaceChildren(bl);
+    swapFx($('tgBots'),()=>$('tgBots').replaceChildren(bl));
     const cl=el('div','tg-list');
     if(data.chats.length===0)cl.append(el('div','tg-empty','Chưa có nhóm/kênh nào.'));
     for(const c of data.chats)cl.append(chatRow(c));
-    $('tgChats').replaceChildren(cl);
-    if($('tgFmt')&&data.fmt_meta&&!$('tgFmt').contains(document.activeElement))$('tgFmt').replaceChildren(fmtCard());
+    swapFx($('tgChats'),()=>$('tgChats').replaceChildren(cl));
+    if($('tgFmt')&&data.fmt_meta&&!$('tgFmt').contains(document.activeElement))swapFx($('tgFmt'),()=>$('tgFmt').replaceChildren(fmtCard()));
     const keep=$('tgChatBot').value;
     botOptions($('tgChatBot'),keep||(data.bots.length===1?data.bots[0].id:''));
   }

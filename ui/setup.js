@@ -4,6 +4,10 @@
   const HDR={'content-type':'application/json','x-ocean-setup':'1'};
   // Tự chứa helper (không dựa vào app.js) để thứ tự nạp tệp không ảnh hưởng.
   const $=id=>document.getElementById(id);
+  // Dựng lại một khung, phần đổi có hiệu ứng (ui/fx.js swap): dòng mới trượt vào, dòng mất thu lại, chữ đổi mờ vào.
+  const swapFx=(box,fn)=>window.oceanFx?window.oceanFx.swap(box,fn):fn();
+  // Hộp xác nhận có hiệu ứng (ui/fx.js); thiếu fx.js thì dùng window.confirm.
+  const askFx=(m,o)=>window.oceanFx&&window.oceanFx.confirm?window.oceanFx.confirm(m,o):Promise.resolve(window.confirm(m));
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
   const ago=s=>s<60?s+'s':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';
   let info=null,live=null,loaded=false,autoOpened=false,saving=false,gwPort=null;
@@ -84,7 +88,7 @@
     }
     const on=live?live.terminals.filter(t=>t.online).length:0;
     L.push(on>0?check('ok',on+' terminal MT5 đang online'):check('warn','Chưa thấy EA nào: làm bước 3 trong MT5. Dùng MT4 mà Experts báo err=5200: mở mục "Dùng MT4?" ở bước 3'));
-    $('checks').replaceChildren(...L);
+    L.forEach(x=>x.classList.add('fx-msg'));swapFx($('checks'),()=>$('checks').replaceChildren(...L));
   }
 
   async function post(body){
@@ -117,7 +121,7 @@
     const p=post(b);if(window.oceanFx)window.oceanFx.busy($('btnSave'),p);
   });
   $('btnDisc').addEventListener('click',()=>{
-    if(window.confirm('Ngắt kết nối Worker? Máy này sẽ không nhận tín hiệu cho tới khi bạn dán mã lại.'))post({connectCode:''});
+    askFx('Ngắt kết nối Worker? Máy này sẽ không nhận tín hiệu cho tới khi bạn dán mã lại.',{ok:'Ngắt kết nối',danger:true}).then(ok=>{if(ok)post({connectCode:''})});
   });
   $('btnPortFocus').addEventListener('click',()=>{$('adv').open=true;if($('fPort').scrollIntoView)$('fPort').scrollIntoView({block:'center'});$('fPort').focus()});
   $('btnCopy').addEventListener('click',async()=>{
@@ -148,7 +152,7 @@
   let purging=false;
   async function purge(body,what){
     if(purging)return;
-    if(!window.confirm('Xóa '+what+'? Tín hiệu còn hạn giao cho EA được giữ lại. Không hoàn tác được.'))return;
+    if(!await askFx('Xóa '+what+'? Tín hiệu còn hạn giao cho EA được giữ lại. Không hoàn tác được.',{ok:'Xóa',danger:true}))return;
     purging=true;$('btnPurgeN').disabled=true;$('btnPurgeAll').disabled=true;logMsg('warn','Đang xóa…');
     try{
       const r=await fetch('/api/signals/purge',{method:'POST',headers:HDR,body:JSON.stringify(body)});

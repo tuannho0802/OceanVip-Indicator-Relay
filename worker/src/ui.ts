@@ -1,7 +1,11 @@
 import { SECURITY, html } from './http'
 import { HC_JS } from './ui-health'
-import { FX_JS } from './ui-fx'
+import { FX_CSS, FX_JS } from './ui-fx'
 import { TG_JS } from './ui-telegram'
+import { ZL_CSS, ZL_JS } from './ui-zalo'
+import { SKIP_CSS, SKIP_JS } from './ui-skip'
+import { PARITY_CSS, PARITY_JS } from './ui-parity'
+import { CHART_CSS, CHART_JS } from './ui-chart'
 
 /**
  * Trang quản lý của Worker (một trang, JS thuần, không thư viện) và trang hướng dẫn /help.
@@ -129,7 +133,10 @@ details.fx-sliding{overflow:hidden}
   table{display:block;overflow-x:auto}
 }
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
-
+${ZL_CSS}
+${SKIP_CSS}
+${CHART_CSS}
+${PARITY_CSS}
 `
 
 const CLIENT_JS = String.raw`
@@ -173,9 +180,16 @@ const CLIENT_JS = String.raw`
     var t = document.getElementById('toast')
     t.textContent = msg
     t.className = (bad ? 'bad ' : '') + 'show'
-    t.style.display = 'block'
+    // Thông báo đang hiện mà có thông báo mới: chữ mới mờ vào thay vì đổi phắt.
+    if (t.animate && window.oceanFx && t._shown) { try { t.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 180 }) } catch (e) { /* trình duyệt cũ */ } }
+    t._shown = true
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(function () { t.className = bad ? 'bad' : '' }, bad ? 6000 : 3500)
+    toastTimer = setTimeout(function () { t.className = bad ? 'bad' : ''; t._shown = false }, bad ? 6000 : 3500)
+  }
+  /** Hỏi xác nhận bằng hộp có hiệu ứng (ui-fx.ts ask); đồng ý thì nút vừa bấm hiện vòng quay trong lúc gọi API. */
+  function ask(msg, t, fn, opt) {
+    if (window.oceanFx && window.oceanFx.ask) return window.oceanFx.ask(msg, function () { armBusy(t); return fn() }, opt)
+    if (window.confirm(msg)) return fn()
   }
   function copy(text) {
     var ok = function () { toast('Đã sao chép') }
@@ -249,9 +263,15 @@ const CLIENT_JS = String.raw`
   function brandH1(suffix) {
     return h('h1', { class: 'brand' }, h('span', { class: 'mk', 'aria-hidden': 'true', text: '🌊' }), h('span', null, 'OCEAN', h('b', { text: ' VIP' })), suffix || null)
   }
+  // Vẽ lại cả trang qua oceanFx.swap (ui-fx.ts): thẻ có khóa (data-server, data-hook, data-user, data-tg-bot, data-tg-chat, data-fx-key…)
+  // mới thì trượt vào, mất thì thu lại; thông báo đổi chữ thì mờ vào; khung "Đang tải…" (fx-skel) mất thì nội dung mờ dần vào.
   function render() {
+    if (window.oceanFx && window.oceanFx.swap) window.oceanFx.swap(root, draw)
+    else draw()
+  }
+  function draw() {
     root.textContent = ''
-    if (!S.loaded) return add(root, h('p', { class: 'muted', text: 'Đang tải…' }))
+    if (!S.loaded) return add(root, h('p', { class: 'muted fx-skel', text: 'Đang tải…' }))
     if (!S.user) return add(root, loginView())
     if (S.user.must_change) return add(root, h('div', { class: 'login' }, brandH1(), passwordCard(true)))
     add(root, dashView())
@@ -291,7 +311,7 @@ const CLIENT_JS = String.raw`
 
   function dashView() {
     var admin = S.user.role === 'admin'
-    var tabs = [['conn', 'Kết nối'], ['ea', 'Bật/tắt EA'], ['tg', 'Telegram'], ['sigs', 'Tín hiệu'], ['guide', 'Hướng dẫn']]
+    var tabs = [['conn', 'Kết nối'], ['ea', 'Bật/tắt EA'], ['tg', 'Telegram'], ['zl', 'Zalo'], ['pf', 'Ảnh tổng kết'], ['vps', 'Cài đặt VPS'], ['sigs', 'Tín hiệu'], ['guide', 'Hướng dẫn']]
     if (admin) tabs.splice(1, 0, ['users', 'Người dùng'])
     tabs.push(['acct', 'Tài khoản'])
     var wrap = h('div', null,
@@ -305,13 +325,17 @@ const CLIENT_JS = String.raw`
       })))
     if (S.secret) add(wrap, secretBox())
     // Đổi tab: khung nội dung mờ dần vào (vẽ lại cùng tab sau khi lưu thì không nháy).
-    // Dữ liệu của tab thường về sau một nhịp (lần vẽ "Đang tải…" rồi vẽ lại): mọi lần vẽ trong 1,5 giây sau khi đổi tab đều mờ dần vào.
-    if (S.lastTab !== S.tab) { S.lastTab = S.tab; S.fadeUntil = Date.now() + 1500 }
-    var view = h('div', { class: Date.now() < (S.fadeUntil || 0) ? 'fx-view' : null, 'data-view': S.tab })
+    // Dữ liệu của tab về sau một nhịp: chữ "Đang tải…" là khung chờ fx-skel, dữ liệu về thì phần thế chỗ mờ dần vào (oceanFx.swap).
+    var fresh = S.lastTab !== S.tab
+    S.lastTab = S.tab
+    var view = h('div', { class: fresh ? 'fx-view' : null, 'data-view': S.tab })
     add(wrap, view)
     if (S.tab === 'conn') add(view, connView())
     else if (S.tab === 'ea') add(view, eaView())
     else if (S.tab === 'tg') add(view, tgView())
+    else if (S.tab === 'zl') add(view, zlView())
+    else if (S.tab === 'pf') add(view, pfView())
+    else if (S.tab === 'vps') add(view, vsView())
     else if (S.tab === 'users' && admin) add(view, usersView())
     else if (S.tab === 'sigs') add(view, sigsView())
     else if (S.tab === 'acct') add(view, passwordCard(false))
@@ -468,7 +492,7 @@ const CLIENT_JS = String.raw`
 
   function connView() {
     var ov = S.ov
-    if (!ov) return h('p', { class: 'muted', text: 'Đang tải…' })
+    if (!ov) return h('p', { class: 'muted fx-skel', text: 'Đang tải…' })
     var u = ov.user
     var admin = u.role === 'admin'
     var out = h('div', null)
@@ -488,7 +512,7 @@ const CLIENT_JS = String.raw`
       h('input', { name: 'name', placeholder: 'Tên gọi, ví dụ VPS nhà / VPS công ty', maxlength: 60 }),
       h('button', { class: 'pri', type: 'submit', disabled: !sOk, text: '+ Thêm VPS' }),
       h('span', { class: 'muted', text: why(sOk, mineS, u.max_servers, 'VPS') })))
-    if (ov.servers.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có VPS nào.' }))
+    if (ov.servers.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-servers', text: 'Chưa có VPS nào.' }))
     ov.servers.forEach(function (s) { add(out, serverCard(s, admin)) })
 
     add(out, h('h2', { text: 'Webhook URL cho TradingView' + (admin ? '' : ' (' + mineH + '/' + u.max_hooks + ')') }))
@@ -499,7 +523,7 @@ const CLIENT_JS = String.raw`
         ov.servers.filter(function (s) { return s.owner === u.id && s.id }).map(function (s) { return h('option', { value: s.id, text: 'Chỉ ' + s.name }) })),
       h('button', { class: 'pri', type: 'submit', disabled: !hOk, text: '+ Tạo Webhook URL' }),
       h('span', { class: 'muted', text: why(hOk, mineH, u.max_hooks, 'Webhook') })))
-    if (ov.hooks.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có Webhook URL. Bấm “Tạo Webhook URL”, rồi sao chép dán vào TradingView (xem tab Hướng dẫn).' }))
+    if (ov.hooks.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-hooks', text: 'Chưa có Webhook URL. Bấm “Tạo Webhook URL”, rồi sao chép dán vào TradingView (xem tab Hướng dẫn).' }))
     ov.hooks.forEach(function (k) { add(out, hookCard(k, admin, ov.servers)) })
     if (admin && ov.legacy_hook_url) {
       add(out, h('div', { class: 'card' },
@@ -785,7 +809,7 @@ const CLIENT_JS = String.raw`
   }
   function eaView() {
     var d = S.ea
-    if (!d) return h('p', { class: 'muted', text: 'Đang tải…' })
+    if (!d) return h('p', { class: 'muted fx-skel', text: 'Đang tải…' })
     var admin = S.user.role === 'admin'
     var out = h('div', null,
       h('div', { class: 'note', text: 'Bật/tắt nhận tín hiệu cho từng tài khoản MT. TẮT = EA không nhận tín hiệu mới nên không vào lệnh mới (tín hiệu đến lúc tắt bị bỏ, bật lại không bắn bù). Lệnh đang mở vẫn do EA tự quản lý (SL/TP, BreakEven).' }))
@@ -796,7 +820,7 @@ const CLIENT_JS = String.raw`
 
   function usersView() {
     var ov = S.ov
-    if (!ov || !ov.users) return h('p', { class: 'muted', text: 'Đang tải…' })
+    if (!ov || !ov.users) return h('p', { class: 'muted fx-skel', text: 'Đang tải…' })
     var out = h('div', null,
       h('h2', { text: 'Tạo tài khoản' }),
       h('form', { 'data-form': 'addUser', class: 'row' },
@@ -838,7 +862,7 @@ const CLIENT_JS = String.raw`
     var admin = S.user.role === 'admin'
     var r = S.ret
     var card = h('div', { class: 'card' }, h('h3', { text: 'Dọn dẹp tín hiệu' }))
-    if (!r) return add(card, h('p', { class: 'muted', text: 'Đang tải…' })) || card
+    if (!r) return add(card, h('p', { class: 'muted fx-skel', text: 'Đang tải…' })) || card
     add(card, h('p', { class: 'muted', text: 'Đang lưu ' + r.count + ' tín hiệu' + (r.oldest_age !== null ? ', cũ nhất ' + ago(r.oldest_age) : '') + (admin ? ' (của mọi người).' : ' (của bạn).') }))
     if (admin) {
       var d = r.days
@@ -865,11 +889,11 @@ const CLIENT_JS = String.raw`
     var out = h('div', null, h('h2', { text: 'Tín hiệu gần đây' }),
       h('div', { class: 'row' }, h('button', { 'data-act': 'reloadSigs', text: 'Tải lại' }), h('span', { class: 'muted', text: S.user.role === 'admin' ? 'Admin thấy của mọi người.' : 'Chỉ hiện tín hiệu đi qua Webhook của bạn.' })))
     add(out, cleanupCard())
-    if (!S.sigs) return add(out, h('p', { class: 'muted', text: 'Đang tải…' })) || out
-    if (S.sigs.signals.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có tín hiệu nào. Dùng nút “Gửi thử” ở tab Kết nối để kiểm tra đường đi.' }))
+    if (!S.sigs) return add(out, h('p', { class: 'muted fx-skel', text: 'Đang tải…' })) || out
+    if (S.sigs.signals.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-sigs', text: 'Chưa có tín hiệu nào. Dùng nút “Gửi thử” ở tab Kết nối để kiểm tra đường đi.' }))
     S.sigs.signals.forEach(function (g) {
       var st = g.servers === 0 ? 'chưa có VPS nào để giao' : (g.delivered >= g.servers ? 'đã giao hết' : 'đã giao ' + g.delivered + '/' + g.servers + ' VPS')
-      add(out, h('div', { class: 'card sig' },
+      add(out, h('div', { class: 'card sig', 'data-fx-key': 'sig-' + g.id },
         h('div', { class: 'row' }, h('b', { text: '#' + g.id }), h('span', { class: 'muted', text: ago(g.age) + ' · ' + st + (g.owner_name ? ' · ' + g.owner_name : '') })),
         hopsLine(g),
         h('pre', { text: g.raw })))
@@ -988,6 +1012,9 @@ const CLIENT_JS = String.raw`
       if (S.tab === 'sigs') loadSigs().then(render).catch(fail)
       else if (S.tab === 'ea') loadEa().then(render).catch(fail)
       else if (S.tab === 'tg') tgReload()
+      else if (S.tab === 'zl') zlReload()
+      else if (S.tab === 'pf') pfReload()
+      else if (S.tab === 'vps') vsReload()
       else if (S.tab === 'conn' || S.tab === 'users') refresh()
       render()
     },
@@ -997,12 +1024,14 @@ const CLIENT_JS = String.raw`
     reloadSigs: function () { loadSigs().then(render).catch(fail) },
     purgeOlder: function (t) {
       var days = Number(t.getAttribute('data-days'))
-      if (!window.confirm('Xóa các tín hiệu cũ hơn ' + days + ' ngày? Không hoàn tác được.')) return
-      doPurge({ mode: 'older', days: days })
+      ask('Xóa các tín hiệu cũ hơn ' + days + ' ngày? Không hoàn tác được.', t, function () {
+        doPurge({ mode: 'older', days: days })
+      }, { ok: 'Xóa', danger: true })
     },
     purgeAll: function () {
-      if (!window.confirm('Xóa HẾT tín hiệu' + (S.user.role === 'admin' ? ' của mọi người' : ' của bạn') + '? Không hoàn tác được.')) return
-      doPurge({ mode: 'all' })
+      ask('Xóa HẾT tín hiệu' + (S.user.role === 'admin' ? ' của mọi người' : ' của bạn') + '? Không hoàn tác được.', null, function () {
+        doPurge({ mode: 'all' })
+      }, { ok: 'Xóa', danger: true })
     },
     shareEa: function (t) {
       var id = t.getAttribute('data-id')
@@ -1030,8 +1059,9 @@ const CLIENT_JS = String.raw`
       }).then(function () { delete S.probing[id]; render() })
     },
     delServer: function (t) {
-      if (!window.confirm('Xóa VPS này? VPS sẽ không còn nhận tín hiệu và mã kết nối của nó bị thu hồi vĩnh viễn.')) return
-      call('DELETE', '/api/servers/' + t.getAttribute('data-id'), null, 'Đã xóa VPS').then(function (r) { if (r) refresh() })
+      ask('Xóa VPS này? VPS sẽ không còn nhận tín hiệu và mã kết nối của nó bị thu hồi vĩnh viễn.', t, function () {
+        call('DELETE', '/api/servers/' + t.getAttribute('data-id'), null, 'Đã xóa VPS').then(function (r) { if (r) refresh() })
+      }, { ok: 'Xóa', danger: true })
     },
     lockServer: function (t) {
       var lock = t.getAttribute('data-v') === '1'
@@ -1047,12 +1077,14 @@ const CLIENT_JS = String.raw`
       })
     },
     rotateHook: function (t) {
-      if (!window.confirm('Đổi khóa? URL cũ ngừng hoạt động ngay, bạn phải dán URL mới vào alert TradingView.')) return
-      call('POST', '/api/hooks/' + t.getAttribute('data-id') + '/rotate', null, 'Đã đổi khóa, hãy cập nhật alert trên TradingView').then(function (r) { if (r) refresh() })
+      ask('Đổi khóa? URL cũ ngừng hoạt động ngay, bạn phải dán URL mới vào alert TradingView.', t, function () {
+        call('POST', '/api/hooks/' + t.getAttribute('data-id') + '/rotate', null, 'Đã đổi khóa, hãy cập nhật alert trên TradingView').then(function (r) { if (r) refresh() })
+      }, { ok: 'Đổi khóa', danger: true })
     },
     delHook: function (t) {
-      if (!window.confirm('Xóa Webhook URL này? Alert TradingView đang dùng nó sẽ báo lỗi.')) return
-      call('DELETE', '/api/hooks/' + t.getAttribute('data-id'), null, 'Đã xóa Webhook').then(function (r) { if (r) refresh() })
+      ask('Xóa Webhook URL này? Alert TradingView đang dùng nó sẽ báo lỗi.', t, function () {
+        call('DELETE', '/api/hooks/' + t.getAttribute('data-id'), null, 'Đã xóa Webhook').then(function (r) { if (r) refresh() })
+      }, { ok: 'Xóa', danger: true })
     },
     lockHook: function (t) {
       var lock = t.getAttribute('data-v') === '1'
@@ -1064,16 +1096,18 @@ const CLIENT_JS = String.raw`
       call('PATCH', '/api/users/' + t.getAttribute('data-id'), body, 'Đã cập nhật').then(function (r) { if (r) refresh() })
     },
     resetPw: function (t) {
-      if (!window.confirm('Đặt lại mật khẩu? Người dùng bị đăng xuất và phải đổi mật khẩu khi vào lại.')) return
-      call('PATCH', '/api/users/' + t.getAttribute('data-id'), { reset_password: true }).then(function (r) {
-        if (!r) return
-        S.secret = { title: 'Mật khẩu tạm mới', lines: [['Mật khẩu tạm', r.password]], note: 'Chỉ hiện một lần. Gửi riêng cho người dùng; họ phải đổi ngay khi đăng nhập.' }
-        refresh()
-      })
+      ask('Đặt lại mật khẩu? Người dùng bị đăng xuất và phải đổi mật khẩu khi vào lại.', t, function () {
+        call('PATCH', '/api/users/' + t.getAttribute('data-id'), { reset_password: true }).then(function (r) {
+          if (!r) return
+          S.secret = { title: 'Mật khẩu tạm mới', lines: [['Mật khẩu tạm', r.password]], note: 'Chỉ hiện một lần. Gửi riêng cho người dùng; họ phải đổi ngay khi đăng nhập.' }
+          refresh()
+        })
+      }, { ok: 'Đặt lại', danger: true })
     },
     delUser: function (t) {
-      if (!window.confirm('Xóa tài khoản này cùng toàn bộ VPS, Webhook và tín hiệu của họ? Không hoàn tác được.')) return
-      call('DELETE', '/api/users/' + t.getAttribute('data-id'), null, 'Đã xóa tài khoản').then(function (r) { if (r) refresh() })
+      ask('Xóa tài khoản này cùng toàn bộ VPS, Webhook và tín hiệu của họ? Không hoàn tác được.', t, function () {
+        call('DELETE', '/api/users/' + t.getAttribute('data-id'), null, 'Đã xóa tài khoản').then(function (r) { if (r) refresh() })
+      }, { ok: 'Xóa', danger: true })
     },
     eaToggle: function (t) {
       var on = t.getAttribute('data-v') === '1'
@@ -1094,10 +1128,11 @@ const CLIENT_JS = String.raw`
     eaParamReset: function (t) { var o = {}; t.getAttribute('data-key').split(',').forEach(function (k) { if (k) o[k] = null }); sendParams(o, 'Đã bỏ ghi đè: EA dùng input của chính nó') },
     eaParamsClear: function () {
       if (!S.pp) return
-      if (!window.confirm('Bỏ hết ghi đè của tài khoản #' + S.pp.login + '? EA quay về đúng input đặt trên EA.')) return
-      var o = {}
-      Object.keys(S.pp.d.overrides).forEach(function (k) { o[k] = null })
-      sendParams(o, 'Đã bỏ hết ghi đè')
+      ask('Bỏ hết ghi đè của tài khoản #' + S.pp.login + '? EA quay về đúng input đặt trên EA.', null, function () {
+        var o = {}
+        Object.keys(S.pp.d.overrides).forEach(function (k) { o[k] = null })
+        sendParams(o, 'Đã bỏ hết ghi đè')
+      }, { ok: 'Bỏ ghi đè' })
     },
     eaPickAll: function (t) {
       var f = t.closest('form')
@@ -1108,8 +1143,9 @@ const CLIENT_JS = String.raw`
       t.textContent = all ? 'Chọn tất cả' : 'Bỏ chọn hết'
     },
     eaRevoke: function (t) {
-      if (!window.confirm('Thu hồi mọi quyền của “' + t.getAttribute('data-name') + '” trên VPS này?')) return
-      call('DELETE', '/api/ea/' + t.getAttribute('data-server') + '/access/' + t.getAttribute('data-user'), null, 'Đã thu hồi quyền').then(function (r) { if (r) loadEa().then(render).catch(fail) })
+      ask('Thu hồi mọi quyền của “' + t.getAttribute('data-name') + '” trên VPS này?', t, function () {
+        call('DELETE', '/api/ea/' + t.getAttribute('data-server') + '/access/' + t.getAttribute('data-user'), null, 'Đã thu hồi quyền').then(function (r) { if (r) loadEa().then(render).catch(fail) })
+      }, { ok: 'Thu hồi', danger: true })
     },
     addServerFor: function (t) {
       call('POST', '/api/servers', { user_id: Number(t.getAttribute('data-id')) }).then(function (r) {
@@ -1140,8 +1176,9 @@ const CLIENT_JS = String.raw`
       var from = Math.floor(new Date(a + 'T00:00:00').getTime() / 1000)
       var to = Math.floor(new Date(b + 'T23:59:59').getTime() / 1000)
       if (!(from <= to)) return toast('Ngày bắt đầu phải trước ngày kết thúc', true)
-      if (!window.confirm('Xóa các tín hiệu từ ' + a + ' đến hết ' + b + '? Không hoàn tác được.')) return
-      doPurge({ mode: 'range', from: from, to: to })
+      ask('Xóa các tín hiệu từ ' + a + ' đến hết ' + b + '? Không hoàn tác được.', f, function () {
+        doPurge({ mode: 'range', from: from, to: to })
+      }, { ok: 'Xóa', danger: true })
     },
     login: function (f) {
       api('POST', '/api/login', { username: val(f, 'username'), password: val(f, 'password') }).then(function (r) {
@@ -1201,7 +1238,11 @@ const CLIENT_JS = String.raw`
       call('PATCH', '/api/users/' + f.getAttribute('data-id'), { max_servers: Number(val(f, 'max_servers')), max_hooks: Number(val(f, 'max_hooks')) }, 'Đã lưu hạn mức').then(function (r) { if (r) refresh() })
     }
   }
+${CHART_JS}
 ${TG_JS}
+${ZL_JS}
+${SKIP_JS}
+${PARITY_JS}
 ${HC_JS}
   root.addEventListener('click', function (ev) {
     var el = ev.target
@@ -1268,7 +1309,7 @@ ${HC_JS}
 /** Trang quản lý: HTML gần như trống, mọi thứ do CLIENT_JS dựng. Mỗi lần phản hồi một nonce mới cho script. */
 export function appPage(): Response {
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-    const page = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>OCEAN VIP · Quản lý</title><style>${CSS}</style></head>
+    const page = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>OCEAN VIP · Quản lý</title><style>${CSS}${FX_CSS}</style></head>
 <body><main><div id="root"></div><p class="muted" style="margin-top:28px"><a href="/help">Hướng dẫn vận hành Worker</a></p></main><div id="toast" role="status"></div>
 <script nonce="${nonce}">${FX_JS};
 ${CLIENT_JS}</script></body></html>`
@@ -1277,7 +1318,7 @@ ${CLIENT_JS}</script></body></html>`
             'content-type': 'text/html; charset=utf-8',
             'cache-control': 'no-store',
             ...SECURITY,
-            'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+            'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
         },
     })
 }

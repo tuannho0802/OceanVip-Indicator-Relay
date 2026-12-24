@@ -44,9 +44,13 @@ import {
   tgFormatMeta,
 } from '../../src/shared/tg-format'
 import { serverKey, serverOrigin } from './deliver'
+import { parseSkipInput, sameSkip, skipJson, skipOfJson } from '../../src/shared/msg-skip'
 import { healthView, tgHealthRoute } from './health'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
+import { dropServerZl, readZlPart, writeZlPart } from './zalo'
+import { type PfPart, sanitizePfPart } from '../../src/shared/profit-cfg'
+import { type VsPart, sanitizeVsPart } from '../../src/shared/vps-settings'
 
 /**
  * Bot + nhóm Telegram trên Worker, theo từng VPS (Server ID). Worker giữ BẢN CHÍNH; bản cài trên VPS đồng bộ hai chiều (xem docs/TELEGRAM.md):
@@ -79,6 +83,10 @@ type ChatRow = {
   syms_json: string | null
   /** Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận ('' = không vẽ). NULL = mặc định. Ảnh do VPS vẽ; Worker chỉ lưu và đồng bộ. */
   follow_url: string | null
+  /** Loại tin không gửi vào nhóm (JSON mảng, src/shared/msg-skip.ts). NULL = chưa từng đặt (không bỏ gì). D1 0019. */
+  skip_json?: string | null
+  /** 1 = nhóm nhận ảnh chart vị thế kèm tin Entry (migration 0018_chart.sql). */
+  chart?: number | null
 }
 
 const err = (code: number, error: string, message: string): Response => json(code, { ok: false, error, message })
@@ -151,12 +159,12 @@ async function botRows(env: Env, server: string, all = false): Promise<BotRow[]>
   return (await env.DB.prepare(`SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<BotRow>()).results
 }
 async function chatRows(env: Env, server: string, all = false): Promise<ChatRow[]> {
-  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
+  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
 }
 const botRow = (env: Env, server: string, id: string) =>
   env.DB.prepare('SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<BotRow>()
 const chatRow = (env: Env, server: string, id: string) =>
-  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
+  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
 
 // Cấu hình cảnh báo sức khỏe (đi cùng bản đồng bộ Telegram): lưu ở bảng kv, khóa `hcfg:<server>` (không cần migration). Xem health.ts.
 export const healthCfgKey = (server: string): string => `hcfg:${server}`
@@ -173,6 +181,27 @@ export async function writeHealthCfg(env: Env, server: string, cfg: HealthCfg): 
   await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(healthCfgKey(server), JSON.stringify(cfg)).run()
 }
 
+// Ảnh tổng kết + cài đặt chung của VPS (bản 0.1.7, worker-parity): bảng kv, khóa `pfpart:<server>` / `vspart:<server>` (không cần migration).
+// Giá trị là phần đồng bộ "mỗi trường một mốc sửa" (src/shared/stamped.ts), y như bản VPS gửi lên.
+export const pfPartKey = (server: string): string => `pfpart:${server}`
+export const vsPartKey = (server: string): string => `vspart:${server}`
+async function readKv<T>(env: Env, k: string, fn: (v: unknown) => T | undefined): Promise<T | undefined> {
+  const r = await env.DB.prepare('SELECT v FROM kv WHERE k = ?').bind(k).first<{ v: string }>()
+  if (!r) return undefined
+  try {
+    return fn(JSON.parse(r.v))
+  } catch {
+    return undefined
+  }
+}
+const writeKv = async (env: Env, k: string, v: unknown): Promise<void> => {
+  await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(k, JSON.stringify(v)).run()
+}
+export const readPfPart = (env: Env, server: string): Promise<PfPart | undefined> => readKv(env, pfPartKey(server), sanitizePfPart)
+export const writePfPart = (env: Env, server: string, p: PfPart): Promise<void> => writeKv(env, pfPartKey(server), p)
+export const readVsPart = (env: Env, server: string): Promise<VsPart | undefined> => readKv(env, vsPartKey(server), sanitizeVsPart)
+export const writeVsPart = (env: Env, server: string, p: VsPart): Promise<void> => writeKv(env, vsPartKey(server), p)
+
 /** Có thay đổi ngoài các đường /api/tg/... sẵn có (vd cấu hình cảnh báo): rev + 1 và báo VPS tải bản mới. */
 export async function tgChanged(env: Env, server: string, now: number, ctx: Ctx, fetchFn: typeof fetch): Promise<number> {
   const rev = await bumpRev(env, server, now)
@@ -181,7 +210,8 @@ export async function tgChanged(env: Env, server: string, now: number, ctx: Ctx,
 }
 
 /** Bản đầy đủ (token đã giải mã, kèm tombstone). Bot không giải được token thì bỏ khỏi bản (VPS sẽ thiếu bot đó tới khi nhập lại token). */
-export async function readTgDoc(env: Env, server: string, now: number): Promise<TgDoc> {
+/** `sync = false`: bỏ phần ảnh tổng kết / cài đặt chung (đường đẩy tín hiệu, cảnh báo chỉ cần bot + nhóm; khỏi đọc logo mỗi tín hiệu). */
+export async function readTgDoc(env: Env, server: string, now: number, sync = true): Promise<TgDoc> {
   const bots = await botRows(env, server, true)
   const chats = await chatRows(env, server, true)
   const doc: TgDoc = { v: 1, bots: [], chats: [] }
@@ -202,6 +232,7 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
             const tpl = parseTpl(c.tpl_json)
             const syms = parseSyms(c.syms_json)
             const follow = c.follow_url === null || c.follow_url === undefined ? undefined : sanitizeFollow(c.follow_url)
+            const skip = skipOfJson(c.skip_json)
             return {
               id: c.id,
               name: c.name,
@@ -214,14 +245,28 @@ export async function readTgDoc(env: Env, server: string, now: number): Promise<
               ...(tpl !== undefined ? { tpl } : {}),
               ...(syms !== undefined ? { syms } : {}),
               ...(follow !== undefined ? { follow } : {}),
+              ...(skip !== undefined ? { skip } : {}),
+              chart: c.chart === 1,
             }
           })(),
     )
   }
   const fmt = await readFormat(env, server)
   if (fmt) doc.fmt = fmt
+  // Bot + nhóm Zalo (worker/src/zalo.ts). D1 chưa chạy migration 0017 → vắng (gộp sẽ giữ phần Zalo của VPS).
+  const zl = await readZlPart(env, server, now)
+  if (zl) doc.zl = zl
+  if (sync) {
+    const pf = await readPfPart(env, server)
+    if (pf) doc.pf = pf
+    const vs = await readVsPart(env, server)
+    if (vs) doc.vs = vs
+  }
   return normalizeTgDoc(doc, now)
 }
+
+/** Từ khóa/brand/múi giờ đã lưu của VPS (undefined = mặc định). Cho tin Gửi thử của Zalo. */
+export const tgFormatOf = (env: Env, server: string): Promise<TgFormat | undefined> => readFormat(env, server)
 
 /** Tên thương hiệu của VPS (mục từ khóa Telegram, mặc định OCEAN VIP): đầu tin cảnh báo, thay cho chữ "Ocean Relay". */
 export async function tgBrand(env: Env, server: string): Promise<string> {
@@ -296,9 +341,18 @@ async function writeTgDoc(env: Env, server: string, doc: TgDoc): Promise<void> {
     )
       .bind(server, c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.updated, tplJson, c.need_entry === false ? 0 : 1, symsJson, followUrl)
       .run()
+    // Bỏ qua loại tin (msg-skip): câu riêng; `skip` vắng (VPS bản cũ) thì giữ cột đang có.
+    if (c.skip !== undefined) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(c.skip), server, c.id).run()
+    // Ảnh chart (chart-capture): VPS bản cũ không gửi `chart` thì giữ công tắc đang có.
+    if (c.chart !== undefined) await env.DB.prepare('UPDATE tg_chats SET chart = ? WHERE server = ? AND id = ?').bind(c.chart ? 1 : 0, server, c.id).run()
   }
   for (const id of exChats.keys()) await env.DB.prepare('DELETE FROM tg_chats WHERE server = ? AND id = ?').bind(server, id).run()
   if (doc.fmt) await writeFormat(env, server, doc.fmt)
+  // VPS đời cũ không gửi `zl`: giữ phần Zalo đang có.
+  if (doc.zl) await writeZlPart(env, server, doc.zl)
+  // VPS đời cũ không gửi `pf` / `vs`: giữ phần đang có.
+  if (doc.pf) await writePfPart(env, server, doc.pf)
+  if (doc.vs) await writeVsPart(env, server, doc.vs)
 }
 
 async function tgRev(env: Env, server: string): Promise<{ rev: number; fetched_rev: number } | null> {
@@ -344,12 +398,13 @@ export async function dropServerTg(env: Env, server: string): Promise<void> {
   await env.DB.prepare('DELETE FROM tg_bots WHERE server = ?').bind(server).run()
   await env.DB.prepare('DELETE FROM tg_chats WHERE server = ?').bind(server).run()
   await env.DB.prepare('DELETE FROM tg_state WHERE server = ?').bind(server).run()
-  await env.DB.prepare('DELETE FROM kv WHERE k = ? OR k = ?').bind(healthCfgKey(server), `hstate:${server}`).run()
+  await env.DB.prepare('DELETE FROM kv WHERE k IN (?, ?, ?, ?)').bind(healthCfgKey(server), `hstate:${server}`, pfPartKey(server), vsPartKey(server)).run()
+  await dropServerZl(env, server)
 }
 
 /** Các chat sẽ nhận tín hiệu của một VPS (đang bật, có bot, token giải được). Dành cho đường đẩy dự phòng từ Worker. */
 export async function tgRoutes(env: Env, server: string, now: number = Math.floor(Date.now() / 1000)): Promise<TgRoute[]> {
-  return tgRoutesOf(await readTgDoc(env, server, now))
+  return tgRoutesOf(await readTgDoc(env, server, now, false))
 }
 
 /** Nhóm đã lên supergroup (Telegram trả migrate_to_chat_id khi gửi): đổi chat ID, rev + 1. Dành cho đường đẩy tín hiệu. */
@@ -382,7 +437,8 @@ export async function tgSyncRoute(req: Request, env: Env, server: string, now: n
   }
   if (req.method === 'PUT') {
     const raw = await req.text()
-    if (raw.length > 256 * 1024) return json(413, { error: 'too_large' })
+    // Bản có ảnh tổng kết kèm logo (tối đa ~400 KB dạng base64) lớn hơn hẳn phần bot/nhóm.
+    if (raw.length > 1024 * 1024) return json(413, { error: 'too_large' })
     let b: { base_rev?: unknown; doc?: unknown }
     try {
       b = JSON.parse(raw) as typeof b
@@ -393,7 +449,9 @@ export async function tgSyncRoute(req: Request, env: Env, server: string, now: n
     const cur = await readTgDoc(env, server, now)
     const merged = mergeTgDocs(cur, incoming, now)
     let rev = (await tgRev(env, server))?.rev ?? 0
-    if (!sameTgDoc(merged, cur, now) || rev === 0) {
+    // D1 chưa có bảng Zalo (chưa chạy migration 0017): phần Zalo không lưu được nên đừng tính là thay đổi.
+    const cmpMerged = cur.zl ? merged : { ...merged, zl: undefined }
+    if (!sameTgDoc(cmpMerged, cur, now) || rev === 0) {
       await writeTgDoc(env, server, merged)
       rev = await bumpRev(env, server, now)
     }
@@ -406,7 +464,7 @@ export async function tgSyncRoute(req: Request, env: Env, server: string, now: n
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Trang quản lý
 
-type ServerRow = { id: string; name: string | null; owner: number | null; locked: number; owner_name: string | null; owner_locked: number | null; seen: number }
+export type ServerRow = { id: string; name: string | null; owner: number | null; locked: number; owner_name: string | null; owner_locked: number | null; seen: number }
 
 async function manageable(env: Env, actor: Actor): Promise<ServerRow[]> {
   const base = "SELECT s.id, s.name, s.owner, s.locked, s.seen, us.username AS owner_name, us.locked AS owner_locked FROM servers s LEFT JOIN users us ON us.id = s.owner WHERE s.id <> ''"
@@ -414,7 +472,8 @@ async function manageable(env: Env, actor: Actor): Promise<ServerRow[]> {
   return (await (actor.role === 'admin' ? st : st.bind(actor.id)).all<ServerRow>()).results
 }
 
-async function serverFor(env: Env, actor: Actor, id: string): Promise<ServerRow | null> {
+/** VPS mà người dùng được quản lý (chủ hoặc admin); null = không có / không được. Dùng chung cho các trang theo VPS (parity.ts). */
+export async function serverFor(env: Env, actor: Actor, id: string): Promise<ServerRow | null> {
   if (!SERVER_ID_RE.test(id)) return null
   const s = await env.DB.prepare('SELECT s.id, s.name, s.owner, s.locked, s.seen, us.username AS owner_name, us.locked AS owner_locked FROM servers s LEFT JOIN users us ON us.id = s.owner WHERE s.id = ?')
     .bind(id)
@@ -466,6 +525,8 @@ async function view(env: Env, server: string): Promise<Record<string, unknown>> 
         syms_default: parseSyms(c.syms_json) === undefined,
         follow: followOf({ follow: c.follow_url === null || c.follow_url === undefined ? undefined : sanitizeFollow(c.follow_url) }),
         follow_default: c.follow_url === null || c.follow_url === undefined,
+        skip: skipOfJson(c.skip_json) ?? [],
+        chart: c.chart === 1,
       })),
   }
 }
@@ -641,10 +702,15 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       if (!fr.ok) return err(400, 'bad_follow', fr.error)
       follow = fr.value
     }
+    const sk = 'skip' in body ? parseSkipInput(body.skip) : null
+    if (sk && !sk.ok) return err(400, 'bad_skip', sk.error)
     const cid = newTgId('c')
     await env.DB.prepare("INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,'{}',?,?)")
       .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, flag(body.need_entry) === false ? 0 : 1, stamp(now), syms === null ? null : JSON.stringify(syms), follow)
       .run()
+    if (sk?.ok) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(sk.value), server, cid).run()
+    // Ảnh chart vị thế (chart-capture): mặc định tắt.
+    if (flag(body.chart) === true) await env.DB.prepare('UPDATE tg_chats SET chart = 1 WHERE server = ? AND id = ?').bind(server, cid).run()
     return changed({ id: cid })
   }
 
@@ -687,6 +753,10 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       const en = 'enabled' in body ? flag(body.enabled) : ex.enabled === 1
       const ne = 'need_entry' in body ? flag(body.need_entry) : ex.need_entry !== 0
       if (rp === null || en === null || ne === null) return err(400, 'bad_flag', 'Công tắc phải là bật/tắt.')
+      // Ảnh chart vị thế kèm tin Entry (chart-capture).
+      const ch = 'chart' in body ? flag(body.chart) : ex.chart === 1
+      if (ch === null) return err(400, 'bad_flag', 'Công tắc phải là bật/tắt.')
+      const chartChanged = ch !== (ex.chart === 1)
       const oldTpl = parseTpl(ex.tpl_json)
       const tp = 'tpl' in body ? applyTemplateEdit(oldTpl ?? {}, body.tpl) : { ok: true as const, value: oldTpl }
       if (!tp.ok) return err(400, 'bad_template', tp.error)
@@ -704,11 +774,18 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
         if (!fr.ok) return err(400, 'bad_follow', fr.error)
         follow = fr.value
       }
-      if (follow === (ex.follow_url ?? null) && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl && sameTgSyms(oldSyms, syms)) return json(200, { ok: true, id, changed: false })
+      // Bỏ qua loại tin (msg-skip): ghi bằng câu UPDATE riêng bên dưới.
+      const oldSkip = skipOfJson(ex.skip_json)
+      const sk = 'skip' in body ? parseSkipInput(body.skip) : null
+      if (sk && !sk.ok) return err(400, 'bad_skip', sk.error)
+      const skipChanged = sk !== null && sk.ok && (oldSkip === undefined || !sameSkip(oldSkip, sk.value))
+      if (!skipChanged && follow === (ex.follow_url ?? null) && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl && sameTgSyms(oldSyms, syms) && !chartChanged) return json(200, { ok: true, id, changed: false })
       const reset = chatId !== ex.chat_id || bot !== ex.bot
       await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
         .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), syms === undefined ? null : JSON.stringify(syms), follow, stamp(now, ex.updated), server, id)
         .run()
+      if (skipChanged && sk?.ok) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(sk.value), server, id).run()
+      if (chartChanged) await env.DB.prepare('UPDATE tg_chats SET chart = ? WHERE server = ? AND id = ?').bind(ch ? 1 : 0, server, id).run()
       return changed({ id, changed: true })
     }
     if (m === 'DELETE') {

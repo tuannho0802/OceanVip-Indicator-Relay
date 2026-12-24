@@ -1,15 +1,20 @@
-import { CHAT_RE, TOKEN_RE, type TgRoute } from '../shared/telegram-push'
+import { CHAT_RE, TOKEN_RE, type TgRoute, zaloTgRoutes } from '../shared/telegram-push'
 import type { TgFormat, TgTemplates } from '../shared/tg-format'
 import type { LocalTgResolver } from './telegram-push'
+import type { ZlRoute } from '../shared/zalo'
 
 /** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
 export type TgManagerLike = {
   routes(): {
-    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[] }
+    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[]; skip?: string[]; chart?: boolean }
     bot: { id: string; name?: string; token: string } | null
     fmt?: TgFormat
   }[]
   migrateChat(id: string, newChatId: string): unknown
+  /** Bot + nhóm Zalo (src/server/zalo.ts). Vắng = chưa có Zalo. */
+  zalo?: { routes(): ZlRoute[] }
+  /** Từ khóa/brand/múi giờ chung (áp cho nhóm Zalo như Telegram). */
+  format?(): TgFormat
 }
 
 /**
@@ -33,9 +38,20 @@ export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgRe
         // Symbol gửi Telegram của nhóm (mặc định chỉ XAUUSD; [] = mọi symbol).
         symbols: Array.isArray(r.chat.syms) ? r.chat.syms : ['XAUUSD'],
         needEntry: r.chat.need_entry !== false,
+        ...(r.chat.chart === true ? { chart: true } : {}),
         ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
         ...(r.fmt ? { fmt: r.fmt } : {}),
+        // Loại tin nhóm không nhận (msg-skip). Entry luôn gửi.
+        ...(r.chat.skip && r.chat.skip.length > 0 ? { skip: r.chat.skip } : {}),
       })
+      }
+      // Nhóm Zalo đi chung đường đẩy (VPS chính, Worker dự phòng).
+      if (m.zalo) {
+        try {
+          out.push(...zaloTgRoutes(m.zalo.routes(), m.format?.()))
+        } catch {
+          /* lỗi đọc Zalo không được chặn Telegram */
+        }
       }
       return out
     },

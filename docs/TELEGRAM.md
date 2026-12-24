@@ -17,6 +17,7 @@ Cấu hình gắn với từng VPS. VPS đẩy tín hiệu sang Telegram là đ�
 - Xóa bot: các nhóm đang dùng bot đó về "chưa gán bot" (không nhận tín hiệu) cho tới khi chọn bot khác.
 - **Symbol gửi Telegram** (bản 0.1.5): ô này hiện ngay trên từng nhóm/kênh (bản cài: mục Telegram; Worker: tab Telegram), kèm nút **Lưu symbol** và dòng "Đang gửi: …". Mỗi nhóm chỉ nhận tín hiệu của các symbol trong ô. **Mặc định chỉ XAUUSD** (nhóm chưa đặt, kể cả nhóm có từ bản trước). Gõ thêm cách nhau bằng dấu phẩy (`XAUUSD,USDJPY,EURUSD`); **để trống = mọi symbol** (`ALL` cũng được). Hai bên đồng bộ; đường dự phòng của Worker lọc giống hệt. Lưu trong `tg_chats.syms_json` (NULL = mặc định) ở cả SQLite và D1 (`0016_tg_symbols.sql`).
 - **Link theo dõi** (bản 0.1.5): ô ngay dưới ô symbol của từng nhóm, nút **Lưu link**. Là link ở dải cuối ảnh tổng kết lợi nhuận gửi vào nhóm đó. Mặc định `https://t.me/oceansignalgood`; nhận `@kenh`, `t.me/kenh`, trang web https; để trống = không vẽ dải. Lưu trong `tg_chats.follow_url` (NULL = mặc định), đồng bộ hai bên.
+- **Loại tin gửi vào nhóm** (bản 0.1.7): công tắc từng loại tin (30%, TP1, TP2, TP3, SL, tin khác, ảnh định kỳ, ảnh chạm mốc) ngay trên dòng nhóm; Entry luôn gửi. Lưu `tg_chats.skip_json`, đồng bộ hai bên. Chi tiết: [MSG-SKIP.md](MSG-SKIP.md).
 - **Ảnh tổng kết lợi nhuận**: xem [PROFIT-CARD.md](PROFIT-CARD.md).
 
 ## Lấy token và chat ID

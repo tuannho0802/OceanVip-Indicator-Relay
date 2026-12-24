@@ -1,6 +1,7 @@
-import { CHAT_RE, TOKEN_RE, type TgRoute } from '../../src/shared/telegram-push'
+import { CHAT_RE, TOKEN_RE, type TgRoute, zaloTgRoutes } from '../../src/shared/telegram-push'
 import type { Env } from './handler'
-import { tgMigrateChat, tgRoutes } from './telegram'
+import { tgFormatOf, tgMigrateChat, tgRoutes } from './telegram'
+import { zlRoutes } from './zalo'
 import type { TgResolver } from './telegram-push'
 
 /**
@@ -24,7 +25,16 @@ export const defaultTgResolver: TgResolver = {
         needEntry: r.chat.need_entry !== false,
         ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
         ...(r.fmt ? { fmt: r.fmt } : {}),
+        // Loại tin nhóm không nhận (msg-skip). Entry luôn gửi.
+        ...(r.chat.skip && r.chat.skip.length > 0 ? { skip: r.chat.skip } : {}),
       })
+    }
+    // Nhóm Zalo (bảng chưa có / lỗi đọc thì bỏ qua, không chặn Telegram).
+    try {
+      const zl = await zlRoutes(env, server)
+      if (zl.length > 0) out.push(...zaloTgRoutes(zl, await tgFormatOf(env, server)))
+    } catch {
+      /* chưa chạy migration 0017 */
     }
     return out
   },

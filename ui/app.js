@@ -1,5 +1,8 @@
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+// Hiệu ứng dùng chung (ui/fx.js); trình duyệt không hỗ trợ thì làm như thường, không hiệu ứng.
+const FX=()=>window.oceanFx||null;
+const swapFx=(box,fn)=>FX()?FX().swap(box,fn):fn();
 const fmt=n=>n===null||n===undefined?'–':Number(n).toLocaleString('en-US',{maximumFractionDigits:5});
 // Độ trễ: 850ms, 1.2s, 75s (khớp fmtMs ở src/shared/latency.ts).
 const ms=v=>v===null||v===undefined?'–':Math.abs(v)<1000?Math.round(v)+'ms':Math.abs(v)<10000?(v/1000).toFixed(1)+'s':Math.round(v/1000)+'s';
@@ -11,7 +14,7 @@ function latLine(l){if(!l)return null;const p=[];
 const ago=s=>s<60?s+'s':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';
 function lv(label,val,cls){const d=el('div',cls);d.append(el('small','',label),el('span','',fmt(val)));return d}
 function signalCard(s,now){
-  const c=el('div','card'+(s.expired?' exp':''));const r=el('div','row');
+  const c=el('div','card'+(s.expired?' exp':''));c.dataset.fxKey='sig-'+s.id;const r=el('div','row');
   if(s.kind==='entry')r.append(el('span','badge '+s.side,s.side.toUpperCase()+' ENTRY'));
   else if(s.kind==='update')r.append(el('span','badge upd',(s.side||'').toUpperCase()+' · '+s.status));
   else r.append(el('span','badge unk','KHÔNG ĐỌC ĐƯỢC'));
@@ -77,21 +80,29 @@ function termCard(t,now){
 // Cập nhật danh sách terminal TẠI CHỖ theo key ổn định: chỉ dựng lại thẻ có dữ liệu đổi, giữ thứ tự Server trả về,
 // giữ trạng thái mở/gọn và vị trí cuộn ngang của bảng (trước đây replaceChildren dựng lại toàn bộ mỗi 2 giây).
 const termNodes=new Map();
+// Con thật của khung (bỏ qua bản sao đang thu lại của ui/fx.js).
+const real=T=>[...T.children].filter(x=>!x.classList.contains('fx-ghost'));
 function termSig(t,now){const {last_seen,...rest}=t;return JSON.stringify(rest)+'|'+(t.online?'':ago(Math.max(0,now-last_seen)))}
 function renderTerms(list,now){
   const T=$('terms');
-  if(!list.length){termNodes.clear();T.replaceChildren(el('div','empty','Chưa có EA nào kết nối Gateway.'));return}
+  if(!list.length){if(!termNodes.size&&T.querySelector('.empty'))return;termNodes.clear();swapFx(T,()=>T.replaceChildren(el('div','empty','Chưa có EA nào kết nối Gateway.')));return}
   const seen=new Set();let i=0;
   for(const t of list){
     const key=t.key||t.tid;if(seen.has(key))continue;seen.add(key);
     const sig=termSig(t,now);let it=termNodes.get(key);
     if(!it||it.sig!==sig){
       const node=termCard(t,now);
-      if(it&&it.node.parentNode===T){const sc=[...it.node.querySelectorAll('table')].map(x=>x.scrollLeft);it.node.replaceWith(node);node.querySelectorAll('table').forEach((x,j)=>{if(sc[j])x.scrollLeft=sc[j]})}
+      if(it&&it.node.parentNode===T){const sc=[...it.node.querySelectorAll('table')].map(x=>x.scrollLeft);if(FX())FX().replace(it.node,node);else it.node.replaceWith(node);node.querySelectorAll('table').forEach((x,j)=>{if(sc[j])x.scrollLeft=sc[j]})}
+      else node.dataset.fxNew='1';
       it={node,sig};termNodes.set(key,it)}
-    if(T.children[i]!==it.node)T.insertBefore(it.node,T.children[i]||null);i++}
-  for(const [k,it] of termNodes)if(!seen.has(k)){it.node.remove();termNodes.delete(k)}
-  while(T.children.length>i)T.lastChild.remove();
+    const at=real(T)[i];if(at!==it.node)T.insertBefore(it.node,at||null);
+    // Terminal mới kết nối: thẻ trượt vào (thẻ chỉ đổi số liệu thì không).
+    if(it.node.dataset.fxNew){delete it.node.dataset.fxNew;if(FX())FX().enter(it.node)}
+    i++}
+  // Terminal biến mất / dòng "chưa có EA": thu lại rồi mới gỡ.
+  const gone=n=>FX()?FX().remove(n):n.remove();
+  for(const [k,it] of termNodes)if(!seen.has(k)){gone(it.node);termNodes.delete(k)}
+  const keep=new Set([...termNodes.values()].map(x=>x.node));for(const n of real(T))if(!keep.has(n))gone(n);
   let pruned=false;for(const k of Object.keys(tui))if(!seen.has(k)){delete tui[k];pruned=true}if(pruned)tuiSave()}
 const ago2=s=>s==null?'chưa':ago(s)+' trước';
 // Tên thương hiệu trên thanh trên cùng và tiêu đề tab: Server trả info.brand (cài ở mục Ảnh tổng kết); chưa có thì "OCEAN VIP".
@@ -129,8 +140,9 @@ async function poll(){
     if(ls&&ls.n){LS.hidden=false;LS.textContent='Độ trễ 24h ('+ls.n+' tín hiệu, trung vị / p95): Worker→VPS '+q2(ls.wv)+' · VPS→EA nhận '+q2(ls.ea)+' · VPS→EA báo vào lệnh '+q2(ls.fill)}
     else LS.hidden=true;
     if(info)setBrand(info.brand);
+    // Tín hiệu mới trượt vào, tín hiệu bị xóa thu lại (ui/fx.js swap theo khóa sig-<id>); thiếu fx.js thì dùng lớp fx-new như cũ.
     const first=seenSig===null,ids=new Set();
-    const S=$('signals');S.replaceChildren(...(d.signals.length?d.signals.map(s=>{const c=signalCard(s,d.now);ids.add(s.id);if(!first&&!seenSig.has(s.id))c.classList.add('fx-new');return c}):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')]));
+    const S=$('signals');swapFx(S,()=>S.replaceChildren(...(d.signals.length?d.signals.map(s=>{const c=signalCard(s,d.now);ids.add(s.id);if(!FX()&&!first&&!seenSig.has(s.id))c.classList.add('fx-new');return c}):[el('div','empty','Chưa có tín hiệu nào. Hãy gắn webhook vào alert TradingView.')])));
     seenSig=ids;
     renderTerms(d.terminals,d.now);
     if(window.onData)window.onData(info,d);

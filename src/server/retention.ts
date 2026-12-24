@@ -10,8 +10,7 @@ import { nullLogger } from './log'
  *  - Thủ công: nút trên trang xem tín hiệu (chỉ từ chính VPS): xóa cũ hơn N ngày hoặc xóa hết tín hiệu đã xong.
  * Tín hiệu còn trong cửa sổ giao cho EA (maxAgeSec + dự phòng) luôn được giữ.
  */
-export const DEFAULT_RETENTION_DAYS = 7
-export const MAX_RETENTION_DAYS = 3650
+export { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS } from '../shared/vps-settings'
 export const DEFAULT_RETENTION_HOUR = 3
 /** Cách Server kiểm tra "đến giờ dọn chưa": mỗi 10 phút (rẻ: chỉ so thời gian, không chạm DB nếu chưa đến giờ). */
 export const RETENTION_CHECK_MS = 10 * 60 * 1000

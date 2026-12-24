@@ -23,7 +23,7 @@ export const HC_JS = String.raw`
     add(out, h('div', { class: 'note', text: 'Bot báo vào nhóm bạn chọn khi VPS hoặc terminal mất liên lạc, Algo Trading bị tắt, hoặc gửi tín hiệu sang Telegram bị lỗi; báo thêm một tin khi đã hồi phục. Nên dùng một nhóm riêng cho quản trị. Sự cố chập chờn không báo lặp quá một lần mỗi 15 phút. Cấu hình tự đồng bộ với bản cài trên VPS.' }))
     var f = h('form', { class: 'card', 'data-form': 'hcSave' })
     add(f, h('h3', { text: 'Nhóm nhận cảnh báo' }))
-    if (d.chats.length === 0) add(f, h('p', { class: 'muted', text: 'Chưa có nhóm nào. Thêm nhóm ở trên trước.' }))
+    if (d.chats.length === 0) add(f, h('p', { class: 'muted', 'data-fx-key': 'empty-hc-chats', text: 'Chưa có nhóm nào. Thêm nhóm ở trên trước.' }))
     d.chats.forEach(function (c) {
       var on = cfg.chats.indexOf(c.id) >= 0
       add(f, h('label', { class: 'row', style: 'flex-direction:row' },

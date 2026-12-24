@@ -1,0 +1,187 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { type Bar, CHART_BARS, aggregateBars, bareSymbol, cleanBars, tfMinutes } from '../../shared/chart'
+
+/**
+ * Xin nến của EA để vẽ ảnh chart (bản 0.1.7, chart-capture). Đường đi (docs/PROTOCOL.md, "Nến cho ảnh chart"):
+ *  Server tạo yêu cầu → trả `bars_req` trong câu trả lời /api/gw/ping của các terminal → Gateway chuyển thành dòng `C|id|SYM|TF|N`
+ *  (chỉ cho EA đã báo `cap=bars`: MT5 0.10.0 / MT4 0.9.0) → EA gửi `bars=` ở lần hỏi kế tiếp → Gateway chuyển thành `bars` trong /api/gw/ping.
+ * Terminal nào trả trước thì dùng; các câu trả lời sau cùng id bị bỏ. Không có EA nào trả trong thời gian chờ thì vẽ ảnh không có nến.
+ * Nến cuối cùng nhận được mỗi symbol/khung được giữ trong bộ nhớ (dùng lại cho tín hiệu kế tiếp khi EA chậm) và lưu theo tín hiệu
+ * (bảng chart_bars) để nút "Xem trước ảnh chart" vẽ lại đúng ảnh đã gửi.
+ */
+
+/** Một yêu cầu còn chờ hỏi EA tối đa chừng này (giây). */
+const REQ_TTL_SEC = 20
+/** Gửi lại dòng `C|` cho cùng terminal sau chừng này (giây) nếu chưa ai trả (câu trả lời có thể đã lạc). */
+const RESEND_SEC = 3
+/** Giữ nến theo tín hiệu chừng này (giây) cho nút xem trước. */
+const KEEP_SEC = 3 * 86400
+
+export type BarsReq = { id: number; symbol: string; tf: string; n: number }
+export type BarsResult = { bars: Bar[]; tfMin: number; tid: string; at: number }
+
+type Pending = BarsReq & {
+  created: number
+  sent: Map<string, number>
+  done: boolean
+  waiters: ((r: BarsResult | null) => void)[]
+  timers: NodeJS.Timeout[]
+  errors: string[]
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS chart_bars (
+  signal_id INTEGER PRIMARY KEY,   -- signals.id (tin Entry)
+  tf_min INTEGER NOT NULL,         -- khung (phút) của nến đã gộp
+  bars_json TEXT NOT NULL,         -- [[t,o,h,l,c],...] giờ UTC
+  src TEXT,                        -- terminal đã trả
+  at INTEGER NOT NULL
+);`
+
+export class ChartBars {
+  private seq: number
+  private pending = new Map<number, Pending>()
+  private cache = new Map<string, BarsResult>()
+  /** Đếm để hiện/ghi log. */
+  answered = 0
+  lastError = ''
+
+  constructor(
+    private readonly o: {
+      db: DatabaseSync
+      clock?: () => number
+      /** Báo Gateway có thứ mới cho EA (GwVersion.bump) để EA hỏi nhanh lấy dòng `C|` ngay. */
+      bump?: () => void
+    },
+  ) {
+    o.db.exec(SCHEMA)
+    // id mới sau mỗi lần chạy lại (EA nhớ vài id đã trả và bỏ qua yêu cầu lặp id).
+    this.seq = (Date.now() % 1_000_000_000) * 10
+  }
+
+  private get now(): number {
+    return (this.o.clock ?? (() => Math.floor(Date.now() / 1000)))()
+  }
+
+  private key(symbol: string, tf: string): string {
+    return `${bareSymbol(symbol)}|${tfMinutes(tf) ?? tf.toUpperCase()}`
+  }
+
+  /** Nến đã có trong bộ nhớ cho symbol/khung này, nếu còn mới (tuổi ≤ maxAgeSec). */
+  cached(symbol: string, tf: string, maxAgeSec: number): BarsResult | null {
+    const r = this.cache.get(this.key(symbol, tf))
+    return r && this.now - r.at <= maxAgeSec ? r : null
+  }
+
+  /**
+   * Xin `n` nến của symbol/khung, chờ tối đa `waitMs`. null = không EA nào trả kịp (hoặc EA báo lỗi). Gộp các yêu cầu trùng còn chờ.
+   * Không bao giờ ném lỗi.
+   */
+  fetch(symbol: string, tf: string, waitMs: number, n = CHART_BARS): Promise<BarsResult | null> {
+    const sym = bareSymbol(symbol)
+    const t = String(tf ?? '').trim().toUpperCase()
+    if (!sym || !/^[A-Z0-9]{1,8}$/.test(t)) return Promise.resolve(null)
+    const now = this.now
+    let p = [...this.pending.values()].find((x) => !x.done && x.symbol === sym && x.tf === t && now - x.created < REQ_TTL_SEC)
+    if (!p) {
+      p = { id: ++this.seq, symbol: sym, tf: t, n: Math.max(1, Math.min(300, Math.floor(n))), created: now, sent: new Map(), done: false, waiters: [], timers: [], errors: [] }
+      this.pending.set(p.id, p)
+      this.prune(now)
+      try {
+        this.o.bump?.()
+      } catch {
+        /* báo Gateway lỗi không làm hỏng việc xin nến */
+      }
+    }
+    const req = p
+    return new Promise((resolve) => {
+      let settled = false
+      const fn = (r: BarsResult | null) => {
+        if (settled) return
+        settled = true
+        resolve(r)
+      }
+      req.waiters.push(fn)
+      const tm = setTimeout(() => fn(null), Math.max(0, waitMs))
+      tm.unref?.()
+      req.timers.push(tm)
+    })
+  }
+
+  /** Các yêu cầu cần gửi cho terminal này trong câu trả lời /api/gw/ping (`bars_req`). Gateway tự lọc EA chưa hỗ trợ. */
+  forTerminal(tid: string): BarsReq[] {
+    const now = this.now
+    const out: BarsReq[] = []
+    for (const p of this.pending.values()) {
+      if (p.done || now - p.created >= REQ_TTL_SEC) continue
+      const last = p.sent.get(tid)
+      if (last !== undefined && now - last < RESEND_SEC) continue
+      p.sent.set(tid, now)
+      out.push({ id: p.id, symbol: p.symbol, tf: p.tf, n: p.n })
+      if (out.length >= 4) break
+    }
+    return out
+  }
+
+  /** Có yêu cầu nào còn chờ không (để Gateway biết có gì mới). */
+  hasPending(): boolean {
+    const now = this.now
+    return [...this.pending.values()].some((p) => !p.done && now - p.created < REQ_TTL_SEC)
+  }
+
+  /** Nhận `bars` Gateway chuyển lên. Trả true nếu câu trả lời được dùng. */
+  accept(tid: string, raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false
+    const b = raw as { id?: unknown; tf_min?: unknown; items?: unknown; error?: unknown }
+    if (!Number.isSafeInteger(b.id)) return false
+    const p = this.pending.get(b.id as number)
+    if (!p || p.done) return false
+    if (typeof b.error === 'string') {
+      p.errors.push(`${tid}: ${b.error.slice(0, 24)}`)
+      this.lastError = `nến ${p.symbol} ${p.tf}: ${p.errors[p.errors.length - 1]}`
+      return false
+    }
+    const srcMin = Number(b.tf_min)
+    const want = tfMinutes(p.tf)
+    const bars = cleanBars(b.items)
+    if (!Number.isInteger(srcMin) || srcMin <= 0 || bars.length === 0) return false
+    const agg = want !== null && want > srcMin && want % srcMin === 0 ? aggregateBars(bars, srcMin, want) : bars
+    const res: BarsResult = { bars: agg.slice(-Math.max(p.n, 1)), tfMin: want !== null && want % srcMin === 0 ? want : srcMin, tid, at: this.now }
+    p.done = true
+    this.answered++
+    this.cache.set(this.key(p.symbol, p.tf), res)
+    for (const t of p.timers) clearTimeout(t)
+    for (const w of p.waiters.splice(0)) w(res)
+    this.pending.delete(p.id)
+    return true
+  }
+
+  /** Lưu nến dùng cho ảnh của một tín hiệu (nút xem trước vẽ lại đúng ảnh). */
+  remember(signalId: number, r: BarsResult): void {
+    this.o.db
+      .prepare('INSERT OR REPLACE INTO chart_bars (signal_id, tf_min, bars_json, src, at) VALUES (?,?,?,?,?)')
+      .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now)
+    this.o.db.prepare('DELETE FROM chart_bars WHERE at < ?').run(this.now - KEEP_SEC)
+  }
+
+  /** Nến đã lưu cho tín hiệu (null = chưa có). */
+  stored(signalId: number): BarsResult | null {
+    const r = this.o.db.prepare('SELECT tf_min, bars_json, src, at FROM chart_bars WHERE signal_id = ?').get(signalId) as { tf_min: number; bars_json: string; src: string | null; at: number } | undefined
+    if (!r) return null
+    try {
+      const bars = cleanBars(JSON.parse(r.bars_json))
+      return bars.length > 0 ? { bars, tfMin: r.tf_min, tid: r.src ?? '', at: r.at } : null
+    } catch {
+      return null
+    }
+  }
+
+  private prune(now: number): void {
+    for (const [id, p] of this.pending) {
+      if (now - p.created < REQ_TTL_SEC * 3) continue
+      for (const t of p.timers) clearTimeout(t)
+      for (const w of p.waiters.splice(0)) w(null)
+      this.pending.delete(id)
+    }
+  }
+}

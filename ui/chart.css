@@ -1,0 +1,5 @@
+/* Ảnh chart vị thế (chart-capture): dòng công tắc + ảnh xem trước trên mỗi nhóm Telegram/Zalo. */
+.oc-chart .tg-inl{white-space:nowrap;flex:none}
+.oc-chart input[type=checkbox]{flex:none!important;min-width:0!important;width:auto}
+.oc-chart-prev{margin:6px 0 2px;display:grid;gap:6px}
+.oc-chart-prev img{display:block;width:100%;max-width:960px;height:auto;border-radius:8px;border:1px solid var(--line,#2a2e39);background:#131722}

@@ -24,6 +24,10 @@
 //| v0.8.0: LICH SU LENH DA DONG (dl=) + tien te tai khoan (cur=)    |
 //| de Server ve anh tong ket loi nhuan gui Telegram. Khong doi cach |
 //| vao lenh. EA cu van chay, chi khong co anh tong ket.             |
+//| v0.9.0: NEN CHO ANH CHART: Gateway gui dong C|id|SYM|TF|N,       |
+//| EA tra nen OHLC (gio UTC) o lan hoi ke tiep bang bars=. Ping     |
+//| day du bao cap=bars (Gateway chi gui C| cho EA moi). Khong doi   |
+//| cach vao lenh.                                                   |
 //| v0.7.0: QUAN LY VON (mac dinh TAT): lot theo % rui ro tu khoang  |
 //| SL (InpRiskPercent) + gioi han lo trong ngay (InpDailyLoss...).  |
 //| Chua duoc bien dich tren MT4 that: thu tren DEMO truoc.          |
@@ -38,7 +42,7 @@
 
 #include <stdlib.mqh>
 
-#define EA_VER "0.8.0"
+#define EA_VER "0.9.0"
 
 input string InpGateway = "http://127.0.0.1:47860"; // Gateway cuc bo (phai nam trong Allow WebRequest)
 input int InpPingSec = 2;                           // Nhip ping (giay, toi thieu 1)
@@ -334,6 +338,15 @@ int g_fastFail = 0;      // so lan hoi nhanh loi lien tiep (gian nhip)
 bool g_fastOff = false;  // Gateway cu (404): tam tat hoi nhanh
 uint g_fastOffUntil = 0; // ... toi luc nay
 string g_last = "chua co tin hieu";
+// Nen cho anh chart (v0.9.0): giu toi da MOT cau tra loi cho gui (yeu cau moi nhat thang).
+string g_barsAns = "";  // "id|tfPhut|t,o,h,l,c;..." hoac "id|err|ma"
+long g_barsAnsId = 0;   // 0 = khong co cau tra loi cho gui
+uint g_barsAnsAt = 0;   // luc tao (GetTickCount): qua 30 giay chua gui duoc thi bo
+long g_barsSent[8];     // id da gui toi Gateway thanh cong (Server hoi lai cung id thi khong lam lai)
+int g_barsSentN = 0;
+long g_barsOff = 0;      // do lech gio san - UTC (giay) do luc co tick moi
+bool g_barsOffOk = false;
+datetime g_barsTc = 0;   // TimeCurrent() lan kiem truoc
 int g_pingN = 0; // dem nhip ping: cu moi 10 nhip gui kem cfg= (Setup cua EA)
 
 //+------------------------------------------------------------------+
@@ -507,6 +520,7 @@ void OnTimer() {
         CleanupPending();  // moi giay: huy lenh bu qua han (lop du phong ngoai han cua san)
         ManageBreakEven(); // moi giay, doc lap voi nhip ping Gateway
         ManageSlToTP1();   // moi giay: TP2 chot -> doi SL lenh TP3 ve TP1 (neu bat InpSLToTP1AfterTP2)
+        BarsOffTick();     // moi giay: do lech gio san - UTC khi co tick moi (cho nen anh chart)
         now = GetTickCount();
     }
     if ((int)(now - g_nextPingMs) < 0) {
@@ -632,6 +646,11 @@ void Ping() {
     if (g_pingN % 10 == 0)
         body += "cfg=" + BuildCfg() + "\n";
     g_pingN++;
+    // v0.9.0: bao Gateway EA hieu dong C| (yeu cau nen), kem cau tra loi nen dang cho gui (neu co).
+    body += "cap=bars\n";
+    string barsKv = BarsKv();
+    long sentBars = (barsKv != "") ? g_barsAnsId : 0;
+    body += barsKv;
     body += "acks=" + g_acks + "\n";
     string sentAcks = g_acks;
 
@@ -655,6 +674,7 @@ void Ping() {
         g_acks = StringSubstr(g_acks, StringLen(sentAcks));
     if (StringLen(g_acks) > 0 && StringGetCharacter(g_acks, 0) == ',')
         g_acks = StringSubstr(g_acks, 1);
+    BarsDelivered(sentBars);
     HandleResponse(CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8));
     UpdateComment(true);
 }
@@ -671,8 +691,13 @@ void FastPoll() {
     body += "server=" + AccountInfoString(ACCOUNT_SERVER) + "\n";
     if (InpTerminalId != "")
         body += "tid=" + InpTerminalId + "\n";
+    // v0.9.0: cau tra loi nen dang cho gui di kem lan hoi nhanh ke tiep (goi lon hon nen cho them thoi gian nhu ping day du).
+    string barsKv = BarsKv();
+    long sentBars = (barsKv != "") ? g_barsAnsId : 0;
+    body += barsKv;
     body += "acks=" + g_acks + "\n";
     string sentAcks = g_acks;
+    int tmo = (sentBars != 0) ? (int)MathMax(InpFastTimeoutMs, InpTimeoutMs) : InpFastTimeoutMs;
 
     char data[], result[];
     string rh;
@@ -680,7 +705,7 @@ void FastPoll() {
     if (n > 0)
         ArrayResize(data, n - 1); // bo ky tu NUL cuoi
     ResetLastError();
-    int code = WebRequest("POST", InpGateway + "/v1/poll", "Content-Type: text/plain\r\n", InpFastTimeoutMs, data, result, rh);
+    int code = WebRequest("POST", InpGateway + "/v1/poll", "Content-Type: text/plain\r\n", tmo, data, result, rh);
     uint now = GetTickCount();
     if (code == 404) {
         // Gateway doi cu chua co /v1/poll: dung nhip ping cu, 5 phut sau thu lai (Gateway co the vua duoc cap nhat).
@@ -705,11 +730,207 @@ void FastPoll() {
         g_acks = StringSubstr(g_acks, StringLen(sentAcks));
     if (StringLen(g_acks) > 0 && StringGetCharacter(g_acks, 0) == ',')
         g_acks = StringSubstr(g_acks, 1);
+    BarsDelivered(sentBars);
     string text = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
     // "F|1" = Gateway vua hoi Server: noi dung day du nhu /v1/ping (ke ca trang thai tat tu xa R|0). "F|0" = khong co gi moi.
     if (StringFind(text, "OK\nF|1") == 0) {
         HandleResponse(text);
         UpdateComment(true);
+    }
+}
+
+//+------------------------------------------------------------------+
+//| v0.9.0: NEN CHO ANH CHART. Gateway gui dong C|id|SYMBOL|TF|N     |
+//| (Server can nen de ve anh chart cho tin hieu Entry). EA tra o lan|
+//| hoi KE TIEP (hoi nhanh hoac ping day du) bang khoa bars=:        |
+//|  id|tfPhut|t,o,h,l,c;t,o,h,l,c;...  nen cu truoc, nen dang chay  |
+//|  o cuoi, t = gio mo nen UTC (giay), gia theo so le cua symbol;   |
+//|  loi: id|err|ma (no_symbol | no_data | bad_tf).                  |
+//| MT4 chi co M1, M5, M15, M30, H1, H4, D1, W1: khung khac (VD M3)  |
+//| lay khung lon nhat chia het, so nen x (khung muon / khung dung), |
+//| toi da 1000; Server tu gop. Gui loi thi gui lai toi da 30 giay.  |
+//+------------------------------------------------------------------+
+// "M3" -> 3, "H4" -> 240, "D1"/"1D"/"D" -> 1440, "W1"/"1W" -> 10080, "MN1" -> 43200, "15" -> 15. 0 = khong hieu.
+int BarsTfMinutes(string tf) {
+    string s = tf;
+    StringToUpper(s);
+    int len = StringLen(s);
+    if (len == 0 || len > 8)
+        return 0;
+    if (StringFind(s, "MN") == 0)
+        return 43200;
+    ushort c0 = StringGetCharacter(s, 0);
+    ushort cl = StringGetCharacter(s, len - 1);
+    string num = s;
+    int mult = 1;
+    if (c0 == 'M' || c0 == 'H' || c0 == 'D' || c0 == 'W') {
+        num = StringSubstr(s, 1);
+        if (c0 == 'H')
+            mult = 60;
+        else if (c0 == 'D')
+            mult = 1440;
+        else if (c0 == 'W')
+            mult = 10080;
+    } else if (cl == 'H' || cl == 'D' || cl == 'W') { // kieu TradingView: 4H, 1D, 1W
+        num = StringSubstr(s, 0, len - 1);
+        if (cl == 'H')
+            mult = 60;
+        else if (cl == 'D')
+            mult = 1440;
+        else
+            mult = 10080;
+    }
+    if (num == "")
+        num = "1"; // "D", "W"
+    int nl = StringLen(num);
+    if (nl > 5)
+        return 0;
+    for (int i = 0; i < nl; i++) {
+        ushort c = StringGetCharacter(num, i);
+        if (c < '0' || c > '9')
+            return 0;
+    }
+    long v = StringToInteger(num) * mult;
+    if (v <= 0 || v > 43200)
+        return 0;
+    return (int)v;
+}
+
+// Khung MT4 theo so phut (chi goi voi gia tri co trong danh sach cua BuildBars).
+ENUM_TIMEFRAMES BarsPeriod(int m) {
+    switch (m) {
+    case 5:
+        return PERIOD_M5;
+    case 15:
+        return PERIOD_M15;
+    case 30:
+        return PERIOD_M30;
+    case 60:
+        return PERIOD_H1;
+    case 240:
+        return PERIOD_H4;
+    case 1440:
+        return PERIOD_D1;
+    case 10080:
+        return PERIOD_W1;
+    }
+    return PERIOD_M1;
+}
+
+// Do lech gio san - UTC: MT4 khong co TimeTradeServer, TimeCurrent() la gio tick cuoi (dung yen cuoi tuan/khi khong co gia).
+// Nen chi do khi TimeCurrent() vua doi (co tick moi, gio san ~ bay gio); TimeGMT tinh tu dong ho may VPS (co DST).
+void BarsOffTick() {
+    datetime tc = TimeCurrent();
+    if (g_barsTc != 0 && tc != g_barsTc) {
+        g_barsOff = (long)MathRound(((long)tc - (long)TimeGMT()) / 900.0) * 900;
+        g_barsOffOk = true;
+    }
+    g_barsTc = tc;
+}
+
+// Lam tron 15 phut. Chua do duoc (EA vua chay luc khong co gia) thi tinh tam tu TimeCurrent().
+long BarsUtcOffset() {
+    if (g_barsOffOk)
+        return g_barsOff;
+    return (long)MathRound(((long)TimeCurrent() - (long)TimeGMT()) / 900.0) * 900;
+}
+
+// Tra "tfPhut|t,o,h,l,c;..." hoac "err|ma".
+string BuildBars(string want, string tf, int n) {
+    int wantMin = BarsTfMinutes(tf);
+    if (wantMin <= 0)
+        return "err|bad_tf";
+    int mins[] = {10080, 1440, 240, 60, 30, 15, 5, 1};
+    int useMin = 1;
+    for (int i = 0; i < ArraySize(mins); i++) {
+        if (wantMin % mins[i] == 0) {
+            useMin = mins[i];
+            break;
+        }
+    }
+    string sym = ResolveSymbol(want);
+    if (sym == "" || !SymbolSelect(sym, true))
+        return "err|no_symbol";
+    long want2 = (long)n * (wantMin / useMin);
+    int cnt = (int)((want2 > 1000) ? 1000 : want2);
+    if (cnt < 1)
+        cnt = 1;
+    MqlRates r[];
+    ArraySetAsSeries(r, false); // r[0] = nen cu nhat
+    ResetLastError();
+    int got = CopyRates(sym, BarsPeriod(useMin), 0, cnt, r);
+    if (got <= 0)
+        return "err|no_data"; // lich su chua tai xong: lan hoi sau (id moi) se co
+    int dg = (int)MarketInfo(sym, MODE_DIGITS);
+    if (dg < 0 || dg > 8)
+        dg = 5;
+    long off = BarsUtcOffset();
+    string txt = IntegerToString(useMin) + "|";
+    string chunk = "";
+    for (int k = 0; k < got; k++) {
+        StringAdd(chunk, IntegerToString((long)r[k].time - off) + "," + DoubleToString(r[k].open, dg) + "," + DoubleToString(r[k].high, dg) + "," +
+                             DoubleToString(r[k].low, dg) + "," + DoubleToString(r[k].close, dg) + ";");
+        // Ghep theo khoi 50 nen: tranh chep lai ca chuoi dai o moi nen.
+        if ((k + 1) % 50 == 0) {
+            StringAdd(txt, chunk);
+            chunk = "";
+        }
+    }
+    StringAdd(txt, chunk);
+    return txt;
+}
+
+bool BarsWasSent(long id) {
+    for (int i = 0; i < g_barsSentN; i++)
+        if (g_barsSent[i] == id)
+            return true;
+    return false;
+}
+
+// Dong "C|id|SYMBOL|TF|N": tinh nen ngay, gui o lan hoi ke tiep. Yeu cau moi thay cau tra loi cu chua gui.
+void OnBarsRequest(string line) {
+    string f[];
+    if (StringSplit(line, '|', f) < 5)
+        return;
+    long id = StringToInteger(f[1]);
+    if (id <= 0 || id == g_barsAnsId || BarsWasSent(id))
+        return; // dang cho gui hoac da gui: khong lam lai
+    int n = (int)StringToInteger(f[4]);
+    if (n < 1)
+        n = 1;
+    if (n > 300)
+        n = 300;
+    g_barsAns = IntegerToString(id) + "|" + BuildBars(f[2], f[3], n);
+    g_barsAnsId = id;
+    g_barsAnsAt = GetTickCount();
+}
+
+// "bars=...\n" cho goi tin sap gui ("" = khong co / da qua 30 giay thi bo).
+string BarsKv() {
+    if (g_barsAnsId == 0)
+        return "";
+    if ((int)(GetTickCount() - g_barsAnsAt) > 30000) {
+        g_barsAns = "";
+        g_barsAnsId = 0;
+        return "";
+    }
+    return "bars=" + g_barsAns + "\n";
+}
+
+// Gateway tra 200 cho goi tin co bars= (Gateway chi tra 200 khi Server da nhan): bo cau tra loi, nho id.
+void BarsDelivered(long sentId) {
+    if (sentId == 0)
+        return;
+    if (g_barsSentN < 8)
+        g_barsSent[g_barsSentN++] = sentId;
+    else {
+        for (int i = 1; i < 8; i++)
+            g_barsSent[i - 1] = g_barsSent[i];
+        g_barsSent[7] = sentId;
+    }
+    if (g_barsAnsId == sentId) {
+        g_barsAns = "";
+        g_barsAnsId = 0;
     }
 }
 
@@ -771,6 +992,11 @@ void HandleResponse(string text) {
         // Dong "P|rev=N;khoa=gia tri;..." = bo input ghi de tu xa (Gateway da kiem). Chi co 2 truong nen EA cu bo qua.
         if (StringFind(lines[i], "P|") == 0) {
             ApplyRemoteParams(StringSubstr(lines[i], 2));
+            continue;
+        }
+        // Dong "C|id|SYMBOL|TF|N" (v0.9.0) = Server can nen cho anh chart. Doc TRUOC bo doc tin hieu ben duoi (khong ack, khong nho id).
+        if (StringFind(lines[i], "C|") == 0) {
+            OnBarsRequest(lines[i]);
             continue;
         }
         string f[];

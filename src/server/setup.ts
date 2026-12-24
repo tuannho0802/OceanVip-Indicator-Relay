@@ -5,6 +5,7 @@ import { ConfigError, type ServerConfig, loadConfig } from './config'
 import type { Logger } from './log'
 import { DEFAULT_RETENTION_DAYS } from './retention'
 import type { WorkerCheck } from './runtime'
+import { VPS_SETTING_KEYS, type VpsSettings } from '../shared/vps-settings'
 import { type Settings, mergeSettings, normalizeSettings, readSettings, writeSettings } from './settings'
 
 /** Trạng thái cài đặt hiện hành để trang Cài đặt hiển thị (chỉ trả cho máy chủ cục bộ, xem app.ts). */
@@ -83,6 +84,50 @@ export class SetupController {
     const run = this.chain.then(() => this.doSave(input))
     this.chain = run.catch(() => undefined)
     return run
+  }
+
+  /** Cài đặt chung hiện có trong settings.json (tài khoản, ánh xạ symbol, khung giờ, số ngày tự xóa) — cho phần đồng bộ với Worker. */
+  sharedSettings(): VpsSettings {
+    const s = readSettings(this.d.cfg.settingsFile)
+    const out: VpsSettings = {}
+    for (const k of VPS_SETTING_KEYS) if (s[k] !== undefined) (out as Record<string, unknown>)[k] = s[k]
+    return out
+  }
+
+  /**
+   * Worker gửi về cài đặt chung đã sửa trên trang Worker (bản 0.1.7). Chỉ nhận các khóa chung (không bao giờ mã kết nối hay cổng Gateway),
+   * kiểm như khi lưu trên VPS, ghi settings.json và áp vào cấu hình đang chạy. Không dựng lại kết nối Worker/tunnel (các khóa này không cần,
+   * và lệnh đến từ chính lượt đồng bộ với Worker). Trả false nếu dữ liệu sai (giữ nguyên cài đặt).
+   */
+  applyRemote(input: Record<string, unknown>): boolean {
+    const { cfg, env, log } = this.d
+    const only: Record<string, unknown> = {}
+    for (const k of VPS_SETTING_KEYS) if (k in input) only[k] = input[k]
+    const n = normalizeSettings(only)
+    if (!n.ok) {
+      log.warn(`cài đặt chung từ Worker không hợp lệ: ${n.error}`)
+      return false
+    }
+    const merged: Settings = mergeSettings(readSettings(cfg.settingsFile), n.value, n.remove)
+    let next: ServerConfig
+    try {
+      next = loadConfig(env, merged)
+    } catch (e) {
+      log.warn(`không áp được cài đặt chung từ Worker: ${String((e as Error)?.message ?? e).slice(0, 160)}`)
+      return false
+    }
+    try {
+      writeSettings(cfg.settingsFile, merged)
+    } catch (e) {
+      log.error(`không ghi được ${cfg.settingsFile}: ${String(e).slice(0, 200)}`)
+      return false
+    }
+    cfg.accounts = next.accounts
+    cfg.symbolMap = next.symbolMap
+    cfg.tfs = next.tfs
+    cfg.retentionDays = next.retentionDays
+    log.info(`đã nhận cài đặt chung từ Worker: tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs ? cfg.tfs.join(',') || 'tất cả' : 'mặc định'} giữTínHiệu=${cfg.retentionDays}ngày`)
+    return true
   }
 
   private async doSave(input: unknown): Promise<SaveResult> {

@@ -177,7 +177,7 @@ export async function cronHealth(env: Env, fetchFn: typeof fetch, now: number, o
       pruneAlerts(s.st, now, (k) => live.has(k))
       if (events.length > 0) enqueueAlert(s.out, buildAlertText(`${await tgBrand(env, server)} · ${srv.name || server}`, events, now) as string, events.every((e) => e.kind === 'up'), cfg.chats, now)
       if (s.out.length > 0 && calls > 0) {
-        const targets = alertTargetsOf(await readTgDoc(env, server, now), cfg)
+        const targets = alertTargetsOf(await readTgDoc(env, server, now, false), cfg)
         const r = await flushAlerts(s.out, targets, fetchFn, now, calls, (id, chat) => tgMigrateChat(env, server, id, chat, now))
         calls -= r.calls
         sent += r.sent
@@ -229,7 +229,7 @@ export async function tgHealthRoute(req: Request, env: Env, server: string, lock
   }
   if (sub === 'test' && m === 'POST') {
     const cfg = (await readHealthCfg(env, server)) ?? defaultHealthCfg()
-    const doc = await readTgDoc(env, server, deps.now)
+    const doc = await readTgDoc(env, server, deps.now, false)
     const targets = [...alertTargetsOf(doc, cfg).values()]
     if (targets.length === 0) return fail(400, 'no_targets', 'Chưa chọn nhóm nhận cảnh báo nào (hoặc nhóm đã chọn chưa gán bot). Chọn nhóm rồi bấm Lưu trước.')
     const name = (await env.DB.prepare('SELECT name FROM servers WHERE id = ?').bind(server).first<{ name: string | null }>())?.name

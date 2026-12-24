@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { TG_SKIP_KIND, signalSkipped } from '../shared/msg-skip'
 import { parseAlert } from '../shared/parse'
 import {
   TG_DELIVERIES_KEEP_SEC,
@@ -11,9 +12,8 @@ import {
   type TgRoute,
   backoffSec,
   positionKeys,
-  sendPayload,
+  routeSend,
   symbolAllowed,
-  tgSend,
 } from '../shared/telegram-push'
 import { formatSignal } from '../shared/tg-format'
 import type { Logger } from './log'
@@ -50,6 +50,11 @@ export type TelegramPushOptions = {
   intervalMs?: number
   /** false = không tự chạy vòng khi có tín hiệu mới (chỉ test dùng, để tự gọi tick()). */
   autoKick?: boolean
+  /**
+   * Tin Entry vừa tới nhóm (VPS gửi, hoặc Worker đã gửi thay): ảnh chart vị thế (chart-capture, src/server/chart/chart-service.ts)
+   * lập lượt gửi ảnh trả lời tin đó. Gọi sau khi đã ghi SQLite; lỗi trong hàm này không ảnh hưởng đường đẩy.
+   */
+  onEntrySent?: (x: { signalId: number; chat: string; grp: string; messageId: number | null; route: TgRoute | undefined; created: number }) => void
 }
 
 type OutRow = {
@@ -223,6 +228,17 @@ export class TelegramPush {
     }
   }
 
+  /** Báo phần ảnh chart: tin Entry của lượt này đã tới nhóm. */
+  private entryDone(r: OutRow, chat: string, messageId: number | null, route?: TgRoute): void {
+    if (r.kind !== 'entry' || !this.o.onEntrySent) return
+    try {
+      const rt = route ?? this.o.resolver.routes().find((x) => x.group === r.grp)
+      this.o.onEntrySent({ signalId: r.signal_id, chat, grp: r.grp, messageId, route: rt, created: r.created })
+    } catch (e) {
+      this.o.log.warn(`ảnh chart: ${String(e).slice(0, 120)}`)
+    }
+  }
+
   private set(r: OutRow, f: Record<string, unknown>, now: number): void {
     const cols = Object.keys(f)
     this.o.db.prepare(`UPDATE tg_outbox SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated = ? WHERE signal_id = ? AND chat = ?`).run(...(cols.map((c) => f[c]) as never[]), now, r.signal_id, r.chat)
@@ -346,10 +362,12 @@ export class TelegramPush {
           if (c.state === 'sent') {
             this.set(r, { state: 'remote', message_id: c.message_id ?? null, error: null }, now)
             if (c.message_id) this.remember(r, r.chat, c.message_id, now)
+            this.entryDone(r, r.chat, c.message_id ?? null)
             continue
           }
           if (c.state === 'failed' || c.state === 'skipped') {
-            this.set(r, { state: c.state, error: c.reason === TG_NO_ENTRY ? TG_NO_ENTRY : 'worker' }, now)
+            // Worker đã quyết: bỏ vì chưa có mốc Entry, hoặc vì nhóm tắt loại tin này (msg-skip, Worker xét lúc nhận alert).
+            this.set(r, { state: c.state, error: c.reason === TG_NO_ENTRY || c.reason === TG_SKIP_KIND ? c.reason : 'worker' }, now)
             if (c.reason === TG_NO_ENTRY) this.o.log.info(`telegram: bỏ tin cập nhật #${r.signal_id} ở ${r.chat}: nhóm chưa có tin Entry của lệnh này làm mốc`)
             continue
           }
@@ -385,6 +403,13 @@ export class TelegramPush {
       this.set(r, { state: 'skipped', error: 'no_route', report: toWorker ? JSON.stringify({ wid: r.wid, chat: r.chat, ok: false, error: 'release' }) : null }, now)
       return
     }
+    // Nhóm tắt loại tin này (msg-skip). Có Worker giữ lượt giao thì Worker đã xét lúc nhận alert (anchorChecked = được Worker cấp chỗ):
+    // chỉ một bên quyết để hai bản cấu hình lệch nhau vài giây cũng không làm vừa bỏ vừa gửi. Tin Entry không bao giờ bị bỏ.
+    if (!anchorChecked && r.raw !== null && signalSkipped(route, r.raw, parseAlert(r.raw))) {
+      this.set(r, { state: 'skipped', error: TG_SKIP_KIND }, now)
+      this.o.log.info(`telegram: bỏ tín hiệu #${r.signal_id} ở ${r.chat}: nhóm tắt loại tin này`)
+      return
+    }
     if (r.kind === 'update' && route.needEntry !== false && !anchorChecked && replyTo === null) {
       // Nhóm chưa có tin Entry của lệnh này làm mốc: Entry còn đang gửi dở thì chờ; không có thì bỏ (không gửi tin TP/SL/30% "mồ côi").
       if (this.entryPendingLocal(r)) {
@@ -405,7 +430,7 @@ export class TelegramPush {
     const reply = route.reply && r.kind === 'update' ? replyTo : null
     // Phần quản lý có thể đã đổi chat_id (nút Kiểm tra thấy nhóm lên siêu nhóm): gửi vào chat hiện hành, báo Worker theo khóa cũ + moved_to.
     let chat = route.chat
-    let out: TgOutcome = await tgSend(this.f, route.token, sendPayload({ chat, thread: route.thread }, text, reply))
+    let out: TgOutcome = await routeSend(this.f, route, chat, text, r.raw as string, parsed, reply)
     if (out.kind === 'migrate') {
       const newChat = out.chat
       this.o.log.info(`telegram: nhóm ${r.chat} đã lên siêu nhóm ${newChat}, gửi lại vào chat mới`)
@@ -416,13 +441,14 @@ export class TelegramPush {
       }
       this.o.db.prepare('UPDATE OR IGNORE tg_messages SET chat = ? WHERE chat = ?').run(newChat, chat)
       chat = newChat
-      out = await tgSend(this.f, route.token, sendPayload({ chat, thread: route.thread }, text, reply))
+      out = await routeSend(this.f, route, chat, text, r.raw as string, parsed, reply)
     }
     const moved = chat !== r.chat ? { moved_to: chat } : {}
     if (out.kind === 'ok') {
       this.sent++
       this.set(r, { state: 'sent', message_id: out.messageId, sent_chat: chat, error: null, report: toWorker ? JSON.stringify({ wid: r.wid, chat: r.chat, ok: true, message_id: out.messageId, ...moved }) : null }, now)
       this.remember(r, chat, out.messageId, now)
+      this.entryDone(r, chat, out.messageId, route)
       this.o.log.info(`telegram: đã gửi tín hiệu #${r.signal_id} vào ${chat}${reply ? ` (trả lời tin ${reply})` : ''}`)
       if (toWorker) await this.report(w)
       return

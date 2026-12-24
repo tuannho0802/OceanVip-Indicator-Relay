@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { parseSkipInput, sameSkip, skipJson, skipOfJson } from '../shared/msg-skip'
 import type { DatabaseSync } from 'node:sqlite'
 import { SKEW_SEC, safeEqual, signBody } from '../shared/hmac'
 import {
@@ -46,6 +47,10 @@ import {
 } from '../shared/tg-format'
 import type { ServerConfig } from './config'
 import type { Logger } from './log'
+import { ZaloStore } from './zalo'
+import { zlPartSize } from '../shared/zalo'
+import { type PfPart, type ProfitCfg, pfCfgOf, pfFlat, restampPf, sanitizePfPart, sanitizeProfitCfg } from '../shared/profit-cfg'
+import { type VpsSettings, type VsPart, restampVs, sanitizeVsPart, vsFlat } from '../shared/vps-settings'
 
 /**
  * Bot và nhóm Telegram trên bản cài (VPS): lưu token + tên, chat ID + tên, gán bot cho chat, công tắc từng chat, nút Kiểm tra,
@@ -77,10 +82,14 @@ type ChatRow = {
   syms_json: string | null
   /** Link theo dõi ở dải cuối ảnh tổng kết lợi nhuận ('' = không vẽ). NULL = mặc định https://t.me/oceansignalgood. */
   follow_url: string | null
+  /** 1 = nhóm nhận ảnh chart vị thế kèm tin Entry (bản 0.1.7, mặc định 0). */
+  chart: number
+  /** Loại tin không gửi vào nhóm (JSON mảng, src/shared/msg-skip.ts). NULL = chưa từng đặt (không bỏ gì). */
+  skip_json: string | null
 }
 
 export type TgBotView = { id: string; name: string; token_hint: string; username: string | null; bot_user_id: number | null; chats: number; check: TgCheck | null; token_ok: boolean }
-export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates; syms: string[]; syms_default: boolean; follow: string; follow_default: boolean }
+export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates; syms: string[]; syms_default: boolean; follow: string; follow_default: boolean; skip: string[]; chart: boolean }
 export type TgSyncView = { mode: 'worker' | 'local'; dirty: boolean; rev: number; at: number | null; error: string }
 export type TgResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
 
@@ -103,6 +112,10 @@ const SCHEMA: string[] = [
   `ALTER TABLE tg_chats ADD COLUMN syms_json TEXT;`,
   // 4: link theo dõi ở dải cuối ảnh tổng kết lợi nhuận, riêng từng nhóm (NULL = mặc định).
   `ALTER TABLE tg_chats ADD COLUMN follow_url TEXT;`,
+  // 5 (chart-capture, 0.1.7): ảnh chart vị thế kèm tin Entry, mặc định tắt.
+  `ALTER TABLE tg_chats ADD COLUMN chart INTEGER NOT NULL DEFAULT 0;`,
+  // 6: bỏ qua từng loại tin theo nhóm (msg-skip, NULL = không bỏ gì).
+  `ALTER TABLE tg_chats ADD COLUMN skip_json TEXT;`,
 ]
 
 const SYNC_TIMEOUT_MS = 15_000
@@ -136,6 +149,10 @@ const withFollow = (j: string | null): { follow?: string } => {
   const f = j === null ? undefined : sanitizeFollow(j)
   return f === undefined ? {} : { follow: f }
 }
+const withSkip = (j: string | null | undefined): { skip?: string[] } => {
+  const k = skipOfJson(j)
+  return k === undefined ? {} : { skip: k }
+}
 const flag = (v: unknown): boolean | null => (v === true || v === 1 ? true : v === false || v === 0 ? false : null)
 
 export type TgDeps = {
@@ -158,6 +175,8 @@ export class TgService {
   private kickTimer: NodeJS.Timeout | null = null
   /** Lần gần nhất Worker báo (qua /api/pull hoặc /api/tg/notify) rev bản Telegram của nó. */
   private remoteRev = 0
+  /** Bot + nhóm Zalo (src/server/zalo.ts): đồng bộ cùng bản Telegram. zalo-manage dựng route/giao diện trên đối tượng này. */
+  readonly zalo: ZaloStore
 
   constructor(
     private readonly db: DatabaseSync,
@@ -177,6 +196,7 @@ export class TgService {
       }
     }
     this.prune()
+    this.zalo = new ZaloStore(db, { clock: d.clock, log: d.log, fetchFn: () => this.f, onChange: () => this.changed(), format: () => this.format() })
   }
 
   private get now(): number {
@@ -225,7 +245,8 @@ export class TgService {
   // ------------------------------------------------------------------ đọc
 
   /** Bản đồng bộ đầy đủ (có token và tombstone). Chỉ dùng phía Server, không bao giờ trả cho trình duyệt. */
-  doc(): TgDoc {
+  /** `sync = false`: bỏ phần ảnh tổng kết / cài đặt chung (đường đẩy tín hiệu chỉ cần bot + nhóm, khỏi đọc settings.json mỗi tín hiệu). */
+  doc(sync = true): TgDoc {
     const bots = this.db.prepare('SELECT * FROM tg_bots ORDER BY id').all() as BotRow[]
     const chats = this.db.prepare('SELECT * FROM tg_chats ORDER BY id').all() as ChatRow[]
     return normalizeTgDoc(
@@ -235,13 +256,106 @@ export class TgService {
         chats: chats.map((c) =>
           c.deleted
             ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true as const }
-            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)), ...withSyms(parseSyms(c.syms_json)), ...withFollow(c.follow_url) },
+            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)), ...withSyms(parseSyms(c.syms_json)), ...withFollow(c.follow_url), ...withSkip(c.skip_json), chart: c.chart === 1 },
         ),
         ...this.healthPart(),
         ...(this.fmtStored() ? { fmt: this.fmtStored() as TgFormat } : {}),
+        zl: this.zalo.part(),
+        ...(sync ? this.pfDocPart() : {}),
+        ...(sync ? this.vsDocPart() : {}),
       },
       this.now,
     )
+  }
+
+  // ------------------------------------------------------------------ ảnh tổng kết + cài đặt chung của VPS (bản 0.1.7, worker-parity)
+  // Cấu hình ảnh tổng kết nằm ở meta.profit_cfg (ProfitReport đọc/ghi); mốc sửa từng trường ở meta.profit_part (src/shared/profit-cfg.ts).
+  // Mỗi lần dựng bản đồng bộ, trường nào khác bản đã đóng mốc thì đóng mốc mới, nên mọi đường sửa trên VPS (trang Cài đặt, test) đều được tính.
+
+  /**
+   * Cài đặt chung của VPS (tài khoản, ánh xạ symbol, khung giờ, số ngày tự xóa) trong settings.json. app.ts gắn khi có trang Cài đặt
+   * (SetupController); không gắn (test, chạy không có giao diện) thì bản đồng bộ không có phần `vs` và gộp giữ phần của Worker.
+   */
+  vsHook: { read: () => { settings: VpsSettings; eff: NonNullable<VsPart['eff']> }; write: (s: Record<string, unknown>) => boolean } | null = null
+
+  private pfDocPart(): { pf?: PfPart } {
+    const raw = this.meta('profit_cfg')
+    const stored = this.storedPart('profit_part', sanitizePfPart)
+    if (!raw) return stored ? { pf: stored } : {}
+    let cfg: ProfitCfg
+    try {
+      cfg = sanitizeProfitCfg(JSON.parse(raw))
+    } catch {
+      return stored ? { pf: stored } : {}
+    }
+    const next = restampPf(stored, cfg, this.now)
+    if (!stored || JSON.stringify(next) !== JSON.stringify(stored)) this.setMeta('profit_part', JSON.stringify(next))
+    return { pf: next }
+  }
+
+  private vsDocPart(): { vs?: VsPart } {
+    if (!this.vsHook) return {}
+    let cur: ReturnType<NonNullable<TgService['vsHook']>['read']>
+    try {
+      cur = this.vsHook.read()
+    } catch {
+      return {}
+    }
+    const stored = this.storedPart('vs_part', sanitizeVsPart)
+    const next = restampVs(stored, cur.settings, this.now)
+    if (!stored || JSON.stringify(next) !== JSON.stringify({ v: stored.v, at: stored.at })) this.setMeta('vs_part', JSON.stringify(next))
+    return { vs: { ...next, eff: cur.eff } }
+  }
+
+  private storedPart<T>(k: string, fn: (v: unknown) => T | undefined): T | undefined {
+    const j = this.meta(k)
+    if (!j) return undefined
+    try {
+      return fn(JSON.parse(j))
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Bản Worker gửi về có phần ảnh tổng kết: ghi cấu hình (đã kiểm) + mốc. Đổi tài khoản mốc thì cửa sổ chạm mốc tính lại từ bây giờ. */
+  private writePf(part: PfPart): void {
+    const cfg = pfCfgOf(part)
+    let beforeLogin: string | null = null
+    try {
+      beforeLogin = sanitizeProfitCfg(JSON.parse(this.meta('profit_cfg') ?? 'null')).login
+    } catch {
+      beforeLogin = null
+    }
+    // Giá trị sau khi kiểm có thể khác chữ gửi về (ví dụ chữ mặc định cũ): ghi đúng giá trị đã kiểm, GIỮ mốc, để lần dựng sau không đóng mốc mới.
+    const flat = pfFlat(cfg)
+    const norm: PfPart = { v: { ...part.v }, at: { ...part.at } }
+    for (const k of Object.keys(norm.v)) if (k in flat && norm.v[k] !== null) norm.v[k] = flat[k]
+    for (const k of Object.keys(flat)) if (!(k in norm.v)) { norm.v[k] = flat[k]; norm.at[k] = 1 }
+    this.setMeta('profit_cfg', JSON.stringify(cfg))
+    this.setMeta('profit_part', JSON.stringify(restampPf(norm, cfg, 1)))
+    if (beforeLogin !== cfg.login) this.setMeta('profit_goal_map', '{}')
+  }
+
+  /** Bản Worker gửi về có phần cài đặt chung: áp các khóa khác với settings.json (không dựng lại kết nối Worker), ghi mốc. */
+  private writeVs(part: VsPart): void {
+    if (!this.vsHook) return
+    const cur = this.vsHook.read().settings
+    const flat = vsFlat(cur)
+    const edit: Record<string, unknown> = {}
+    for (const k of Object.keys(part.v)) if (JSON.stringify(part.v[k]) !== JSON.stringify(flat[k] ?? null)) edit[k] = part.v[k]
+    if (Object.keys(edit).length > 0 && !this.vsHook.write(edit)) this.d.log.warn('telegram: không áp được cài đặt chung từ Worker (giữ cài đặt trên VPS)')
+    const after = vsFlat(this.vsHook.read().settings)
+    const norm: VsPart = { v: {}, at: {} }
+    for (const k of Object.keys(after)) {
+      norm.v[k] = after[k]
+      norm.at[k] = part.at[k] ?? 1
+    }
+    this.setMeta('vs_part', JSON.stringify(restampVs(norm, this.vsHook.read().settings, 1)))
+  }
+
+  /** Có sửa tại chỗ ngoài các route /api/tg (ảnh tổng kết, cài đặt chung): đánh dấu cần gửi lên Worker. */
+  localChanged(): void {
+    this.changed()
   }
 
   // ------------------------------------------------------------------ cảnh báo sức khỏe hệ thống (src/shared/health.ts, src/server/health.ts)
@@ -315,7 +429,7 @@ export class TgService {
 
   /** Các chat sẽ nhận tín hiệu (đang bật, có bot). Dành cho đường đẩy tín hiệu sang Telegram. */
   routes(): TgRoute[] {
-    return tgRoutesOf(this.doc())
+    return tgRoutesOf(this.doc(false))
   }
 
   syncView(): TgSyncView {
@@ -339,7 +453,7 @@ export class TgService {
   }
 
   private chatView(c: ChatRow): TgChatView {
-    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {}, syms: tgSymsOf(withSyms(parseSyms(c.syms_json))), syms_default: parseSyms(c.syms_json) === undefined, follow: followOf(withFollow(c.follow_url)), follow_default: withFollow(c.follow_url).follow === undefined }
+    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {}, syms: tgSymsOf(withSyms(parseSyms(c.syms_json))), syms_default: parseSyms(c.syms_json) === undefined, follow: followOf(withFollow(c.follow_url)), follow_default: withFollow(c.follow_url).follow === undefined, skip: withSkip(c.skip_json).skip ?? [], chart: c.chart === 1 }
   }
 
   // ------------------------------------------------------------------ sửa
@@ -435,10 +549,15 @@ export class TgService {
       if (!fr.ok) return { ok: false, status: 400, error: fr.error }
       follow = fr.value
     }
+    const sk = 'skip' in b ? parseSkipInput(b.skip) : null
+    if (sk && !sk.ok) return { ok: false, status: 400, error: sk.error }
     const id = newTgId('c')
     this.db
       .prepare("INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,'{}',?,?)")
       .run(id, name, chatId, bot, flag(b.reply_prev) === false ? 0 : 1, flag(b.enabled) === false ? 0 : 1, flag(b.need_entry) === false ? 0 : 1, this.stamp(undefined), syms === null ? null : JSON.stringify(syms), follow)
+    if (sk?.ok) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(sk.value), id)
+    // Ảnh chart vị thế (chart-capture): mặc định tắt.
+    if (flag(b.chart) === true) this.db.prepare('UPDATE tg_chats SET chart = 1 WHERE id = ?').run(id)
     this.changed()
     return { ok: true, id }
   }
@@ -464,6 +583,10 @@ export class TgService {
     const en = 'enabled' in b ? flag(b.enabled) : ex.enabled === 1
     const ne = 'need_entry' in b ? flag(b.need_entry) : ex.need_entry !== 0
     if (rp === null || en === null || ne === null) return { ok: false, status: 400, error: 'Công tắc phải là bật/tắt.' }
+    // Ảnh chart vị thế kèm tin Entry (chart-capture).
+    const ch = 'chart' in b ? flag(b.chart) : ex.chart === 1
+    if (ch === null) return { ok: false, status: 400, error: 'Công tắc phải là bật/tắt.' }
+    const chartChanged = ch !== (ex.chart === 1)
     const oldTpl = parseTpl(ex.tpl_json)
     const tp = 'tpl' in b ? applyTemplateEdit(oldTpl ?? {}, b.tpl) : { ok: true as const, value: oldTpl }
     if (!tp.ok) return { ok: false, status: 400, error: tp.error }
@@ -480,12 +603,19 @@ export class TgService {
       if (!fr.ok) return { ok: false, status: 400, error: fr.error }
       follow = fr.value
     }
+    // Bỏ qua loại tin (msg-skip): ghi bằng câu UPDATE riêng bên dưới.
+    const oldSkip = skipOfJson(ex.skip_json)
+    const sk = 'skip' in b ? parseSkipInput(b.skip) : null
+    if (sk && !sk.ok) return { ok: false, status: 400, error: sk.error }
+    const skipChanged = sk !== null && sk.ok && (oldSkip === undefined || !sameSkip(oldSkip, sk.value))
     const same = follow === ex.follow_url && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && (!('tpl' in b) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value))) && sameTgSyms(oldSyms, syms)
-    if (same) return { ok: true, id, changed: false }
+    if (same && !skipChanged && !chartChanged) return { ok: true, id, changed: false }
     const resetCheck = chatId !== ex.chat_id || bot !== ex.bot
     this.db
       .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
       .run(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), syms === undefined ? null : JSON.stringify(syms), follow, this.stamp(ex.updated), id)
+    if (skipChanged && sk?.ok) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(sk.value), id)
+    if (chartChanged) this.db.prepare('UPDATE tg_chats SET chart = ? WHERE id = ?').run(ch ? 1 : 0, id)
     this.changed()
     return { ok: true, id, changed: true }
   }
@@ -612,7 +742,7 @@ export class TgService {
     if (this.meta('tg_target') !== target) {
       this.setMeta('tg_rev', '0')
       const d = this.doc()
-      if (d.bots.length + d.chats.length > 0) this.setMeta('tg_dirty', '1')
+      if (d.bots.length + d.chats.length + zlPartSize(d.zl) > 0 || d.pf || d.vs) this.setMeta('tg_dirty', '1')
     }
     const dirty = this.meta('tg_dirty') === '1'
     const rev = Number(this.meta('tg_rev') ?? '0')
@@ -639,7 +769,10 @@ export class TgService {
         // Trong lúc chờ Worker người dùng có thể vừa sửa tiếp: gộp phần sửa mới vào bản Worker trả về, phần đó còn chờ gửi.
         const local = this.doc()
         const merged = mergeTgDocs(remote, local, this.now)
-        const stillDirty = !sameTgDoc(merged, remote, this.now) && !sameTgDoc(local, sent, this.now)
+        // Worker đời cũ không biết Zalo (không trả `zl`): bỏ phần Zalo khi so, kẻo VPS tưởng còn sửa chưa gửi rồi gửi lặp mãi.
+        // Tương tự với ảnh tổng kết / cài đặt chung (0.1.7): Worker cũ không trả `pf` / `vs`.
+        const cmp = (d: TgDoc): TgDoc => ({ ...d, ...(remote.zl ? {} : { zl: undefined }), ...(remote.pf ? {} : { pf: undefined }), ...(remote.vs ? {} : { vs: undefined }) })
+        const stillDirty = !sameTgDoc(cmp(merged), remote, this.now) && !sameTgDoc(cmp(local), cmp(sent), this.now)
         this.replaceDoc(stillDirty ? merged : remote)
         this.setMeta('tg_rev', String(newRev))
         this.setMeta('tg_dirty', stillDirty ? '1' : '0')
@@ -691,12 +824,18 @@ export class TgService {
         this.db
           .prepare('INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
           .run(c.id, c.name, c.chat_id, c.bot, c.reply_prev ? 1 : 0, c.enabled ? 1 : 0, c.need_entry === false ? 0 : 1, c.updated, c.tpl === undefined ? null : JSON.stringify(c.tpl), c.syms === undefined ? null : JSON.stringify(c.syms), c.follow ?? null)
+        if (c.skip !== undefined) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(c.skip), c.id)
+        if (c.chart === true) this.db.prepare('UPDATE tg_chats SET chart = 1 WHERE id = ?').run(c.id)
       } else {
         // Worker bản cũ không gửi `tpl`: giữ mẫu đang có trên VPS.
         if (c.tpl !== undefined) this.db.prepare('UPDATE tg_chats SET tpl_json = ? WHERE id = ?').run(JSON.stringify(c.tpl), c.id)
         // Worker bản cũ không gửi `syms`: giữ danh sách symbol đang có trên VPS.
         if (c.syms !== undefined) this.db.prepare('UPDATE tg_chats SET syms_json = ? WHERE id = ?').run(JSON.stringify(c.syms), c.id)
         if (c.follow !== undefined) this.db.prepare('UPDATE tg_chats SET follow_url = ? WHERE id = ?').run(c.follow, c.id)
+        // Worker bản cũ không gửi `skip`: giữ danh sách loại tin bỏ qua đang có trên VPS.
+        if (c.skip !== undefined) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(c.skip), c.id)
+        // Worker bản cũ không gửi `chart`: giữ công tắc ảnh chart đang có trên VPS.
+        if (c.chart !== undefined) this.db.prepare('UPDATE tg_chats SET chart = ? WHERE id = ?').run(c.chart ? 1 : 0, c.id)
         const reset = ex.chat_id !== c.chat_id || ex.bot !== c.bot || ex.deleted === 1
         this.db
           .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
@@ -708,6 +847,11 @@ export class TgService {
     for (const r of this.db.prepare('SELECT id FROM tg_bots').all() as { id: string }[]) if (!keepBots.has(r.id)) this.db.prepare('DELETE FROM tg_bots WHERE id = ?').run(r.id)
     // Từ khóa: Worker bản cũ không gửi `fmt` thì giữ bản trên VPS.
     if (doc.fmt) this.setMeta('tg_fmt', JSON.stringify(doc.fmt))
+    // Zalo: Worker bản cũ không gửi `zl` thì giữ cấu hình Zalo trên VPS.
+    if (doc.zl) this.zalo.write(doc.zl)
+    // Ảnh tổng kết + cài đặt chung (0.1.7): Worker bản cũ không gửi thì giữ bản trên VPS.
+    if (doc.pf) this.writePf(doc.pf)
+    if (doc.vs) this.writeVs(doc.vs)
   }
 
   // ------------------------------------------------------------------ HTTP

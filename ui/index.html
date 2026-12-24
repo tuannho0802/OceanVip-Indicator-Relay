@@ -7,6 +7,9 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🌊%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/telegram.css">
+<link rel="stylesheet" href="/zalo.css">
+<link rel="stylesheet" href="/fx.css">
+<link rel="stylesheet" href="/chart.css">
 </head>
 <body>
 <header>
@@ -54,6 +57,7 @@
       <a href="#setup" data-goto="adv">Nâng cao</a>
       <a href="#setup" data-goto="secMt5">Việc trong MT5</a>
       <a href="#setup" data-goto="tgCard">Telegram</a>
+      <a href="#setup" data-goto="zlCard">Zalo</a>
       <a href="#setup" data-goto="pfCard">Ảnh tổng kết</a>
       <a href="#setup" data-goto="updCard">Cập nhật</a>
     </nav>
@@ -78,6 +82,7 @@
 
     <details class="card" id="adv">
       <summary>Nâng cao (không bắt buộc)</summary>
+      <p class="hint">Tài khoản MT5 ở mục 2, ánh xạ symbol, khung giờ và số ngày tự xóa sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>): hai bên tự cập nhật cho nhau. Cổng Gateway và mã kết nối chỉ sửa ở đây.</p>
       <label for="fMap">Đổi tên symbol cho khớp sàn của bạn</label>
       <input id="fMap" type="text" autocomplete="off" spellcheck="false" placeholder="ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm">
       <p class="hint">Dạng TRADINGVIEW=SÀN, cách nhau bằng dấu phẩy. Để trống = giữ nguyên tên symbol.</p>
@@ -162,9 +167,58 @@
       <div class="msg sm" id="hcMsg" role="status" aria-live="polite"></div>
     </section>
 
+    <section class="card tg zl" id="zlCard">
+      <h2>5 · Zalo: bot và nhóm nhận tín hiệu</h2>
+      <p class="hint">Gửi tín hiệu vào nhóm Zalo song song với Telegram: cùng nội dung, cùng từ khóa và "Tên cuối tin" ở mục 4. Lưu token bot Zalo và ID nhóm một lần, đặt tên để dễ nhận ra, rồi chọn bot cho từng nhóm. Một bot dùng cho nhiều nhóm, mỗi nhóm chỉ một bot.</p>
+      <ul class="zl-diff">
+        <li><b>Chỉ nhóm Zalo.</b> Zalo Bot không đăng được vào Cộng đồng hay kênh như Telegram.</li>
+        <li><b>Không trả lời vào tin cũ.</b> Thay vào đó tin 30%, TP, SL mở đầu bằng một dòng nhắc lại lệnh Entry (công tắc "Trích tin Entry").</li>
+        <li><b>Tin tối đa 2000 ký tự</b>, in đậm, nghiêng, gạch chân, gạch ngang (không có chữ dạng mã).</li>
+        <li><b>Mỗi tin gửi đi trừ vào hạn mức tin hàng tháng của bot</b>, kể cả tin thử. Nút <b>Kiểm tra</b> và <b>Lấy ID nhóm</b> không gửi tin nào.</li>
+      </ul>
+      <details class="zl-guide" id="zlGuide">
+        <summary>Hướng dẫn cấu hình từng bước</summary>
+        <ol class="steps zl-steps">
+          <li><b>Tạo bot và lấy token.</b> Trong ứng dụng Zalo, tìm Official Account <b>Zalo Bot Manager</b>, mở menu chat và chọn <b>Tạo bot</b>. Tên bot phải bắt đầu bằng chữ <b>Bot</b> (ví dụ <i>Bot Ocean VIP</i>). Zalo gửi <b>token</b> cho bạn qua tin nhắn, dạng <code>1234567890:AbCdEf…</code>. Token không hết hạn trừ khi bạn tự đặt lại, nên giữ kín như mật khẩu.</li>
+          <li><b>Lưu bot ở đây.</b> Đặt tên, dán token vào ô bên dưới, bấm <b>Lưu bot</b> rồi <b>Kiểm tra</b>. Kiểm tra báo "chưa cho vào nhóm" thì vào trang quản lý bot (Zalo Bot Creator) bật quyền cho bot tham gia nhóm. Tính năng nhóm của Zalo Bot đang thử nghiệm (Beta) và Zalo có thể giới hạn số nhóm theo gói của bot.</li>
+          <li><b>Không đặt webhook cho bot này.</b> Ocean Relay chỉ gửi tin, không cần webhook. Nếu bot đã đặt webhook cho việc khác thì nút "Lấy ID nhóm" không chạy được (Zalo không cho đọc tin khi có webhook): tự nhập ID nhóm hoặc dùng một bot riêng.</li>
+          <li><b>Thêm bot vào nhóm.</b> Trong nhóm Zalo: <b>Thêm thành viên</b> → tìm tên bot → thêm. Sau đó gõ trong nhóm <code>@Tên bot id</code> (phải có @nhắc tên bot, vì Zalo chỉ báo cho bot những tin có nhắc tên nó).</li>
+          <li><b>Lấy ID nhóm.</b> Bấm <b>Lấy ID nhóm</b> ở dòng bot: các nhóm vừa nhắc bot hiện ra, bấm <b>Dùng ID này</b>. Zalo không cho bot biết tên nhóm, nên bạn tự đặt tên rồi bấm <b>Thêm nhóm</b>.</li>
+          <li><b>Gửi thử.</b> Bấm <b>Gửi thử</b> ở dòng nhóm, mở nhóm Zalo xem đã có tin chưa. Zalo không có cách kiểm tra bot còn ở trong nhóm mà không gửi tin, nên Gửi thử là cách chắc chắn nhất.</li>
+        </ol>
+      </details>
+      <p class="hint" id="zlSync" role="status" aria-live="polite"></p>
+      <h3 class="tg-h">Bot Zalo</h3>
+      <div id="zlBots"></div>
+      <form class="tg-add" id="zlBotForm" autocomplete="off">
+        <input id="zlBotName" type="text" maxlength="60" spellcheck="false" placeholder="Tên bot (ví dụ: Bot Ocean VIP)" aria-label="Tên bot Zalo">
+        <span class="tg-slot" id="zlBotTokenSlot"></span>
+        <button class="btn primary sm" type="submit">Lưu bot</button>
+      </form>
+      <h3 class="tg-h">Nhóm Zalo</h3>
+      <div id="zlGroups"></div>
+      <form class="tg-add zl-add" id="zlGroupForm" autocomplete="off">
+        <input id="zlGroupName" type="text" maxlength="60" spellcheck="false" placeholder="Tên nhóm (ví dụ: Nhóm VIP XAUUSD)" aria-label="Tên nhóm Zalo">
+        <input id="zlGroupId" type="text" maxlength="64" spellcheck="false" placeholder="ID nhóm (bấm Lấy ID nhóm ở bot)" aria-label="ID nhóm Zalo">
+        <select id="zlGroupBot" aria-label="Bot của nhóm Zalo"></select>
+        <div class="zl-add-opts">
+          <label class="tg-inl" title="Zalo không trả lời vào tin cũ được: tin 30%, TP, SL mở đầu bằng một dòng nhắc lại lệnh Entry"><input id="zlGroupQuote" type="checkbox" checked> Trích tin Entry</label>
+          <label class="tg-inl" title="Tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó"><input id="zlGroupNeedEntry" type="checkbox" checked> Cần tin Entry làm mốc</label>
+          <label class="tg-inl" title="Nhận ảnh tổng kết lợi nhuận (cài ở mục Ảnh tổng kết lợi nhuận)"><input id="zlGroupCard" type="checkbox" checked> Nhận ảnh tổng kết</label>
+        </div>
+        <div class="zl-add-opts">
+          <label class="tg-inl" for="zlGroupSyms">Symbol gửi</label>
+          <input id="zlGroupSyms" type="text" maxlength="400" spellcheck="false" value="XAUUSD" placeholder="Để trống = mọi symbol" title="Cách nhau bằng dấu phẩy, ví dụ XAUUSD,USDJPY. Để trống = gửi mọi symbol." aria-label="Symbol gửi Zalo">
+          <button class="btn primary sm" type="submit">Thêm nhóm</button>
+        </div>
+      </form>
+      <p class="hint"><b>Symbol gửi Zalo</b>: mỗi nhóm chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định <b>XAUUSD</b>; gõ thêm cách nhau bằng dấu phẩy; để trống = mọi symbol. Sửa ở đây hay ở Worker (tab Zalo) đều được.</p>
+      <div class="msg sm" id="zlMsg" role="status" aria-live="polite"></div>
+    </section>
+
     <section class="card tg" id="pfCard">
       <h2>Ảnh tổng kết lợi nhuận</h2>
-      <p class="hint pf-intro">Chọn một tài khoản trên VPS làm mốc. Bot gửi ảnh kết quả các lệnh đã đóng vào nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ, vào 00:00, 06:00, 12:00, 18:00) và ngay khi lãi trong X giờ gần nhất đạt mốc (mặc định 1% tài khoản trong 12 giờ). Cần EA MT5 0.9.0 / MT4 0.8.0 trở lên (EA báo lịch sử lệnh đã đóng). Nút <b>Xem trước</b> không gửi gì.</p>
+      <p class="hint pf-intro">Chọn một tài khoản trên VPS làm mốc. Bot gửi ảnh kết quả các lệnh đã đóng vào nhóm bạn chọn: định kỳ (mặc định mỗi 6 giờ, vào 00:00, 06:00, 12:00, 18:00) và ngay khi lãi trong X giờ gần nhất đạt mốc (mặc định 1% tài khoản trong 12 giờ). Cần EA MT5 0.9.0 / MT4 0.8.0 trở lên (EA báo lịch sử lệnh đã đóng). Nút <b>Xem trước</b> không gửi gì. Sửa ở đây hay ở trang Worker (tab <b>Ảnh tổng kết</b>) đều được, hai bên tự cập nhật cho nhau.</p>
       <div id="pfBody"></div>
       <div class="msg sm" id="pfMsg" role="status" aria-live="polite"></div>
     </section>
@@ -196,7 +250,9 @@
 <script src="/fx.js"></script>
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
+<script src="/chart.js"></script>
 <script src="/telegram.js"></script>
+<script src="/zalo.js"></script>
 <script src="/profit.js"></script>
 <script src="/health.js"></script>
 <script src="/update.js"></script>

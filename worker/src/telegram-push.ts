@@ -13,13 +13,13 @@ import {
   type TgRoute,
   backoffSec,
   prepareSignal,
+  routeSend,
   sanitizeTgItems,
-  sendPayload,
   symbolAllowed,
   tgEligible,
-  tgSend,
 } from '../../src/shared/telegram-push'
 import { formatSignal } from '../../src/shared/tg-format'
+import { TG_SKIP_KIND, signalSkipped } from '../../src/shared/msg-skip'
 import type { Env } from './handler'
 import { json } from './http'
 
@@ -62,6 +62,7 @@ type DRow = {
   created: number
   /** 1 = tin cập nhật chỉ gửi khi nhóm đã có tin Entry của cùng lệnh (công tắc của nhóm lúc nhận alert). */
   anchor: number
+  error?: string | null
 }
 
 /** `grp` của Worker = `<servers.id>:<mã chat của phần quản lý>` để tra lại đúng nhóm (token, công tắc trả lời) lúc gửi. */
@@ -101,10 +102,13 @@ export async function planTelegram(env: Env, r: TgResolver, sid: number, raw: st
         const dup = await env.DB.prepare('SELECT 1 AS x FROM tg_deliveries WHERE chat = ? AND dkey = ? AND created >= ? AND sid <> ? LIMIT 1').bind(rt.chat, prep.dedupe, now - TG_DEDUPE_SEC, sid).first()
         if (dup) continue
       }
+      // Nhóm tắt loại tin này (msg-skip): vẫn tạo lượt giao nhưng ở trạng thái `skipped` ngay từ đầu. Worker là bên quyết duy nhất khi có
+      // lượt giao: VPS xin giữ chỗ thì nhận `skipped` (không tự gửi một mình như khi Worker không biết nhóm), dự phòng cũng không gửi.
+      const skip = signalSkipped(rt, raw, prep.parsed)
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, holder, lease_until, tries, next_at, created, updated, anchor) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, 0, 0, ?, ?, ?)",
+        'INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, error, holder, lease_until, tries, next_at, created, updated, anchor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?, ?)',
       )
-        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, now, now, prep.parsed.kind === 'update' && rt.needEntry !== false ? 1 : 0)
+        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, skip ? 'skipped' : 'pending', skip ? TG_SKIP_KIND : null, now, now, prep.parsed.kind === 'update' && rt.needEntry !== false ? 1 : 0)
         .run()
       n++
     }
@@ -281,7 +285,8 @@ export async function claimForVps(env: Env, server: string, body: unknown, now: 
       continue
     }
     if (row.state !== 'pending') {
-      results.push({ ...base, grant: false, state: row.state, ...(row.message_id ? { message_id: row.message_id } : {}) })
+      // `reason`: lý do bỏ (no_entry / skip_kind) để VPS ghi đúng và hiện đúng trên giao diện.
+      results.push({ ...base, grant: false, state: row.state, ...(row.message_id ? { message_id: row.message_id } : {}), ...(row.state === 'skipped' && row.error ? { reason: row.error } : {}) })
       continue
     }
     if (row.next_at > now || (await olderPending(env, row.chat, row.sid, now))) {
@@ -393,7 +398,7 @@ async function sendOne(env: Env, r: TgResolver, fetchFn: typeof fetch, row: DRow
   }
   const replyTo = route.reply && row.kind === 'update' ? anchor.reply : null
   let chat = row.chat
-  let out: TgOutcome = await tgSend(fetchFn, route.token, sendPayload({ chat, thread: route.thread }, text, replyTo))
+  let out: TgOutcome = await routeSend(fetchFn, route, chat, text, row.raw, prep.parsed, replyTo)
   if (out.kind === 'migrate') {
     const newChat = out.chat
     try {
@@ -403,7 +408,7 @@ async function sendOne(env: Env, r: TgResolver, fetchFn: typeof fetch, row: DRow
     }
     await moveChat(env, chat, newChat)
     chat = newChat
-    out = await tgSend(fetchFn, route.token, sendPayload({ chat, thread: route.thread }, text, replyTo))
+    out = await routeSend(fetchFn, route, chat, text, row.raw, prep.parsed, replyTo)
   }
   if (out.kind === 'ok') {
     await recordSent(env, row.sid, chat, 'worker', out.messageId, row.kind, row.pkey, row.pbase, now)

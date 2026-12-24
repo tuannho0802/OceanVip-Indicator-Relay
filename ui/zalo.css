@@ -1,0 +1,30 @@
+/* Mục Zalo trong trang Cài đặt (ui/zalo.js). Dùng chung khung .tg-* của mục Telegram; hiệu ứng ở ui/fx.js (+ fx.css của ui-motion). */
+.zl-diff{margin:6px 0 10px;padding:0 0 0 18px;font-size:12.5px;color:var(--muted);line-height:1.5}
+.zl-diff b{color:var(--text)}
+.zl-guide{border:1px solid var(--line);border-radius:12px;background:var(--panel2,var(--bg));margin:0 0 10px}
+.zl-guide>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:10px 14px;font-weight:700;user-select:none;border-radius:12px;transition:background-color .15s}
+.zl-guide>summary::-webkit-details-marker{display:none}
+.zl-guide>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg);transition:transform .2s;flex:none}
+.zl-guide[open]>summary::before{transform:rotate(45deg)}
+.zl-guide>summary:hover{background:var(--soft,rgba(127,127,127,.08))}
+.zl-steps{margin:0;padding:2px 14px 12px 34px;font-size:13px;line-height:1.55}
+.zl-steps li{margin:4px 0}
+.zl-found{margin-top:4px}
+.zl-found-list{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+.zl-found-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px dashed var(--line);border-radius:8px;padding:5px 8px}
+.zl-found-row .hint{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.zl-pill{font-size:11px;padding:1px 7px;border-radius:7px;border:1px solid var(--line);color:var(--muted);flex:none}
+.zl-pill.g{color:var(--buy);border-color:var(--buy)}
+.zl-check:empty,.zl-found:empty{display:none}
+@media(max-width:640px){
+  .zl .tg-row .tg-top>select{flex:1 1 100%}
+  .zl-found-row .hint{flex:1 1 100%}
+  .zl-steps{padding-left:28px}
+}
+.zl .tg-inl{white-space:nowrap;flex:none}
+.zl-acts{display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.zl-bar{margin-top:6px}
+.zl-add input[type=text]{flex:1 1 180px}
+.zl-add select{flex:1 1 160px}
+.zl-add-opts{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;flex:1 1 100%}
+.zl-add-opts input[type=text]{flex:1 1 200px}
