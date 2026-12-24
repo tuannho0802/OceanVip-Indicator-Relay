@@ -141,7 +141,7 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
   async function setup(chartOn: boolean, chartWaitMs?: number) {
     const tg = fakeTg()
     const svgs: string[] = []
-    app = createApp(baseCfg({ syncKey: SYNC_KEY }), { log: quiet, chartWaitMs, telegramFetch: tg.fetchFn, renderPng: async (svg) => (svgs.push(svg), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])) })
+    app = createApp(baseCfg({ syncKey: SYNC_KEY }), { log: quiet, chartWaitMs, chartRetryGapMs: 20, telegramFetch: tg.fetchFn, renderPng: async (svg) => (svgs.push(svg), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])) })
     await new Promise<void>((r) => app?.server.listen(0, '127.0.0.1', () => r()))
     const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     const bot = app.telegram.createBot({ name: 'A', token: TOKEN })
@@ -194,7 +194,7 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
     expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage'])
   })
 
-  it('không có EA nào trả nến: tin chữ không chờ, ảnh vẫn gửi (không có nến)', async () => {
+  it('không có EA nào trả nến: tin chữ không chờ; KHÔNG gửi ảnh (0.1.9: không có nến đúng giờ thì bỏ ảnh), ghi lý do', async () => {
     // Thời gian chờ nến rất ngắn (thay cho 6 giây thật).
     const { tg, svgs, push } = await setup(true, 30)
     const a = app as App
@@ -206,11 +206,11 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
     await push.tick()
     expect(Date.now() - t0).toBeLessThan(1000)
     expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage'])
-    await img
+    expect((await img)?.png).toBeNull()
     await a.chart.tick()
-    await vi.waitFor(() => expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage', 'sendPhoto']))
-    expect(svgs.at(-1)).toContain('No candle data from the EA yet')
-    await vi.waitFor(() => expect(a.chart.statusFor([sid])[0]).toMatchObject({ state: 'sent', candles: 0 }))
+    await vi.waitFor(() => expect(a.chart.statusFor([sid])[0]).toMatchObject({ state: 'skipped', candles: 0, error: 'no_fresh_bars:no_bars' }))
+    expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage'])
+    expect(svgs).toHaveLength(0)
   })
 
   it('xem trước: bản cài chỉ từ chính VPS; Worker phải ký HMAC', async () => {

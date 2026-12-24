@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { type Bar, CHART_BARS, aggregateBars, bareSymbol, cleanBars, tfMinutes } from '../../shared/chart'
+import { type Bar, type BarsMeta, CHART_BARS, aggregateBars, bareSymbol, barsMetaOf, cleanBars, tfMinutes } from '../../shared/chart'
 
 /**
  * Xin nến của EA để vẽ ảnh chart (bản 0.1.7, chart-capture). Đường đi (docs/PROTOCOL.md, "Nến cho ảnh chart"):
@@ -18,7 +18,20 @@ const RESEND_SEC = 3
 const KEEP_SEC = 3 * 86400
 
 export type BarsReq = { id: number; symbol: string; tf: string; n: number }
-export type BarsResult = { bars: Bar[]; tfMin: number; tid: string; at: number }
+export type BarsResult = {
+  bars: Bar[]
+  tfMin: number
+  tid: string
+  /** Giờ VPS lúc Server nhận (giây). */
+  at: number
+  /** 0.1.9: khung EA thật sự gửi (phút) và giờ mở nến cuối EA gửi (trước khi gộp), để kiểm nến đúng giờ. Vắng = nến đã lưu (đã kiểm). */
+  srcMin?: number
+  srcLast?: number
+  /** Nến đã lưu: giờ tín hiệu theo đồng hồ của nến (đã bù lệch đồng hồ VPS − sàn). */
+  sigAt?: number
+  /** Thông tin `@` của EA mới (vắng = EA đời cũ). */
+  meta?: BarsMeta
+}
 
 type Pending = BarsReq & {
   created: number
@@ -46,6 +59,8 @@ CREATE TABLE IF NOT EXISTS chart_bars_tf (
   at INTEGER NOT NULL,
   PRIMARY KEY (signal_id, tf_min)
 );`
+/** 0.1.9: giờ tín hiệu theo đồng hồ của nến (bảng có từ 0.1.8 nên thêm cột, có rồi thì bỏ qua). */
+const ADD_SIG_AT = 'ALTER TABLE chart_bars_tf ADD COLUMN sig_at INTEGER'
 
 export class ChartBars {
   private seq: number
@@ -64,6 +79,11 @@ export class ChartBars {
     },
   ) {
     o.db.exec(SCHEMA)
+    try {
+      o.db.exec(ADD_SIG_AT)
+    } catch {
+      /* cột đã có */
+    }
     // id mới sau mỗi lần chạy lại (EA nhớ vài id đã trả và bỏ qua yêu cầu lặp id).
     this.seq = (Date.now() % 1_000_000_000) * 10
   }
@@ -141,7 +161,7 @@ export class ChartBars {
   /** Nhận `bars` Gateway chuyển lên. Trả true nếu câu trả lời được dùng. */
   accept(tid: string, raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false
-    const b = raw as { id?: unknown; tf_min?: unknown; items?: unknown; error?: unknown }
+    const b = raw as { id?: unknown; tf_min?: unknown; items?: unknown; error?: unknown; meta?: unknown }
     if (!Number.isSafeInteger(b.id)) return false
     const p = this.pending.get(b.id as number)
     if (!p || p.done) return false
@@ -155,7 +175,16 @@ export class ChartBars {
     const bars = cleanBars(b.items)
     if (!Number.isInteger(srcMin) || srcMin <= 0 || bars.length === 0) return false
     const agg = want !== null && want > srcMin && want % srcMin === 0 ? aggregateBars(bars, srcMin, want) : bars
-    const res: BarsResult = { bars: agg.slice(-Math.max(p.n, 1)), tfMin: want !== null && want % srcMin === 0 ? want : srcMin, tid, at: this.now }
+    const meta = barsMetaOf(b.meta)
+    const res: BarsResult = {
+      bars: agg.slice(-Math.max(p.n, 1)),
+      tfMin: want !== null && want % srcMin === 0 ? want : srcMin,
+      tid,
+      at: this.now,
+      srcMin,
+      srcLast: (bars[bars.length - 1] as Bar).t,
+      ...(meta ? { meta } : {}),
+    }
     p.done = true
     this.answered++
     this.cache.set(this.key(p.symbol, p.tf), res)
@@ -166,10 +195,10 @@ export class ChartBars {
   }
 
   /** Lưu nến dùng cho ảnh của một tín hiệu theo khung (nút xem trước vẽ lại đúng ảnh). */
-  remember(signalId: number, r: BarsResult): void {
+  remember(signalId: number, r: BarsResult, sigAt?: number): void {
     this.o.db
-      .prepare('INSERT OR REPLACE INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at) VALUES (?,?,?,?,?)')
-      .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now)
+      .prepare('INSERT OR REPLACE INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at, sig_at) VALUES (?,?,?,?,?,?)')
+      .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now, sigAt ?? null)
     this.o.db.prepare('DELETE FROM chart_bars_tf WHERE at < ?').run(this.now - KEEP_SEC)
     this.o.db.prepare('DELETE FROM chart_bars WHERE at < ?').run(this.now - KEEP_SEC)
   }
@@ -181,16 +210,16 @@ export class ChartBars {
   stored(signalId: number, tf?: string): BarsResult | null {
     const want = tf === undefined ? null : tfMinutes(tf)
     if (tf !== undefined && want === null) return null
-    type R = { tf_min: number; bars_json: string; src: string | null; at: number }
-    const q = (table: string) =>
+    type R = { tf_min: number; bars_json: string; src: string | null; at: number; sig_at?: number | null }
+    const q = (table: string, cols: string) =>
       (want === null
-        ? this.o.db.prepare(`SELECT tf_min, bars_json, src, at FROM ${table} WHERE signal_id = ? ORDER BY at DESC LIMIT 1`).get(signalId)
-        : this.o.db.prepare(`SELECT tf_min, bars_json, src, at FROM ${table} WHERE signal_id = ? AND tf_min = ?`).get(signalId, want)) as R | undefined
-    const r = q('chart_bars_tf') ?? q('chart_bars')
+        ? this.o.db.prepare(`SELECT ${cols} FROM ${table} WHERE signal_id = ? ORDER BY at DESC LIMIT 1`).get(signalId)
+        : this.o.db.prepare(`SELECT ${cols} FROM ${table} WHERE signal_id = ? AND tf_min = ?`).get(signalId, want)) as R | undefined
+    const r = q('chart_bars_tf', 'tf_min, bars_json, src, at, sig_at') ?? q('chart_bars', 'tf_min, bars_json, src, at')
     if (!r) return null
     try {
       const bars = cleanBars(JSON.parse(r.bars_json))
-      return bars.length > 0 ? { bars, tfMin: r.tf_min, tid: r.src ?? '', at: r.at } : null
+      return bars.length > 0 ? { bars, tfMin: r.tf_min, tid: r.src ?? '', at: r.at, ...(typeof r.sig_at === 'number' ? { sigAt: r.sig_at } : {}) } : null
     } catch {
       return null
     }

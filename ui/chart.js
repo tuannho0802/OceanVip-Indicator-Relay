@@ -24,7 +24,7 @@
     if(i.sample)return 'Chưa có tín hiệu Entry nào: ảnh dùng tín hiệu mẫu (BUY XAUUSD M3), không có nến.';
     const side=String(i.side||'').toUpperCase();
     const tf=i.chart_tf&&i.chart_tf!==String(i.tf||'').toUpperCase()?(i.tf||'')+' · nến '+i.chart_tf:(i.tf||'');
-    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+' · '+(i.candles?'có nến từ EA':'chưa có nến (EA chưa gửi hoặc EA cũ chưa hỗ trợ: cần EA MT5 0.10.0 / MT4 0.9.0)');
+    return 'Tín hiệu Entry gần nhất #'+i.signal+': '+side+' '+(i.symbol||'')+' '+tf+' · '+(i.candles?'có nến từ EA, đã kiểm đúng giờ Entry':'không có nến đúng giờ, ảnh thật sẽ KHÔNG gửi: '+({no_bars:'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)',not_synced:'lịch sử nến trên terminal chưa cập nhật',no_ticks:'symbol không có giá mới (sàn đóng?)',stale:'nến của EA dừng trước giờ Entry',future:'giờ nến lệch giờ sàn/đồng hồ VPS',old_snapshot:'nến lấy trước giờ Entry',too_few:'quá ít nến trước Entry',price_far:'giá nến không khớp giá Entry'}[i.reason]||'EA chưa gửi nến (cần EA MT5 0.11.0 / MT4 0.10.0)'));
   }
   function styleText(s){return [s.theme==='light'?'Nền sáng':'Nền tối',s.labels==='long_short'?'LONG/SHORT':'BUY/SELL',s.tf==='entry'?'nến theo khung Entry':'nến '+s.tf].join(' · ')}
   function select(opts,val,label){const s=el('select','oc-sel');s.setAttribute('aria-label',label);for(const [v,t] of opts){const o=el('option','',t);o.value=v;if(v===val)o.selected=true;s.append(o)}return s}

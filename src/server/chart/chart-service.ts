@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import { type Bar, CHART_BARS_WAIT_MS, CHART_MAX_AGE_SEC, bareSymbol, barsReachSignal, tfMinutes } from '../../shared/chart'
+import { type Bar, CHART_BARS_WAIT_MS, CHART_MAX_AGE_SEC, FRESH_REASON_TEXT, type FreshReason, type FreshVerdict, bareSymbol, checkChartBars } from '../../shared/chart'
 import { type ChartStyle, chartStyleKey, chartStyleOf, chartTfFor, parseChartStyleInput, sideText } from '../../shared/chart-style'
 import { SKEW_SEC, safeEqual, signBody } from '../../shared/hmac'
 import { type EntrySignal, parseAlert } from '../../shared/parse'
@@ -12,8 +12,26 @@ import { svgToPng } from '../png'
 import type { BarsResult, ChartBars } from './bars'
 import { type ChartSignal, decimalsOf, positionChartSvg } from './position-chart'
 
-/** Giờ:phút theo múi giờ (phút lệch UTC). */
-const fmtClock = (t: number, tz: number): string => new Date((t + tz * 60) * 1000).toISOString().slice(11, 16)
+/** Số lần xin nến tối đa cho một ảnh (lần đầu + xin lại) trước khi bỏ ảnh. */
+export const CHART_FRESH_TRIES = 4
+/** Nghỉ giữa hai lần xin lại (ms): MT4 cần vài giây tải lịch sử symbol/khung chưa mở chart. */
+export const CHART_RETRY_GAP_MS = 3000
+/** Tổng thời gian tối đa (ms) để có nến đúng giờ; quá thì bỏ ảnh (tin chữ Entry đã gửi từ trước, không bị ảnh hưởng). */
+export const CHART_FRESH_BUDGET_MS = 30_000
+/** Lý do đáng xin lại (lịch sử đang tải); các lý do khác xin lại cũng không khác. */
+const RETRY_REASONS = new Set<FreshReason>(['no_bars', 'not_synced', 'stale', 'old_snapshot'])
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0, ms)).unref?.())
+/** Chú thích tiếng Anh trên ảnh xem trước khi không có nến đúng giờ. */
+const REASON_EN: Record<FreshReason, string> = {
+  no_bars: 'no candles from the EA',
+  not_synced: 'terminal history not updated',
+  no_ticks: 'no recent prices for the symbol',
+  stale: 'EA candles stop before the Entry time',
+  future: 'candle times do not match the clock',
+  old_snapshot: 'candles taken before the Entry',
+  too_few: 'too few candles before the Entry',
+  price_far: 'candle prices do not match the Entry',
+}
 
 /**
  * Ảnh chart vị thế gửi kèm tin Entry (bản 0.1.7, chart-capture). Chỉ chạy trên VPS (đường chính); Worker dự phòng chỉ gửi chữ.
@@ -48,10 +66,17 @@ export type ChartServiceOptions = {
   waitMs?: number
   /** Kiểu ảnh đã lưu của một nhóm (kể cả nhóm đang tắt / chưa gán bot), cho nút xem trước. */
   styleOf?: (group: string) => ChartStyle | undefined
+  /** Nghỉ giữa các lần xin lại nến (ms) và tổng thời gian tối đa (ms); test rút ngắn. */
+  retryGapMs?: number
+  freshBudgetMs?: number
 }
 
+/** Nến đã kiểm đúng giờ (ok) hoặc lý do không vẽ nến. */
+type BarsPick = { ok: true; bars: Bar[]; at: number } | { ok: false; reason: FreshReason; detail: string }
+
 type Row = { signal_id: number; chat: string; grp: string; reply_to: number | null; state: string; tries: number; next_at: number; created: number }
-type Img = { png: Uint8Array; candles: boolean; at: number; tf: string }
+/** png null = KHÔNG gửi ảnh (không có nến đúng giờ Entry): `skip` là lý do. Ảnh có png luôn có nến đã kiểm. */
+type Img = { png: Uint8Array | null; candles: boolean; at: number; tf: string; skip?: FreshReason; detail?: string }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS chart_outbox (
@@ -59,11 +84,11 @@ CREATE TABLE IF NOT EXISTS chart_outbox (
   chat TEXT NOT NULL,                    -- chat_id Telegram / 'zl:<id>' Zalo thật đã nhận tin Entry
   grp TEXT NOT NULL,                     -- mã nhóm của phần quản lý
   reply_to INTEGER,                      -- message_id tin Entry (Telegram trả lời vào đó)
-  state TEXT NOT NULL DEFAULT 'pending', -- pending | sent | failed | expired | unknown
+  state TEXT NOT NULL DEFAULT 'pending', -- pending | sent | failed | expired | unknown | skipped (0.1.9: không có nến đúng giờ)
   tries INTEGER NOT NULL DEFAULT 0,
   next_at INTEGER NOT NULL DEFAULT 0,
   message_id INTEGER,
-  candles INTEGER,                       -- 1 = ảnh có nến, 0 = chưa có nến (EA chưa gửi)
+  candles INTEGER,                       -- 1 = ảnh có nến (0.1.9: ảnh gửi đi luôn có nến đã kiểm đúng giờ)
   error TEXT,
   created INTEGER NOT NULL,              -- giờ nhận tín hiệu
   updated INTEGER NOT NULL,
@@ -179,9 +204,15 @@ export class ChartService {
       const s = this.signal(signalId)
       if (!s) return null
       const tf = chartTfFor(style, s.sig.tf)
-      const bars = await this.barsFor(signalId, s.sig, tf, waitMs)
-      const png = await this.draw(s.sig, bars, style, tf)
-      return { png, candles: bars !== null, at: this.now, tf }
+      const pick = await this.barsFor(signalId, s.sig, tf, waitMs)
+      if (!pick.ok) {
+        // Không chắc nến đúng giờ → KHÔNG gửi ảnh (ảnh sai còn tệ hơn thiếu ảnh). Tin chữ Entry đã đi từ trước.
+        this.lastError = `ảnh chart #${signalId}: bỏ ảnh, ${FRESH_REASON_TEXT[pick.reason]} (${pick.detail})`
+        this.o.log.warn(this.lastError)
+        return { png: null, candles: false, at: this.now, tf, skip: pick.reason, detail: pick.detail }
+      }
+      const png = await this.draw({ ...s.sig, at: pick.at }, pick.bars, style, tf)
+      return { png, candles: true, at: this.now, tf }
     } catch (e) {
       this.lastError = `ảnh chart #${signalId}: ${String((e as Error)?.message ?? e).slice(0, 160)}`
       this.o.log.warn(this.lastError)
@@ -192,46 +223,43 @@ export class ChartService {
   }
 
   /**
-   * Nến cho ảnh: khung `tf` (khung của tín hiệu, hoặc khung nhóm chọn), chỉ phần tới lúc vào lệnh.
-   * Nến phải "tới" lúc tín hiệu (barsReachSignal): bản nhớ đệm cũ không dùng; EA trả lịch sử cũ (terminal chưa đồng bộ) thì xin lại một lần.
-   * Vẫn cũ sau lần xin lại thì vẽ nến đó nhưng hộp vị thế đặt đúng giờ tín hiệu và ghi chú giờ nến cuối (không giả là nến mới).
+   * Nến cho ảnh (bản 0.1.9): khung `tf` (khung của tín hiệu, hoặc khung nhóm chọn), chỉ phần tới lúc vào lệnh, và CHỈ khi qua chốt chặn
+   * checkChartBars (nến tới đúng giờ Entry, lịch sử terminal đã cập nhật, giá khớp). Không qua thì xin lại (EA mới id mới, cách nhau
+   * CHART_RETRY_GAP_MS, tối đa CHART_FRESH_TRIES lần trong CHART_FRESH_BUDGET_MS); vẫn không qua thì trả lý do, ảnh bị bỏ.
+   * Không dùng nến nhớ đệm của lần xin trước. Nến đã qua chốt chặn được lưu theo tín hiệu (xem trước vẽ lại đúng ảnh đã gửi).
    */
-  private async barsFor(signalId: number, sig: ChartSignal, tf: string, waitMs: number): Promise<Bar[] | null> {
+  private async barsFor(signalId: number, sig: ChartSignal, tf: string, waitMs: number): Promise<BarsPick> {
     const stored = this.o.bars.stored(signalId, tf)
-    if (stored) return stored.bars
-    const tfMin = tfMinutes(tf) ?? 1
-    const upto = (r: BarsResult | null) => (r ? r.bars.filter((b) => b.t <= sig.at) : [])
-    let r = await this.o.bars.fetch(sig.symbol, tf, waitMs)
-    if (!r) {
-      // EA chậm: bản nhớ đệm chỉ dùng nếu nến của nó tới được lúc tín hiệu.
-      const c = this.o.bars.cached(sig.symbol, tf, 900)
-      if (c && barsReachSignal(upto(c), sig.at, tfMin)) r = c
-    }
-    if (r && !barsReachSignal(upto(r), sig.at, tfMin)) {
-      const last = r.bars[r.bars.length - 1]?.t ?? 0
-      this.o.log.warn(`ảnh chart #${signalId}: nến ${bareSymbol(sig.symbol)} ${tf} của EA dừng ở ${new Date(last * 1000).toISOString().slice(11, 16)} UTC, tín hiệu lúc ${new Date(sig.at * 1000).toISOString().slice(11, 16)} UTC (lịch sử terminal chưa đồng bộ?): xin lại`)
-      const again = await this.o.bars.fetch(sig.symbol, tf, waitMs)
-      if (again && (barsReachSignal(upto(again), sig.at, tfMin) || (again.bars[again.bars.length - 1]?.t ?? 0) > last)) r = again
-    }
-    if (!r) {
-      this.o.log.info(`ảnh chart #${signalId}: EA chưa gửi nến ${bareSymbol(sig.symbol)} ${tf} (vẽ ảnh không có nến)`)
-      return null
-    }
-    // Chỉ giữ nến tới lúc vào lệnh (nến sau đó có khi đến từ lần xin muộn hơn).
-    const kept = upto(r)
-    if (kept.length === 0) return null
-    if (!barsReachSignal(kept, sig.at, tfMin)) this.o.log.warn(`ảnh chart #${signalId}: vẫn chỉ có nến cũ, ảnh ghi rõ giờ nến cuối`)
-    else
-      try {
-        // Chỉ lưu nến tới đúng lúc tín hiệu (xem trước vẽ lại đúng ảnh); nến cũ thì lần sau xin lại.
-        this.o.bars.remember(signalId, { ...r, bars: kept })
-      } catch {
-        /* lưu cho xem trước lỗi không làm hỏng ảnh */
+    if (stored) return { ok: true, bars: stored.bars, at: stored.sigAt ?? sig.at }
+    const sym = bareSymbol(sig.symbol)
+    const deadline = Date.now() + (this.o.freshBudgetMs ?? CHART_FRESH_BUDGET_MS)
+    const gap = this.o.retryGapMs ?? CHART_RETRY_GAP_MS
+    let v: FreshVerdict = { ok: false, reason: 'no_bars', detail: 'chưa xin nến' }
+    for (let i = 1; i <= CHART_FRESH_TRIES; i++) {
+      const r = await this.o.bars.fetch(sig.symbol, tf, waitMs)
+      v = r
+        ? checkChartBars({ bars: r.bars, tfMin: r.tfMin, srcMin: r.srcMin ?? r.tfMin, srcLast: r.srcLast ?? (r.bars[r.bars.length - 1]?.t ?? 0), meta: r.meta, recvAt: r.at }, sig)
+        : { ok: false, reason: 'no_bars', detail: `không EA nào trả nến ${sym} ${tf} trong ${Math.round(waitMs / 1000)} giây (cần EA MT5 0.11.0 / MT4 0.10.0)` }
+      if (v.ok) {
+        if (Math.abs(v.clockErr) >= 60) this.o.log.warn(`ảnh chart #${signalId}: đồng hồ VPS lệch ${Math.round(v.clockErr / 60)} phút so với giờ sàn (đã bù khi đặt Entry lên nến; nên chỉnh giờ VPS)`)
+        try {
+          this.o.bars.remember(signalId, { ...(r as NonNullable<typeof r>), bars: v.kept }, v.at)
+        } catch {
+          /* lưu cho xem trước lỗi không làm hỏng ảnh */
+        }
+        if (i > 1) this.o.log.info(`ảnh chart #${signalId}: lần xin thứ ${i} có nến ${sym} ${tf} đúng giờ`)
+        return { ok: true, bars: v.kept, at: v.at }
       }
-    return kept
+      this.o.log.warn(`ảnh chart #${signalId}: lần ${i}/${CHART_FRESH_TRIES}: nến ${sym} ${tf} chưa dùng được, ${FRESH_REASON_TEXT[v.reason]} (${v.detail})${r ? ` [terminal ${r.tid}]` : ''}`)
+      if (!RETRY_REASONS.has(v.reason) || i === CHART_FRESH_TRIES || Date.now() + gap >= deadline) break
+      await sleep(gap)
+    }
+    const bad = v as Extract<FreshVerdict, { ok: false }>
+    return { ok: false, reason: bad.reason, detail: bad.detail }
   }
 
-  private async draw(sig: ChartSignal, bars: Bar[] | null, style?: ChartStyle, tf?: string): Promise<Uint8Array> {
+  /** `bars` null chỉ dùng cho ảnh XEM TRƯỚC (không bao giờ gửi đi): `why` ghi lý do không có nến. */
+  private async draw(sig: ChartSignal, bars: Bar[] | null, style?: ChartStyle, tf?: string, why?: FreshReason): Promise<Uint8Array> {
     const fmt = this.o.format()
     const chartTf = String(tf || sig.tf).toUpperCase()
     const svg = positionChartSvg(sig, bars, {
@@ -239,11 +267,7 @@ export class ChartService {
       brand: fmt?.brand || 'OCEAN VIP',
       style: chartStyleOf(style),
       chartTf,
-      note: !bars
-        ? 'No candle data from the EA yet · levels at the signal prices'
-        : barsReachSignal(bars, sig.at, tfMinutes(chartTf) ?? 1)
-          ? `Candles: MT4/MT5 broker feed · ${chartTf}`
-          : `Candles: MT4/MT5 broker feed · ${chartTf} · EA data ends ${fmtClock((bars[bars.length - 1] as Bar).t, fmt?.tz ?? 420)}`,
+      note: bars ? `Candles: MT4/MT5 broker feed · ${chartTf}` : `Preview only, not sent: ${why ? REASON_EN[why] : 'no candle data from the EA yet'}`,
     })
     return (this.o.render ?? svgToPng)(svg)
   }
@@ -295,17 +319,23 @@ export class ChartService {
         this.set(r, { state: 'failed', error: 'render' }, this.now)
         continue
       }
+      if (!img.png) {
+        // Không có nến đúng giờ Entry: không gửi ảnh nào (đã ghi log lý do).
+        this.set(r, { state: 'skipped', candles: 0, error: `no_fresh_bars:${img.skip ?? 'no_bars'}` }, this.now)
+        this.o.log.info(`ảnh chart: không gửi ảnh #${r.signal_id} vào ${r.chat}: ${FRESH_REASON_TEXT[img.skip ?? 'no_bars']}`)
+        continue
+      }
       const s = this.signal(r.signal_id)
       if (!s) {
         this.set(r, { state: 'failed', error: 'signal_deleted' }, this.now)
         continue
       }
-      const out = await this.sendOne(route, r, img, s.sig)
+      const out = await this.sendOne(route, r, img as Img & { png: Uint8Array }, s.sig)
       const t = this.now
       if (out.kind === 'ok') {
         this.sent++
-        this.set(r, { state: 'sent', message_id: out.messageId, candles: img.candles ? 1 : 0, error: null, tries: r.tries + 1 }, t)
-        this.o.log.info(`ảnh chart: đã gửi #${r.signal_id} vào ${r.chat}${img.candles ? '' : ' (chưa có nến)'}`)
+        this.set(r, { state: 'sent', message_id: out.messageId, candles: 1, error: null, tries: r.tries + 1 }, t)
+        this.o.log.info(`ảnh chart: đã gửi #${r.signal_id} vào ${r.chat}`)
       } else if (out.kind === 'retry') {
         this.set(r, { tries: r.tries + 1, next_at: t + Math.max(out.after, backoffSec(r.tries + 1)), error: out.error }, t)
       } else if (out.kind === 'unknown') {
@@ -321,7 +351,7 @@ export class ChartService {
     }
   }
 
-  private async sendOne(route: TgRoute, r: Row, img: Img, sig: ChartSignal): Promise<TgOutcome> {
+  private async sendOne(route: TgRoute, r: Row, img: Img & { png: Uint8Array }, sig: ChartSignal): Promise<TgOutcome> {
     const head = chartCaption(sig, chartStyleOf(route.chartStyle), img.tf)
     const sym = bareSymbol(sig.symbol)
     const file = `chart-${sym.toLowerCase()}-${r.signal_id}.png`
@@ -370,7 +400,7 @@ export class ChartService {
    * Ảnh xem trước từ tín hiệu Entry gần nhất theo kiểu ảnh `style` của nhóm (không gửi gì). Dùng nến đã lưu của tín hiệu đó (đúng khung);
    * chưa có thì xin EA (chờ tối đa 6 giây). Chưa có tín hiệu nào thì vẽ bằng tín hiệu mẫu.
    */
-  async previewPng(style?: ChartStyle): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; symbol: string; tf: string; chart_tf: string; side: string; at: number; style: ChartStyle } } | { ok: false; error: string }> {
+  async previewPng(style?: ChartStyle): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; reason?: FreshReason; symbol: string; tf: string; chart_tf: string; side: string; at: number; style: ChartStyle } } | { ok: false; error: string }> {
     const st = chartStyleOf(style)
     try {
       const id = this.latestEntry()
@@ -385,14 +415,22 @@ export class ChartService {
       const tf = chartTfFor(st, s.sig.tf)
       const stored = this.o.bars.stored(id, tf)
       let bars: Bar[] | null = stored?.bars ?? null
+      let at = stored?.sigAt ?? s.at
+      let reason: FreshReason | undefined
       if (!bars) {
-        // Tín hiệu cũ chưa có nến lưu ở khung này: xin nến hiện tại của EA; chỉ dùng phần tới lúc vào lệnh (tín hiệu quá cũ thì nến không còn khớp → vẽ không nến).
-        const r = (await this.o.bars.fetch(s.sig.symbol, tf, this.o.waitMs ?? CHART_BARS_WAIT_MS)) ?? this.o.bars.cached(s.sig.symbol, tf, 900)
-        const upto = r?.bars.filter((b) => b.t <= s.at) ?? []
-        bars = upto.length >= 10 ? upto : null
+        // Tín hiệu chưa có nến đã kiểm ở khung này: xin nến hiện tại của EA, qua cùng chốt chặn như ảnh thật (tín hiệu quá cũ thì
+        // nến hiện tại không còn tới được giờ Entry → ảnh xem trước không nến, ghi lý do).
+        const r = await this.o.bars.fetch(s.sig.symbol, tf, this.o.waitMs ?? CHART_BARS_WAIT_MS)
+        const v: FreshVerdict = r
+          ? checkChartBars({ bars: r.bars, tfMin: r.tfMin, srcMin: r.srcMin ?? r.tfMin, srcLast: r.srcLast ?? (r.bars[r.bars.length - 1]?.t ?? 0), meta: r.meta, recvAt: r.at }, s.sig)
+          : { ok: false, reason: 'no_bars', detail: '' }
+        if (v.ok) {
+          bars = v.kept
+          at = v.at
+        } else reason = v.reason
       }
-      const png = await this.draw(s.sig, bars, st, tf)
-      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, chart_tf: tf, side: s.sig.side, at: s.at, style: st } }
+      const png = await this.draw({ ...s.sig, at }, bars, st, tf, reason)
+      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, ...(reason ? { reason } : {}), symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, chart_tf: tf, side: s.sig.side, at: s.at, style: st } }
     } catch (e) {
       return { ok: false, error: `Không dựng được ảnh chart: ${String((e as Error)?.message ?? e).slice(0, 160)}` }
     }

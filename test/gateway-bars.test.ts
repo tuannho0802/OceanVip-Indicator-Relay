@@ -255,11 +255,13 @@ describe('Gateway HTTP: thân yêu cầu lớn (1000 nến)', () => {
 
 describe('EA (MQL) hiểu C| và gửi bars=', () => {
   const EAS = { mq5: readSource('ea/OceanRelay.mq5'), mq4: readSource('ea/OceanRelay.mq4') }
-  it('phiên bản mới: MT5 0.10.0, MT4 0.9.0, có dòng lịch sử thay đổi', () => {
-    expect(EAS.mq5).toContain('#define EA_VER "0.10.0"')
-    expect(EAS.mq4).toContain('#define EA_VER "0.9.0"')
+  it('phiên bản mới: MT5 0.11.0, MT4 0.10.0 (nến đúng giờ), có dòng lịch sử thay đổi', () => {
+    expect(EAS.mq5).toContain('#define EA_VER "0.11.0"')
+    expect(EAS.mq4).toContain('#define EA_VER "0.10.0"')
     expect(EAS.mq5).toMatch(/\/\/\| v0\.10\.0: NEN CHO ANH CHART/)
     expect(EAS.mq4).toMatch(/\/\/\| v0\.9\.0: NEN CHO ANH CHART/)
+    expect(EAS.mq5).toMatch(/\/\/\| v0\.11\.0: NEN DUNG GIO/)
+    expect(EAS.mq4).toMatch(/\/\/\| v0\.10\.0: NEN DUNG GIO/)
   })
   describe.each(Object.entries(EAS))('%s', (_name, src) => {
     it('đọc dòng C| TRƯỚC bộ đọc tín hiệu (không ack nhầm id yêu cầu nến)', () => {
@@ -286,10 +288,12 @@ describe('EA (MQL) hiểu C| và gửi bars=', () => {
       expect(src).toMatch(/want2 > 1000\) \? 1000/)
       expect(src).toContain('30000')
       expect(src).toContain('SymbolSelect(sym, true)')
-      expect(src).toContain('CopyRates(sym, BarsPeriod(useMin), 0, cnt, r)')
+      expect(src).toMatch(/CopyRates\(sym, (BarsPeriod\(useMin\)|per), 0, cnt, r\)/)
       expect(src).toContain('ArraySetAsSeries(r, false)')
       expect(src).toContain('(long)r[k].time - off')
-      expect(src).toMatch(/MathRound\(.*\/ 900\.0\) \* 900/)
+      // 0.1.9: lệch giờ sàn − UTC làm tròn 30 phút (đồng hồ VPS lệch tới 15 phút vẫn đúng).
+      expect(src).toMatch(/MathRound\(.*\/ 1800\.0\) \* 1800/)
+      expect(src).not.toMatch(/\/ 900\.0\) \* 900/)
       expect(src).toContain('StringAdd(chunk,')
     })
   })

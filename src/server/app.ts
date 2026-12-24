@@ -128,6 +128,8 @@ export type AppDeps = {
   renderPng?: (svg: string) => Promise<Uint8Array>
   /** Chỉ để test: thời gian chờ nến của EA cho ảnh chart (ms). */
   chartWaitMs?: number
+  /** Nghỉ giữa các lần xin lại nến cho ảnh chart (ms), mặc định 3000 (test rút ngắn). */
+  chartRetryGapMs?: number
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
   /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
@@ -262,6 +264,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     render: deps.renderPng,
     syncKey: () => cfg.syncKey,
     waitMs: deps.chartWaitMs,
+    retryGapMs: deps.chartRetryGapMs,
     styleOf: (g) => telegram.chartStyleOf(g),
   })
   const eaFlags: EaFlags = new Map()

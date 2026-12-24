@@ -117,8 +117,8 @@ describe('EA → Gateway → Server: lệnh đã đóng', () => {
   it('EA MT5/MT4 gửi cur= và dl= (lịch sử lệnh đã đóng), phiên bản mới', () => {
     const mq5 = readSource('ea/OceanRelay.mq5')
     const mq4 = readSource('ea/OceanRelay.mq4')
-    expect(mq5).toContain('#define EA_VER "0.10.0"')
-    expect(mq4).toContain('#define EA_VER "0.9.0"')
+    expect(mq5).toContain('#define EA_VER "0.11.0"')
+    expect(mq4).toContain('#define EA_VER "0.10.0"')
     for (const src of [mq5, mq4]) {
       expect(src).toContain('"cur="')
       expect(src).toContain('"dl=" + BuildDeals()')

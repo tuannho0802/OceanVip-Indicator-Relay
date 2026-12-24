@@ -42,11 +42,12 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {} }
 const RAW = 'OCEAN VIP by Duong | BUY ENTRY | OANDA:XAUUSD | M3 | Entry: 4094.540 | SL: 4088.700 | TP1 40%: 4099.212 | TP2 80%: 4103.884 | TP3 100%: 4106.220'
 const SIG: ChartSignal = { side: 'buy', symbol: 'OANDA:XAUUSD', tf: 'M3', entry: 4094.54, sl: 4088.7, tp1: 4099.212, tp2: 4103.884, tp3: 4106.22, digits: 3, at: 1_766_543_100 }
 
-function m1Bars(end: number, n: number): number[][] {
+function m1Bars(end: number, n: number, stepMin = 1): number[][] {
   const out: number[][] = []
   let p = 4090
+  const span = stepMin * 60
   for (let i = n - 1; i >= 0; i--) {
-    const t = Math.floor(end / 60) * 60 - i * 60
+    const t = Math.floor(end / span) * span - i * span
     const o = p
     const c = o + Math.sin(i / 9) * 0.6
     out.push([t, Number(o.toFixed(3)), Number((Math.max(o, c) + 0.4).toFixed(3)), Number((Math.min(o, c) - 0.4).toFixed(3)), Number(c.toFixed(3))])
@@ -278,7 +279,8 @@ describe('chart-style: bản cài', () => {
     const tfs = (r1.bars_req ?? []).map((x) => x.tf).sort()
     expect(tfs).toEqual(['H1', 'M3'])
     const now = Math.floor(Date.now() / 1000)
-    for (const q of r1.bars_req ?? []) await ping({ bars: { id: q.id, tf_min: 1, items: m1Bars(now, q.tf === 'H1' ? 300 : 270) } })
+    // MT4 có H1 thật: EA gửi nến H1 (90 cây); M3 thì gửi M1 để Server gộp.
+    for (const q of r1.bars_req ?? []) await ping({ bars: q.tf === 'H1' ? { id: q.id, tf_min: 60, items: m1Bars(now, 90, 60) } : { id: q.id, tf_min: 1, items: m1Bars(now, 270) } })
     push.enqueue(sid)
     await push.tick()
     await a.chart.tick()
@@ -440,7 +442,7 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     expect(entrySlot([], AT, 180)).toEqual({ index: 0, gap: 0 })
   })
 
-  function service(answers: (BarsResult | null)[], cached: BarsResult | null = null) {
+  function service(answers: (BarsResult | null)[]) {
     const app = createApp(baseCfg(), { log: quiet })
     const svgs: string[] = []
     const calls: string[] = []
@@ -448,18 +450,20 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     const fake = {
       stored: () => null,
       fetch: async (_s: string, tf: string) => (calls.push(tf), answers.shift() ?? null),
-      cached: () => cached,
+      cached: () => null,
       remember: (_id: number, r: BarsResult) => void remembered.push(r.bars[r.bars.length - 1]?.t ?? 0),
     } as unknown as ChartBars
-    const svc = new ChartService({ db: app.store.db, log: quiet, bars: fake, routes: () => [], format: () => undefined, render: async (svg) => (svgs.push(svg), new Uint8Array([1])), clock: () => AT })
+    const svc = new ChartService({ db: app.store.db, log: quiet, bars: fake, routes: () => [], format: () => undefined, render: async (svg) => (svgs.push(svg), new Uint8Array([1])), clock: () => AT, retryGapMs: 1 })
     app.store.db.prepare("INSERT INTO signals (raw, kind, received_at, dedupe, status) VALUES (?, 'entry', ?, 'd-' || abs(random()), 'new')").run(RAW, AT)
     const sid = (app.store.db.prepare('SELECT MAX(id) AS id FROM signals').get() as { id: number }).id
     return { app, svc, svgs, calls, remembered, sid }
   }
-  const res = (bars: Bar[]): BarsResult => ({ bars, tfMin: 3, tid: 't', at: AT })
+  // Giá quanh Entry 4094.54 của RAW. EA đời cũ (không có @): Server nhận lúc AT + 5 giây.
+  const near = (endT: number, n: number): Bar[] => m3(endT, n).map((b) => ({ ...b, o: b.o + 445, h: b.h + 445, l: b.l + 445, c: b.c + 445 }))
+  const res = (bars: Bar[]): BarsResult => ({ bars, tfMin: 3, tid: 't', at: AT + 5 })
 
   it('EA trả nến cũ lần đầu → xin lại; lần sau đủ thì vẽ nến mới và lưu', async () => {
-    const x = service([res(m3(AT - 18 * 60, 90)), res(m3(AT, 90))])
+    const x = service([res(near(AT - 18 * 60, 90)), res(near(AT, 90))])
     try {
       const img = await x.svc.image(x.sid)
       expect(img?.candles).toBe(true)
@@ -472,30 +476,29 @@ describe('chart-style: nến phải tới đúng lúc tín hiệu (lỗi ảnh 1
     }
   })
 
-  it('vẫn cũ sau lần xin lại: vẽ nến đó, ghi giờ nến cuối, không lưu (lần sau xin lại)', async () => {
-    const x = service([res(m3(AT - 18 * 60, 90)), res(m3(AT - 18 * 60, 90))])
+  it('0.1.9: vẫn cũ sau mọi lần xin lại → KHÔNG vẽ, KHÔNG gửi ảnh (ảnh 13:00 nến dừng 12:42 không bao giờ ra nữa), không lưu', async () => {
+    const x = service([res(near(AT - 18 * 60, 90)), res(near(AT - 18 * 60, 90)), res(near(AT - 18 * 60, 90)), res(near(AT - 18 * 60, 90))])
     try {
-      await x.svc.image(x.sid)
-      expect(x.svgs[0]).toContain('EA data ends 12:42')
+      const img = await x.svc.image(x.sid)
+      expect(img?.png).toBeNull()
+      expect(img?.skip).toBe('stale')
+      expect(x.calls).toEqual(['M3', 'M3', 'M3', 'M3'])
+      expect(x.svgs).toEqual([])
       expect(x.remembered).toEqual([])
     } finally {
       x.app.close()
     }
   })
 
-  it('EA không trả kịp: bản nhớ đệm cũ (lần xin trước) không được dùng; bản nhớ đệm tới lúc tín hiệu thì dùng', async () => {
-    const stale = service([null], res(m3(AT - 18 * 60, 90)))
+  it('EA không trả kịp: không dùng nến nhớ đệm, không vẽ ảnh không nến', async () => {
+    const x = service([null, null, null, null])
     try {
-      expect((await stale.svc.image(stale.sid))?.candles).toBe(false)
-      expect(stale.svgs[0]).toContain('No candle data from the EA yet')
+      const img = await x.svc.image(x.sid)
+      expect(img?.png).toBeNull()
+      expect(img?.skip).toBe('no_bars')
+      expect(x.svgs).toEqual([])
     } finally {
-      stale.app.close()
-    }
-    const fresh = service([null], res(m3(AT, 90)))
-    try {
-      expect((await fresh.svc.image(fresh.sid))?.candles).toBe(true)
-    } finally {
-      fresh.app.close()
+      x.app.close()
     }
   })
 })

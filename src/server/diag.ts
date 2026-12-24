@@ -104,7 +104,7 @@ function outbox(db: DatabaseSync, table: string, now: number) {
   const pending = db.prepare(`SELECT COUNT(*) AS n, MIN(created) AS oldest FROM ${table} WHERE state = 'pending'`).get() as { n: number; oldest: number | null }
   const problems = (
     db
-      .prepare(`SELECT signal_id, chat, state, tries, error, updated FROM ${table} WHERE state IN ('failed','expired') OR (state = 'pending' AND tries > 0) ORDER BY updated DESC LIMIT 10`)
+      .prepare(`SELECT signal_id, chat, state, tries, error, updated FROM ${table} WHERE state IN ('failed','expired') OR (state = 'skipped' AND error LIKE 'no_fresh_bars:%') OR (state = 'pending' AND tries > 0) ORDER BY updated DESC LIMIT 10`)
       .all() as { signal_id: number; chat: string; state: string; tries: number; error: string | null; updated: number }[]
   ).map((r) => ({ signal: r.signal_id, chat: maskId(r.chat), state: r.state, tries: r.tries, error: clip(r.error, 160), ago_sec: Math.max(0, now - r.updated) }))
   return { last24h: byState, pending: pending.n, oldest_pending_age_sec: pending.oldest === null ? null : Math.max(0, now - pending.oldest), problems }

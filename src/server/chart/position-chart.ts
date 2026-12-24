@@ -454,7 +454,7 @@ function frame(f: FrameIn): string {
   push('</g>')
 
   // ── Chân ảnh ─────────────────────────────────────────────
-  const note = f.empty ? 'No candle data from the EA yet · levels at the signal prices' : (f.o.note ?? '')
+  const note = f.o.note ?? (f.empty ? 'No candle data from the EA yet · levels at the signal prices' : '')
   const attr = 'Chart: TradingView Lightweight Charts™ · tradingview.com'
   push(`<text x="${PAD}" y="${H - 12}" font-size="12" font-weight="500" fill="${th.muted}">${esc(note.slice(0, 90))}</text>`)
   push(`<text x="${W - PAD}" y="${H - 12}" font-size="12" font-weight="500" fill="${th.muted}" text-anchor="end">${esc(attr)}</text>`)

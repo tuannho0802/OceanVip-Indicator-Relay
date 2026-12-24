@@ -110,7 +110,14 @@ export function parseDeals(line: string): GwDeal[] {
  * Nến EA gửi về cho ảnh chart (`bars=` trong thân /v1/ping hoặc /v1/poll, EA MT5 0.10.0 / MT4 0.9.0):
  * `id|tfPhút|t,o,h,l,c;t,o,h,l,c;...` (nến cũ trước, t = giờ mở nến UTC giây) hoặc `id|err|mã`.
  */
-export type GwBars = { id: number; tf_min: number; items: [number, number, number, number, number][] } | { id: number; error: string }
+export type GwBars =
+  | { id: number; tf_min: number; items: [number, number, number, number, number][]; meta?: GwBarsMeta }
+  | { id: number; error: string }
+/**
+ * Dòng `@,off,bnow,gmt,tick,sync` cuối `bars=` (EA MT5 0.11.0 / MT4 0.10.0): đo cùng lúc EA dựng câu trả lời, cho Server kiểm nến đúng giờ
+ * (src/shared/chart.ts checkChartBars). Có 6 trường nên Gateway đời cũ bỏ qua như một dòng nến hỏng.
+ */
+export type GwBarsMeta = { off: number; bnow: number; gmt: number; tick: number; sync: boolean }
 /** Tối đa số nến mỗi câu trả lời (EA tự chặn ở 1000; Server tự gộp nến sang khung của tín hiệu). */
 export const MAX_BARS = 1000
 /** Yêu cầu nến Server gửi kèm phản hồi /api/gw/ping: tối đa chừng này mỗi lần, mỗi yêu cầu 1..300 nến. */
@@ -133,8 +140,16 @@ export function parseBars(raw: string | undefined): GwBars | null {
   if (!/^\d{1,6}$/.test(parts[1] ?? '') || !Number.isInteger(tfMin) || tfMin <= 0 || tfMin > 43_200) return null
   const items: [number, number, number, number, number][] = []
   let lastT = 0
+  let meta: GwBarsMeta | undefined
   for (const row of (parts[2] ?? '').split(';')) {
     if (row.trim() === '') continue
+    if (row.trim().startsWith('@')) {
+      const g = row.trim().split(',')
+      const v = g.slice(1, 5).map((x) => Number(x))
+      if (g.length === 6 && v.every((x) => Number.isSafeInteger(x) && Math.abs(x) < 1e11) && /^[01]$/.test(g[5] ?? ''))
+        meta = { off: v[0] as number, bnow: v[1] as number, gmt: v[2] as number, tick: v[3] as number, sync: g[5] === '1' }
+      continue
+    }
     const f = row.split(',')
     if (f.length !== 5 || f.some((x) => x.trim() === '')) continue
     const [t, o, h, l, c] = f.map((x) => Number(x)) as [number, number, number, number, number]
@@ -147,7 +162,7 @@ export function parseBars(raw: string | undefined): GwBars | null {
   // Giữ phần MỚI NHẤT nếu EA gửi quá nhiều (nến cũ trước).
   const kept = items.length > MAX_BARS ? items.slice(-MAX_BARS) : items
   if (kept.length === 0) return { id, error: 'no_data' }
-  return { id, tf_min: tfMin, items: kept }
+  return meta ? { id, tf_min: tfMin, items: kept, meta } : { id, tf_min: tfMin, items: kept }
 }
 
 /** Kiểm `bars_req` của Server: tối đa MAX_BARS_REQ mục hợp lệ (id nguyên > 0, n 1..300, symbol/tf ngắn, không rỗng). */
