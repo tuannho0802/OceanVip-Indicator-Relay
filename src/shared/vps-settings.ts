@@ -11,7 +11,53 @@ export const DEFAULT_RETENTION_DAYS = 7
 export const MAX_RETENTION_DAYS = 3650
 export const VPS_SETTING_KEYS = ['accounts', 'symbolMap', 'tfs', 'retentionDays'] as const
 export type VpsSettingKey = (typeof VPS_SETTING_KEYS)[number]
-export type VpsSettings = { accounts?: string[]; symbolMap?: Record<string, string>; tfs?: string[]; retentionDays?: number }
+export type VpsSettings = { accounts?: string[]; symbolMap?: Record<string, string>; tfs?: string[]; retentionDays?: number; updHours?: number; updAuto?: boolean }
+
+/**
+ * Bản 0.1.8 (ui-parity): chu kỳ tự kiểm bản mới (giờ, 0 = tắt) và "Tự cài khi có bản mới" của mục Cập nhật phần mềm cũng sửa được
+ * ở trang Worker. Hai khóa này không nằm trong settings.json (Updater giữ tệp riêng) nên tách khỏi VPS_SETTING_KEYS; bản đồng bộ
+ * (TgDoc.vs) và route /api/vset của Worker dùng VS_KEYS (đủ cả hai nhóm). Nút "Cập nhật ngay" vẫn chỉ ở trên VPS.
+ * VPS cũ (0.1.7) không biết hai khóa này: sanitizeVsPart của nó bỏ qua, các khóa khác vẫn đồng bộ như cũ.
+ */
+export const VPS_UPDATE_KEYS = ['updHours', 'updAuto'] as const
+export const VS_KEYS = [...VPS_SETTING_KEYS, ...VPS_UPDATE_KEYS] as const
+export const UPD_HOURS_DEFAULT = 6
+export const UPD_HOURS_MAX = 168
+/** Các lựa chọn chu kỳ trên trang (giống ô chọn ở bản cài). */
+export const UPD_HOURS_CHOICES = [0, 1, 3, 6, 12, 24, 168] as const
+
+/** Kiểm hai khóa cập nhật (cùng luật với normalizeUpdateSettings của Updater). null / '' = về mặc định. */
+export function normalizeVpsUpdate(input: Record<string, unknown>): { ok: true; value: Pick<VpsSettings, 'updHours' | 'updAuto'>; remove: ('updHours' | 'updAuto')[] } | { ok: false; error: string } {
+  const value: Pick<VpsSettings, 'updHours' | 'updAuto'> = {}
+  const remove: ('updHours' | 'updAuto')[] = []
+  if ('updHours' in input) {
+    const v = input.updHours
+    if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('updHours')
+    else {
+      const n = typeof v === 'string' ? (/^\d{1,3}$/.test(v.trim()) ? Number(v.trim()) : NaN) : v
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > UPD_HOURS_MAX) {
+        return { ok: false, error: `Chu kỳ kiểm tra phải là số giờ nguyên từ 1 đến ${UPD_HOURS_MAX}, hoặc 0 để tắt (mặc định ${UPD_HOURS_DEFAULT}).` }
+      }
+      value.updHours = n
+    }
+  }
+  if ('updAuto' in input) {
+    const v = input.updAuto
+    if (v === null) remove.push('updAuto')
+    else if (typeof v !== 'boolean') return { ok: false, error: 'Tùy chọn tự cài phải là bật hoặc tắt.' }
+    else value.updAuto = v
+  }
+  return { ok: true, value, remove }
+}
+
+/** Kiểm một lần sửa cài đặt chung từ trang Worker: các khóa của settings.json và hai khóa cập nhật. */
+export function normalizeVsEdit(input: Record<string, unknown>): { ok: true; value: VpsSettings; remove: string[] } | { ok: false; error: string } {
+  const a = normalizeVpsSettings(input)
+  if (!a.ok) return a
+  const b = normalizeVpsUpdate(input)
+  if (!b.ok) return b
+  return { ok: true, value: { ...a.value, ...b.value }, remove: [...a.remove, ...b.remove] }
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const SYMBOL_RE = /^[A-Za-z0-9._#@-]{1,32}$/
@@ -98,9 +144,11 @@ export function normalizeVpsSettings(input: Record<string, unknown>): { ok: true
 
 export type VsPart = Stamped & {
   /** Giá trị VPS đang chạy thật (kể cả lấy từ server.env / mặc định), chỉ để Worker hiển thị. Luôn lấy theo VPS. */
-  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number }
+  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number; upd?: VsUpdEff }
 }
-const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays)$/
+/** Trạng thái cập nhật của VPS (chỉ để Worker hiển thị, bản 0.1.8). */
+export type VsUpdEff = { current: string; latest: string | null; newer: boolean; lastCheckAt: number | null; nextCheckAt: number | null; canInstall: boolean; reason: string; phase: string }
+const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays|updHours|updAuto)$/
 
 /** Kiểm lại giá trị của từng khóa (dữ liệu từ bên kia): khóa hỏng bị bỏ. */
 export function sanitizeVsPart(input: unknown): VsPart | undefined {
@@ -114,9 +162,9 @@ export function sanitizeVsPart(input: unknown): VsPart | undefined {
       out.at[k] = s.at[k] as number
       continue
     }
-    const r = normalizeVpsSettings({ [k]: val })
+    const r = normalizeVsEdit({ [k]: val })
     if (!r.ok || !(k in r.value)) continue
-    out.v[k] = r.value[k as VpsSettingKey]
+    out.v[k] = (r.value as Record<string, unknown>)[k]
     out.at[k] = s.at[k] as number
   }
   const e = isObj(input) ? input.eff : undefined
@@ -126,6 +174,13 @@ export function sanitizeVsPart(input: unknown): VsPart | undefined {
     const map = isObj(e.symbolMap) ? Object.fromEntries(Object.entries(e.symbolMap).filter(([a, b]) => SYMBOL_RE.test(a) && typeof b === 'string' && SYMBOL_RE.test(b)).slice(0, 100)) as Record<string, string> : null
     const tfs = Array.isArray(e.tfs) ? e.tfs.filter((x): x is string => typeof x === 'string' && TF_RE.test(x)).slice(0, 30) : null
     out.eff = { accounts: acc, symbolMap: map, tfs, retentionDays: n(e.retentionDays, DEFAULT_RETENTION_DAYS), defaultRetentionDays: n(e.defaultRetentionDays, DEFAULT_RETENTION_DAYS) }
+    const u = e.upd
+    if (isObj(u)) {
+      const str = (x: unknown, max: number) => (typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max) : '')
+      const ts = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? Math.floor(x) : null)
+      const ver = (x: unknown) => (typeof x === 'string' && /^[0-9A-Za-z.+-]{1,32}$/.test(x) ? x : null)
+      out.eff.upd = { current: ver(u.current) ?? '', latest: ver(u.latest), newer: u.newer === true, lastCheckAt: ts(u.lastCheckAt), nextCheckAt: ts(u.nextCheckAt), canInstall: u.canInstall === true, reason: str(u.reason, 300), phase: str(u.phase, 40) }
+    }
   }
   return out
 }
@@ -139,5 +194,5 @@ export function mergeVsParts(primary: VsPart | undefined, other: VsPart | undefi
 }
 
 /** Giá trị của các khóa từ cài đặt hiện có (vắng = null). */
-export const vsFlat = (s: VpsSettings): Record<string, unknown> => Object.fromEntries(VPS_SETTING_KEYS.map((k) => [k, s[k] ?? null]))
+export const vsFlat = (s: VpsSettings): Record<string, unknown> => Object.fromEntries(VS_KEYS.map((k) => [k, s[k] ?? null]))
 export const restampVs = (prev: VsPart | undefined, s: VpsSettings, now: number): VsPart => restamp(prev, vsFlat(s), now)

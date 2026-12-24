@@ -2,7 +2,7 @@ import { signBody } from '../../src/shared/hmac'
 import { CARD_THEMES, type CardKind, DEFAULT_CAPTION, buildCardSvg, demoDeals, summarize } from '../../src/shared/profit-card'
 import { PROFIT_EVERY, PROFIT_TEXTS, type ProfitCfg, applyProfitEdit, cardLabel, groupOpt, pfCfgOf, restampPf } from '../../src/shared/profit-cfg'
 import { DEFAULT_FOLLOW_URL, followOf, sanitizeFollow, tgSymsOf } from '../../src/shared/telegram'
-import { DEFAULT_RETENTION_DAYS, VPS_SETTING_KEYS, type VsPart, normalizeVpsSettings, restampVs, vsFlat } from '../../src/shared/vps-settings'
+import { DEFAULT_RETENTION_DAYS, VS_KEYS, type VsPart, normalizeVsEdit, restampVs, vsFlat } from '../../src/shared/vps-settings'
 import { serverKey, serverOrigin } from './deliver'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
@@ -249,7 +249,7 @@ async function vsView(env: Env, server: string): Promise<Record<string, unknown>
   return {
     ok: true,
     // null = chưa đặt trên trang (theo server.env / mặc định của bộ cài).
-    settings: Object.fromEntries(VPS_SETTING_KEYS.map((k) => [k, val(k)])),
+    settings: Object.fromEntries(VS_KEYS.map((k) => [k, val(k)])),
     eff: part?.eff ?? null,
     known: part !== undefined,
     default_retention: part?.eff?.defaultRetentionDays ?? DEFAULT_RETENTION_DAYS,
@@ -257,7 +257,7 @@ async function vsView(env: Env, server: string): Promise<Record<string, unknown>
   }
 }
 
-/** /api/vset/:server: GET / PATCH {accounts?, symbolMap?, tfs?, retentionDays?} (chuỗi như ô nhập trên VPS; '' hoặc null = về mặc định). */
+/** /api/vset/:server: GET / PATCH {accounts?, symbolMap?, tfs?, retentionDays?, updHours?, updAuto?} (chuỗi như ô nhập trên VPS; '' hoặc null = về mặc định). */
 export async function vsRoute(req: Request, env: Env, parts: string[], actor: Actor, readBody: () => Promise<Record<string, unknown> | null>, deps: Deps): Promise<Response> {
   const m = req.method
   const { now } = deps
@@ -271,13 +271,13 @@ export async function vsRoute(req: Request, env: Env, parts: string[], actor: Ac
   const b = await readBody()
   if (!b) return err(400, 'bad_json', 'Dữ liệu gửi lên không đọc được.')
   const input: Record<string, unknown> = {}
-  for (const k of VPS_SETTING_KEYS) {
+  for (const k of VS_KEYS) {
     if (!(k in b)) continue
     const x = b[k]
     // Ô trống = bỏ cài đặt đó (giống trang Cài đặt trên VPS).
     input[k] = x === null || (typeof x === 'string' && x.trim() === '') ? null : x
   }
-  const n = normalizeVpsSettings(input)
+  const n = normalizeVsEdit(input)
   if (!n.ok) return err(400, 'bad_settings', n.error)
   const part = await readVsPart(env, server)
   const cur: Record<string, unknown> = { ...vsFlat({}), ...(part?.v ?? {}) }

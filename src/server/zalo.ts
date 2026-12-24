@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { type ChartStyle, chartStyleJson, chartStyleOf, chartStyleOfJson } from '../shared/chart-style'
 import { skipJson, skipOfJson } from '../shared/msg-skip'
 import { tgSymsOf } from '../shared/telegram'
 import { type TgFormat, type TgTemplates, sanitizeTemplates } from '../shared/tg-format'
@@ -56,6 +57,8 @@ const SCHEMA: string[] = [
   `ALTER TABLE zl_groups ADD COLUMN chart INTEGER NOT NULL DEFAULT 0;`,
   // 3: bỏ qua từng loại tin theo nhóm (msg-skip, NULL = không bỏ gì).
   `ALTER TABLE zl_groups ADD COLUMN skip_json TEXT;`,
+  // 4 (chart-style, 0.1.8): kiểu ảnh chart theo nhóm (NULL = mặc định).
+  `ALTER TABLE zl_groups ADD COLUMN chart_style_json TEXT;`,
 ]
 
 type BotRow = { id: string; name: string; token: string; updated: number; deleted: number; account_name: string | null; can_join_groups: number | null; check_at: number; check_json: string | null }
@@ -79,6 +82,8 @@ type GroupRow = {
   check_json: string | null
   last_seen: number | null
   chart: number
+  /** Kiểu ảnh chart (JSON, src/shared/chart-style.ts). NULL = mặc định. */
+  chart_style_json: string | null
 }
 
 export type ZlBotView = { id: string; name: string; token_hint: string; account_name: string | null; can_join_groups: boolean | null; groups: number; check: ZlCheck | null; token_ok: boolean }
@@ -100,6 +105,7 @@ export type ZlGroupView = {
   check: ZlCheck | null
   last_seen: number | null
   chart: boolean
+  chart_style: ChartStyle
 }
 export type ZlResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
 
@@ -169,6 +175,7 @@ export class ZaloStore {
           const syms = symsOf(g.syms_json)
           const follow = followOfRow(g.follow_url)
           const skip = skipOfJson(g.skip_json)
+          const chartStyle = chartStyleOfJson(g.chart_style_json)
           return {
             id: g.id,
             name: g.name,
@@ -184,6 +191,7 @@ export class ZaloStore {
             ...(follow !== undefined ? { follow } : {}),
             ...(skip !== undefined ? { skip } : {}),
             chart: g.chart === 1,
+            ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}),
           }
         }),
       },
@@ -233,6 +241,8 @@ export class ZaloStore {
       this.db.prepare('UPDATE zl_groups SET skip_json = ? WHERE id = ?').run(skipJson(g.skip), g.id)
       // Ảnh chart (chart-capture): bản cũ không gửi `chart` thì giữ công tắc đang có.
       if (g.chart !== undefined) this.db.prepare('UPDATE zl_groups SET chart = ? WHERE id = ?').run(g.chart ? 1 : 0, g.id)
+      // Kiểu ảnh chart (chart-style): bản cũ không gửi `chart_style` thì giữ kiểu đang có.
+      if (g.chart_style !== undefined) this.db.prepare('UPDATE zl_groups SET chart_style_json = ? WHERE id = ?').run(chartStyleJson(g.chart_style), g.id)
     }
     for (const r of this.db.prepare('SELECT id FROM zl_groups').all() as { id: string }[]) if (!keepGroups.has(r.id)) this.db.prepare('DELETE FROM zl_groups WHERE id = ?').run(r.id)
     for (const r of this.db.prepare('SELECT id FROM zl_bots').all() as { id: string }[]) if (!keepBots.has(r.id)) this.db.prepare('DELETE FROM zl_bots WHERE id = ?').run(r.id)
@@ -288,6 +298,7 @@ export class ZaloStore {
       check: parseJson<ZlCheck>(g.check_json),
       last_seen: g.last_seen,
       chart: g.chart === 1,
+      chart_style: chartStyleOf(chartStyleOfJson(g.chart_style_json)),
     }
   }
 

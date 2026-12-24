@@ -1,4 +1,5 @@
-import { type Parsed, dedupeKey, fmtRR, parseAlert, riskReward } from './parse'
+import type { ChartStyle } from './chart-style'
+import { type Parsed, cleanBody, dedupeKey, fmtRR, parseAlert, riskReward } from './parse'
 import type { TgFormat, TgTemplates } from './tg-format'
 import { normSymbol } from './symbols'
 import { ZL_CHAT_RE, ZL_KEY_RE, ZL_TOKEN_RE, type ZlRoute, isZlKey, zlKey, tgHtmlToZalo, withQuote, zlChatOfKey, zlQuoteLine, zlSendText } from './zalo'
@@ -43,6 +44,8 @@ export type TgRoute = {
   channel?: 'zl'
   /** Nhóm nhận ảnh chart vị thế kèm tin Entry (bản 0.1.7, chart-capture). Vắng = tắt. Chỉ VPS gửi ảnh (Worker dự phòng chỉ gửi chữ). */
   chart?: boolean
+  /** Kiểu ảnh chart của nhóm (src/shared/chart-style.ts, bản 0.1.8). Vắng = mặc định. */
+  chartStyle?: ChartStyle
 }
 
 /** Tin cập nhật đang chờ tin Entry còn đang gửi dở (hẹn thử lại / chờ Telegram) của cùng lệnh: xem lại sau chừng này (giây). */
@@ -87,7 +90,7 @@ export const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replac
 /** Lấy nguyên văn chuỗi số sau nhãn (giữ đúng số chữ số thập phân của indicator, `4088.700` không thành `4088.7`). */
 function rawNumbers(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const f of raw.replace(/\r/g, '').split('|').map((x) => x.trim())) {
+  for (const f of cleanBody(raw).split('|').map((x) => x.trim())) {
     const m = /^(Entry|SL|TP\d?)\b[^:]*:\s*(-?\d+(?:\.\d+)?)$/i.exec(f)
     if (m) out[(m[1] as string).toLowerCase()] = m[2] as string
   }
@@ -315,6 +318,7 @@ export function zaloTgRoutes(list: ZlRoute[], fmt: TgFormat | undefined): TgRout
       symbols: Array.isArray(r.group.syms) ? r.group.syms : ['XAUUSD'],
       needEntry: r.group.need_entry !== false,
       ...(r.group.chart === true ? { chart: true } : {}),
+      ...(r.group.chart_style ? { chartStyle: r.group.chart_style } : {}),
       ...(r.group.tpl ? { tpl: r.group.tpl } : {}),
       ...(fmt ? { fmt } : {}),
       ...(r.group.skip && r.group.skip.length > 0 ? { skip: r.group.skip } : {}),

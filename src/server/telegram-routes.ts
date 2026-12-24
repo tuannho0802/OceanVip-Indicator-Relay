@@ -1,4 +1,5 @@
 import { CHAT_RE, TOKEN_RE, type TgRoute, zaloTgRoutes } from '../shared/telegram-push'
+import type { ChartStyle } from '../shared/chart-style'
 import type { TgFormat, TgTemplates } from '../shared/tg-format'
 import type { LocalTgResolver } from './telegram-push'
 import type { ZlRoute } from '../shared/zalo'
@@ -6,7 +7,7 @@ import type { ZlRoute } from '../shared/zalo'
 /** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
 export type TgManagerLike = {
   routes(): {
-    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[]; skip?: string[]; chart?: boolean }
+    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }
     bot: { id: string; name?: string; token: string } | null
     fmt?: TgFormat
   }[]
@@ -39,6 +40,7 @@ export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgRe
         symbols: Array.isArray(r.chat.syms) ? r.chat.syms : ['XAUUSD'],
         needEntry: r.chat.need_entry !== false,
         ...(r.chat.chart === true ? { chart: true } : {}),
+        ...(r.chat.chart_style ? { chartStyle: r.chat.chart_style } : {}),
         ...(r.chat.tpl ? { tpl: r.chat.tpl } : {}),
         ...(r.fmt ? { fmt: r.fmt } : {}),
         // Loại tin nhóm không nhận (msg-skip). Entry luôn gửi.

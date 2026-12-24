@@ -69,7 +69,7 @@ describe('chart-capture: ảnh chart (TradingView Lightweight Charts chạy khô
 
   it('ảnh Long có nến, hộp vị thế, đường Entry/SL/TP1-3 đúng giá, symbol không tiền tố sàn, ghi nguồn TradingView', async () => {
     const svg = positionChartSvg(sig, bars, { tz: 420, brand: 'OCEAN VIP' })
-    for (const s of ['4094.540', '4088.700', '4099.212', '4103.884', '4106.220', '>TP3<', '>SL<', '>Entry<', 'LONG 4094.540', 'R:R 1:2', 'OCEAN VIP', 'TradingView Lightweight Charts™', '>XAUUSD<'])
+    for (const s of ['4094.540', '4088.700', '4099.212', '4103.884', '4106.220', '>TP3<', '>SL<', '>ENTRY<', 'BUY 4094.540', 'R:R 1:2', 'OCEAN VIP', 'TradingView Lightweight Charts™', '>XAUUSD<'])
       expect(svg, s).toContain(s)
     expect(svg).not.toContain('OANDA')
     // Nến: Lightweight Charts vẽ thân nến bằng màu tăng/giảm.
@@ -80,10 +80,10 @@ describe('chart-capture: ảnh chart (TradingView Lightweight Charts chạy khô
 
   it('ảnh Short và ảnh khi chưa có nến (vẫn đủ đường giá + ghi chú)', () => {
     const short = positionChartSvg({ ...sig, side: 'sell', sl: 4100.38, tp1: 4089.868, tp2: 4085.196, tp3: 4082.86 }, bars, {})
-    expect(short).toContain('SHORT 4094.540')
+    expect(short).toContain('SELL 4094.540')
     expect(short).toContain('4082.860')
     const empty = positionChartSvg(sig, null, {})
-    for (const s of ['4106.220', '4088.700', 'LONG 4094.540', 'EA chưa gửi']) expect(empty, s).toContain(s)
+    for (const s of ['4106.220', '4088.700', 'BUY 4094.540', 'No candle data from the EA yet']) expect(empty, s).toContain(s)
   })
 })
 
@@ -178,7 +178,7 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
     expect(String(photo?.params.caption)).toContain('BUY XAUUSD · M3 · Entry 4094.540')
     expect(String(photo?.params.photo)).toMatch(/^<file chart-xauusd-\d+\.png/)
     expect(svgs).toHaveLength(1)
-    expect(svgs[0]).not.toContain('EA chưa gửi')
+    expect(svgs[0]).not.toContain('No candle data from the EA yet')
     expect(a.chart.statusFor([sid])[0]).toMatchObject({ state: 'sent', candles: 1 })
     // Nến đã lưu theo tín hiệu: xem trước vẽ lại đúng ảnh, không xin EA nữa.
     expect(a.chartBars.stored(sid)?.bars.length).toBeGreaterThan(10)
@@ -209,7 +209,7 @@ describe('chart-capture: gửi ảnh kèm tin Entry (bản cài)', () => {
     await img
     await a.chart.tick()
     await vi.waitFor(() => expect(tg.calls.map((c) => c.method)).toEqual(['sendMessage', 'sendPhoto']))
-    expect(svgs.at(-1)).toContain('EA chưa gửi')
+    expect(svgs.at(-1)).toContain('No candle data from the EA yet')
     await vi.waitFor(() => expect(a.chart.statusFor([sid])[0]).toMatchObject({ state: 'sent', candles: 0 }))
   })
 

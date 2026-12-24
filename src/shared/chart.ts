@@ -67,3 +67,15 @@ export function aggregateBars(bars: readonly Bar[], srcMin: number, dstMin: numb
 
 /** Bỏ tiền tố sàn TradingView trên ảnh: `OANDA:XAUUSD` → `XAUUSD`. */
 export const bareSymbol = (s: string): string => String(s ?? '').replace(/^[^:]*:/, '').trim().toUpperCase().slice(0, 24)
+
+/**
+ * Nến có "tới" lúc vào lệnh không (bản 0.1.8): nến cuối phải là nến chứa lúc tín hiệu hoặc ngay trước đó.
+ * Nến cũ hơn = dữ liệu cũ (bản nhớ đệm từ lần xin trước, hoặc lịch sử của terminal chưa đồng bộ) → ảnh sẽ thiếu các nến gần nhất
+ * và hộp vị thế lệch giờ (lỗi ảnh 13:00 nến dừng ở 12:40).
+ */
+export function barsReachSignal(bars: readonly Bar[], at: number, tfMin: number): boolean {
+  if (bars.length === 0 || !(tfMin > 0)) return false
+  const span = tfMin * 60
+  const sigBar = Math.floor(at / span) * span
+  return (bars[bars.length - 1] as Bar).t >= sigBar - span
+}

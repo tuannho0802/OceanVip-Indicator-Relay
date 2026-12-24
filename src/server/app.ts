@@ -9,8 +9,10 @@ import { LOGIN_RE, type AccountReport, type SwitchItem, sanitizeSwitchItem } fro
 import { type EffectiveSymbols, effectiveSymbols, formatSymbolList, localSymbolsFor, symbolAllowed } from '../shared/symbols'
 import { APP_VERSION, type ServerConfig } from './config'
 import type { Updater } from './updater'
+import { UPD_HOURS_DEFAULT, type VpsSettings, type VsUpdEff } from '../shared/vps-settings'
 import { type PurgeSpec, type SignalRow, Store } from './db'
-import { type Logger, nullLogger } from './log'
+import { type LogControl, type LogRing, type Logger, nullLogger } from './log'
+import { buildDiag, diagFileName } from './diag'
 import { LatencyBook } from './latency'
 import { FailLimiter } from './ratelimit'
 import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
@@ -129,7 +131,12 @@ export type AppDeps = {
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
   /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
-  update?: Pick<Updater, 'http'>
+  update?: Pick<Updater, 'http'> & Partial<Pick<Updater, 'settings' | 'saveSettings' | 'view'>>
+  /**
+   * Gói chẩn đoán (/api/diag, chỉ từ chính VPS): bộ nhớ log gần đây, công tắc log chi tiết và các phần "đang chạy" do main.ts nối
+   * (đẩy Telegram, cập nhật, sức khỏe...). Không có thì /api/diag vẫn chạy với phần DB + cấu hình.
+   */
+  diag?: { ring?: LogRing; control?: LogControl; live?: Record<string, () => unknown> }
 }
 
 export type App = {
@@ -164,6 +171,16 @@ type PingPosition = { ticket: number; symbol: string; side: string; volume: numb
 
 const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
+/** JSON trong DB đọc hỏng (tệp DB hỏng một phần, ghi dở khi mất điện) thì trả giá trị mặc định thay vì làm hỏng cả /api/state. */
+const parseJsonOr = <T>(j: string | null | undefined, fallback: T): T | unknown => {
+  if (!j) return fallback
+  try {
+    return JSON.parse(j) as unknown
+  } catch {
+    return fallback
+  }
+}
+
 /** Setup EA gửi lên -> JSON để lưu (undefined = ping này không gửi, giữ bản cũ). */
 const sanitizeSetupJson = (v: unknown): string | undefined => {
   const s = sanitizeSetup(v)
@@ -190,11 +207,44 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   // Ảnh tổng kết lợi nhuận gửi Telegram (tài khoản mốc, định kỳ / chạm mốc). main.ts gọi profit.start().
   const profit = new ProfitReport(store, telegram, { clock, log, fetchFn: deps.telegramFetch, render: deps.renderPng, symbolMap: () => cfg.symbolMap, syncKey: () => cfg.syncKey })
   // Cài đặt chung (tài khoản, ánh xạ symbol, khung giờ, số ngày tự xóa) đi cùng bản đồng bộ Telegram để trang Worker sửa được (bản 0.1.7).
+  // Bản 0.1.8 (ui-parity): chu kỳ kiểm + tự cài của Updater và trạng thái cập nhật đi cùng phần cài đặt chung để Worker xem/sửa.
+  const updShared = (): VpsSettings => {
+    const st = deps.update?.settings?.()
+    return st ? { updHours: st.checkHours, updAuto: st.autoInstall } : {}
+  }
+  const updEff = (): { upd?: VsUpdEff } => {
+    if (!deps.update?.view) return {}
+    try {
+      const v = deps.update.view()
+      return { upd: { current: v.current, latest: v.latest?.version ?? null, newer: v.newer, lastCheckAt: v.lastCheckAt, nextCheckAt: v.nextCheckAt, canInstall: v.canInstall, reason: v.cannotInstallReason, phase: String(v.phase) } }
+    } catch {
+      return {}
+    }
+  }
   if (deps.setup) {
     const setup = deps.setup
     telegram.vsHook = {
-      read: () => ({ settings: setup.sharedSettings(), eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS } }),
-      write: (s) => setup.applyRemote(s),
+      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, ...updEff() } }),
+      // Hai khóa cập nhật (updHours, updAuto) đi về Updater; các khóa còn lại về settings.json như trước.
+      write: (s) => {
+        const rest: Record<string, unknown> = {}
+        const upd: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(s)) {
+          if (k === 'updHours') upd.checkHours = v === null ? UPD_HOURS_DEFAULT : v
+          else if (k === 'updAuto') upd.autoInstall = v === null ? true : v
+          else rest[k] = v
+        }
+        let ok = true
+        if (Object.keys(rest).length > 0) ok = setup.applyRemote(rest) && ok
+        if (Object.keys(upd).length > 0 && deps.update?.saveSettings) {
+          const r = deps.update.saveSettings(upd)
+          if (!r.ok) {
+            log.warn(`cài đặt cập nhật từ Worker không hợp lệ: ${r.error}`)
+            ok = false
+          } else log.info(`đã nhận cài đặt cập nhật từ Worker: kiểm mỗi ${String(upd.checkHours ?? '-')} giờ, tự cài ${String(upd.autoInstall ?? '-')}`)
+        }
+        return ok
+      },
     }
   }
   /** Báo Gateway (đang chờ /api/gw/wait) rằng câu trả lời /api/gw/ping có thể đã đổi: EA hỏi nhanh sẽ lấy ngay. */
@@ -212,6 +262,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     render: deps.renderPng,
     syncKey: () => cfg.syncKey,
     waitMs: deps.chartWaitMs,
+    styleOf: (g) => telegram.chartStyleOf(g),
   })
   const eaFlags: EaFlags = new Map()
   const msNow = deps.msClock ?? (() => Date.now())
@@ -637,10 +688,10 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         tid: maskTid(t.tid),
         login: maskLogin(t.login), server: t.server, balance: t.balance, equity: t.equity,
         margin: t.margin, free_margin: t.free_margin, ea_ver: t.ea_ver, last_seen: t.last_seen,
-        positions: JSON.parse(t.positions) as unknown,
+        positions: parseJsonOr(t.positions, []),
         // Setup của EA (input) và lệnh chờ; setup null = EA đời cũ chưa báo.
         setup: parseSetup(t.setup),
-        orders: JSON.parse(t.orders || '[]') as unknown,
+        orders: parseJsonOr(t.orders, []),
         online: now - t.last_seen <= ONLINE_SEC,
         // false = tài khoản đang bị TẮT từ xa (Worker): không nhận tín hiệu mới.
         remote: store.getSwitch(t.login)?.enabled !== 0,
@@ -699,7 +750,11 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     }
 
     // Tự cập nhật: trạng thái, Kiểm tra ngay, Cập nhật ngay, chu kỳ kiểm (chỉ từ chính VPS). Xem updater.ts.
-    if (deps.update && (await deps.update.http(req, res, p, { json, readBody, local: isLocalAdmin(req) }))) return
+    if (deps.update && (await deps.update.http(req, res, p, { json, readBody, local: isLocalAdmin(req) }))) {
+      // Đổi chu kỳ kiểm / tự cài trên trang này: báo đồng bộ để trang Worker thấy ngay (bản 0.1.8).
+      if (req.method === 'PATCH' || req.method === 'POST') telegram.localChanged()
+      return
+    }
 
     // Telegram: trang Cài đặt (chỉ từ chính VPS) và Worker báo đổi cấu hình (/api/tg/notify, ký HMAC). Xem telegram.ts.
     if (await telegram.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
@@ -729,6 +784,59 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       const r = purgeNow(store, cfg, spec, now, false)
       log.info(`xóa tín hiệu từ giao diện (${spec.kind === 'all' ? 'tất cả đã xong' : `cũ hơn ${spec.days} ngày`}): xóa ${r.deleted}, giữ lại ${r.kept_fresh} tín hiệu còn hạn`)
       return json(res, 200, { ok: true, ...r, count: store.signalStats().count })
+    }
+
+    // Gói chẩn đoán (diag.ts): chỉ từ chính VPS. GET = xem (?download=1 = tải tệp JSON); POST /api/diag/debug {minutes} = bật log chi tiết N phút.
+    if (p === '/api/diag' || p === '/api/diag/debug') {
+      if (!isLocalAdmin(req)) return json(res, 403, { error: 'local_only' })
+      if (p === '/api/diag/debug') {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method_not_allowed' })
+        if (!deps.diag?.control) return json(res, 404, { error: 'not_found' })
+        if (req.headers['x-ocean-setup'] !== '1' || !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 400, { error: 'bad_request' })
+        let b: { minutes?: unknown }
+        try {
+          b = JSON.parse(await readBody(req, 256)) as typeof b
+        } catch {
+          return json(res, 400, { ok: false, error: 'Dữ liệu gửi lên không đọc được.' })
+        }
+        const m = b.minutes
+        if (typeof m !== 'number' || !Number.isInteger(m) || m < 0 || m > 240) return json(res, 400, { ok: false, error: 'Số phút phải từ 0 đến 240.' })
+        const until = deps.diag.control.setDebug(m)
+        log.warn(m > 0 ? `chẩn đoán: bật log chi tiết ${m} phút (tới ${new Date(until).toISOString()})` : 'chẩn đoán: tắt log chi tiết')
+        return json(res, 200, { ok: true, level: deps.diag.control.level(), debugUntil: until > 0 ? new Date(until).toISOString() : null })
+      }
+      if (req.method !== 'GET') return json(res, 405, { error: 'method_not_allowed' })
+      const report = buildDiag({
+        db: store.db,
+        cfg,
+        version: APP_VERSION,
+        now,
+        startedAt,
+        ring: deps.diag?.ring,
+        control: deps.diag?.control,
+        live: {
+          worker: () => {
+            const w = deps.workerStatus?.()
+            return cfg.workerUrl ? { last_poll_ago_sec: w && w.lastPollOk > 0 ? now - w.lastPollOk : null, error: w?.lastError || null, pulled: w?.pulled ?? 0 } : null
+          },
+          tunnel: () => {
+            const t = deps.tunnelStatus?.()
+            return t ? { state: t.state, url: t.url, restarts: t.restarts, error: t.error || null, rtt_ms: t.rttMs, connections: t.connections } : null
+          },
+          gateway: () => ({ port: cfg.gatewayPort, listening: gwLink.at > 0 ? gwLink.port : null, error: gwLink.error || null, last_report_ago_sec: gwLink.at > 0 ? now - gwLink.at : null }),
+          ea_flags: () => Object.fromEntries([...eaFlags].map(([k, v]) => [maskTid(k), v])),
+          clock: () => latency.clock(),
+          latency: () => {
+            const l = latency.summary()
+            return { ...l, terms: l.terms.map((t) => ({ ...t, tid: maskTid(t.tid) })) }
+          },
+          ...(deps.diag?.live ?? {}),
+        },
+      })
+      const headers: Record<string, string> = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...SECURITY }
+      if (url.searchParams.get('download') === '1') headers['content-disposition'] = `attachment; filename="${diagFileName(now, cfg.serverId || cfg.name)}"`
+      res.writeHead(200, headers)
+      return void res.end(JSON.stringify(report, null, 2))
     }
 
     if (p === '/api/info' && req.method === 'GET') {
@@ -792,8 +900,10 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e) => {
-      log.error(`lỗi xử lý ${req.method} ${req.url?.split('?')[0]}: ${String(e).slice(0, 200)}`)
-      if (!res.headersSent) json(res, 500, { error: 'internal' })
+      // Mã tham chiếu: người dùng thấy trong trả lời lỗi, tìm đúng dòng log (kèm stack) trong tệp log / trang Chẩn đoán.
+      const ref = Math.random().toString(36).slice(2, 8)
+      log.error(`lỗi xử lý ${req.method} ${req.url?.split('?')[0]} [ref ${ref}]: ${String((e as Error)?.stack ?? e).slice(0, 600)}`)
+      if (!res.headersSent) json(res, 500, { error: 'internal', ref })
       else res.end()
     })
   })

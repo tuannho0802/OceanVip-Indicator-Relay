@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import { type Bar, CHART_BARS_WAIT_MS, CHART_MAX_AGE_SEC, bareSymbol } from '../../shared/chart'
+import { type Bar, CHART_BARS_WAIT_MS, CHART_MAX_AGE_SEC, bareSymbol, barsReachSignal, tfMinutes } from '../../shared/chart'
+import { type ChartStyle, chartStyleKey, chartStyleOf, chartTfFor, parseChartStyleInput, sideText } from '../../shared/chart-style'
 import { SKEW_SEC, safeEqual, signBody } from '../../shared/hmac'
 import { type EntrySignal, parseAlert } from '../../shared/parse'
 import { type TgOutcome, type TgRoute, backoffSec, escapeHtml, tgSendPhoto } from '../../shared/telegram-push'
@@ -8,8 +9,11 @@ import type { TgFormat } from '../../shared/tg-format'
 import { isZlKey, zlChatOfKey, zlSendPhoto } from '../../shared/zalo'
 import type { Logger } from '../log'
 import { svgToPng } from '../png'
-import type { ChartBars } from './bars'
+import type { BarsResult, ChartBars } from './bars'
 import { type ChartSignal, decimalsOf, positionChartSvg } from './position-chart'
+
+/** Giờ:phút theo múi giờ (phút lệch UTC). */
+const fmtClock = (t: number, tz: number): string => new Date((t + tz * 60) * 1000).toISOString().slice(11, 16)
 
 /**
  * Ảnh chart vị thế gửi kèm tin Entry (bản 0.1.7, chart-capture). Chỉ chạy trên VPS (đường chính); Worker dự phòng chỉ gửi chữ.
@@ -42,10 +46,12 @@ export type ChartServiceOptions = {
   intervalMs?: number
   /** Chờ nến của EA tối đa (ms), mặc định CHART_BARS_WAIT_MS (test rút ngắn). */
   waitMs?: number
+  /** Kiểu ảnh đã lưu của một nhóm (kể cả nhóm đang tắt / chưa gán bot), cho nút xem trước. */
+  styleOf?: (group: string) => ChartStyle | undefined
 }
 
 type Row = { signal_id: number; chat: string; grp: string; reply_to: number | null; state: string; tries: number; next_at: number; created: number }
-type Img = { png: Uint8Array; candles: boolean; at: number }
+type Img = { png: Uint8Array; candles: boolean; at: number; tf: string }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS chart_outbox (
@@ -72,7 +78,8 @@ export class ChartService {
   private timer: NodeJS.Timeout | null = null
   private running = false
   private again = false
-  private imgs = new Map<number, Promise<Img | null>>()
+  /** Ảnh đã dựng theo (tín hiệu, kiểu ảnh): các nhóm cùng kiểu dùng chung một ảnh. */
+  private imgs = new Map<string, Promise<Img | null>>()
   private lastCleanup = 0
   sent = 0
   lastError = ''
@@ -111,7 +118,15 @@ export class ChartService {
   prefetch(signalId: number): void {
     const s = this.signal(signalId)
     if (!s || !this.wanted(s.sig.symbol)) return
-    void this.image(signalId)
+    // Mỗi kiểu ảnh của các nhóm bật ảnh chart (khung nến khác nhau thì xin nến khác nhau).
+    const styles = new Map<string, ChartStyle>()
+    try {
+      for (const r of this.o.routes()) if (r.chart === true) styles.set(chartStyleKey(chartStyleOf(r.chartStyle)), chartStyleOf(r.chartStyle))
+    } catch {
+      /* đọc nhóm lỗi: dựng kiểu mặc định */
+    }
+    if (styles.size === 0) styles.set('', chartStyleOf(undefined))
+    for (const st of styles.values()) void this.image(signalId, st)
   }
 
   /** Đường đẩy vừa gửi xong tin Entry (hoặc Worker đã gửi thay): nhóm bật ảnh chart thì lập lượt gửi ảnh. */
@@ -122,7 +137,7 @@ export class ChartService {
     this.o.db
       .prepare("INSERT OR IGNORE INTO chart_outbox (signal_id, chat, grp, reply_to, state, tries, next_at, created, updated) VALUES (?,?,?,?,'pending',0,0,?,?)")
       .run(x.signalId, x.chat, x.grp, x.messageId, x.created, now)
-    void this.image(x.signalId)
+    void this.image(x.signalId, x.route.chartStyle)
     this.kick()
   }
 
@@ -143,58 +158,92 @@ export class ChartService {
     return { sig: toChartSignal(p, r.raw, r.received_at), at: r.received_at, raw: r.raw }
   }
 
-  /** Ảnh của một tín hiệu (dựng một lần, dùng chung cho mọi nhóm). null = không dựng được (đã ghi log). */
-  image(signalId: number, waitMs = this.o.waitMs ?? CHART_BARS_WAIT_MS): Promise<Img | null> {
-    let p = this.imgs.get(signalId)
+  /**
+   * Ảnh của một tín hiệu theo kiểu ảnh của nhóm (dựng một lần cho mỗi kiểu, các nhóm cùng kiểu dùng chung).
+   * null = không dựng được (đã ghi log).
+   */
+  image(signalId: number, style?: ChartStyle, waitMs = this.o.waitMs ?? CHART_BARS_WAIT_MS): Promise<Img | null> {
+    const st = chartStyleOf(style)
+    const key = `${signalId}|${chartStyleKey(st)}`
+    let p = this.imgs.get(key)
     if (!p) {
-      p = this.build(signalId, waitMs)
-      this.imgs.set(signalId, p)
-      if (this.imgs.size > 30) this.imgs.delete(this.imgs.keys().next().value as number)
+      p = this.build(signalId, st, key, waitMs)
+      this.imgs.set(key, p)
+      if (this.imgs.size > 60) this.imgs.delete(this.imgs.keys().next().value as string)
     }
     return p
   }
 
-  private async build(signalId: number, waitMs: number): Promise<Img | null> {
+  private async build(signalId: number, style: ChartStyle, key: string, waitMs: number): Promise<Img | null> {
     try {
       const s = this.signal(signalId)
       if (!s) return null
-      const bars = await this.barsFor(signalId, s.sig, waitMs)
-      const png = await this.draw(s.sig, bars)
-      return { png, candles: bars !== null, at: this.now }
+      const tf = chartTfFor(style, s.sig.tf)
+      const bars = await this.barsFor(signalId, s.sig, tf, waitMs)
+      const png = await this.draw(s.sig, bars, style, tf)
+      return { png, candles: bars !== null, at: this.now, tf }
     } catch (e) {
       this.lastError = `ảnh chart #${signalId}: ${String((e as Error)?.message ?? e).slice(0, 160)}`
       this.o.log.warn(this.lastError)
       // Lần sau (nhóm khác / xem trước) thử dựng lại.
-      this.imgs.delete(signalId)
+      this.imgs.delete(key)
       return null
     }
   }
 
-  private async barsFor(signalId: number, sig: ChartSignal, waitMs: number): Promise<Bar[] | null> {
-    const stored = this.o.bars.stored(signalId)
+  /**
+   * Nến cho ảnh: khung `tf` (khung của tín hiệu, hoặc khung nhóm chọn), chỉ phần tới lúc vào lệnh.
+   * Nến phải "tới" lúc tín hiệu (barsReachSignal): bản nhớ đệm cũ không dùng; EA trả lịch sử cũ (terminal chưa đồng bộ) thì xin lại một lần.
+   * Vẫn cũ sau lần xin lại thì vẽ nến đó nhưng hộp vị thế đặt đúng giờ tín hiệu và ghi chú giờ nến cuối (không giả là nến mới).
+   */
+  private async barsFor(signalId: number, sig: ChartSignal, tf: string, waitMs: number): Promise<Bar[] | null> {
+    const stored = this.o.bars.stored(signalId, tf)
     if (stored) return stored.bars
-    const r = (await this.o.bars.fetch(sig.symbol, sig.tf, waitMs)) ?? this.o.bars.cached(sig.symbol, sig.tf, 900)
+    const tfMin = tfMinutes(tf) ?? 1
+    const upto = (r: BarsResult | null) => (r ? r.bars.filter((b) => b.t <= sig.at) : [])
+    let r = await this.o.bars.fetch(sig.symbol, tf, waitMs)
     if (!r) {
-      this.o.log.info(`ảnh chart #${signalId}: EA chưa gửi nến ${bareSymbol(sig.symbol)} ${sig.tf} (vẽ ảnh không có nến)`)
+      // EA chậm: bản nhớ đệm chỉ dùng nếu nến của nó tới được lúc tín hiệu.
+      const c = this.o.bars.cached(sig.symbol, tf, 900)
+      if (c && barsReachSignal(upto(c), sig.at, tfMin)) r = c
+    }
+    if (r && !barsReachSignal(upto(r), sig.at, tfMin)) {
+      const last = r.bars[r.bars.length - 1]?.t ?? 0
+      this.o.log.warn(`ảnh chart #${signalId}: nến ${bareSymbol(sig.symbol)} ${tf} của EA dừng ở ${new Date(last * 1000).toISOString().slice(11, 16)} UTC, tín hiệu lúc ${new Date(sig.at * 1000).toISOString().slice(11, 16)} UTC (lịch sử terminal chưa đồng bộ?): xin lại`)
+      const again = await this.o.bars.fetch(sig.symbol, tf, waitMs)
+      if (again && (barsReachSignal(upto(again), sig.at, tfMin) || (again.bars[again.bars.length - 1]?.t ?? 0) > last)) r = again
+    }
+    if (!r) {
+      this.o.log.info(`ảnh chart #${signalId}: EA chưa gửi nến ${bareSymbol(sig.symbol)} ${tf} (vẽ ảnh không có nến)`)
       return null
     }
     // Chỉ giữ nến tới lúc vào lệnh (nến sau đó có khi đến từ lần xin muộn hơn).
-    const upto = r.bars.filter((b) => b.t <= sig.at)
-    if (upto.length === 0) return null
-    try {
-      this.o.bars.remember(signalId, { ...r, bars: upto })
-    } catch {
-      /* lưu cho xem trước lỗi không làm hỏng ảnh */
-    }
-    return upto
+    const kept = upto(r)
+    if (kept.length === 0) return null
+    if (!barsReachSignal(kept, sig.at, tfMin)) this.o.log.warn(`ảnh chart #${signalId}: vẫn chỉ có nến cũ, ảnh ghi rõ giờ nến cuối`)
+    else
+      try {
+        // Chỉ lưu nến tới đúng lúc tín hiệu (xem trước vẽ lại đúng ảnh); nến cũ thì lần sau xin lại.
+        this.o.bars.remember(signalId, { ...r, bars: kept })
+      } catch {
+        /* lưu cho xem trước lỗi không làm hỏng ảnh */
+      }
+    return kept
   }
 
-  private async draw(sig: ChartSignal, bars: Bar[] | null): Promise<Uint8Array> {
+  private async draw(sig: ChartSignal, bars: Bar[] | null, style?: ChartStyle, tf?: string): Promise<Uint8Array> {
     const fmt = this.o.format()
+    const chartTf = String(tf || sig.tf).toUpperCase()
     const svg = positionChartSvg(sig, bars, {
       tz: fmt?.tz ?? 420,
       brand: fmt?.brand || 'OCEAN VIP',
-      note: bars ? `Candles: MT4/MT5 broker feed · ${String(sig.tf).toUpperCase()}` : 'No candle data from the EA yet · levels at the signal prices',
+      style: chartStyleOf(style),
+      chartTf,
+      note: !bars
+        ? 'No candle data from the EA yet · levels at the signal prices'
+        : barsReachSignal(bars, sig.at, tfMinutes(chartTf) ?? 1)
+          ? `Candles: MT4/MT5 broker feed · ${chartTf}`
+          : `Candles: MT4/MT5 broker feed · ${chartTf} · EA data ends ${fmtClock((bars[bars.length - 1] as Bar).t, fmt?.tz ?? 420)}`,
     })
     return (this.o.render ?? svgToPng)(svg)
   }
@@ -241,7 +290,7 @@ export class ChartService {
         this.set(r, { state: 'failed', error: 'chart_off' }, this.now)
         continue
       }
-      const img = await this.image(r.signal_id)
+      const img = await this.image(r.signal_id, route.chartStyle)
       if (!img) {
         this.set(r, { state: 'failed', error: 'render' }, this.now)
         continue
@@ -273,9 +322,8 @@ export class ChartService {
   }
 
   private async sendOne(route: TgRoute, r: Row, img: Img, sig: ChartSignal): Promise<TgOutcome> {
-    const side = sig.side === 'buy' ? 'BUY' : 'SELL'
+    const head = chartCaption(sig, chartStyleOf(route.chartStyle), img.tf)
     const sym = bareSymbol(sig.symbol)
-    const head = `${side} ${sym} · ${String(sig.tf).toUpperCase()} · Entry ${sig.entry.toFixed(sig.digits)}`
     const file = `chart-${sym.toLowerCase()}-${r.signal_id}.png`
     if (route.channel === 'zl' || isZlKey(r.chat)) {
       const out = await zlSendPhoto(this.f, route.token, zlChatOfKey(r.chat), img.png, `📊 ${head}`, { filename: file })
@@ -302,36 +350,58 @@ export class ChartService {
     return r?.id ?? null
   }
 
+  /** Kiểu ảnh để xem trước: kiểu đã lưu của nhóm (nếu biết) + phần giao diện gửi lên (chưa lưu cũng được). Sai = lỗi tiếng Việt. */
+  previewStyle(q: { group?: unknown; style?: unknown }): { ok: true; style: ChartStyle } | { ok: false; error: string } {
+    let base: ChartStyle | undefined
+    if (typeof q.group === 'string' && q.group) {
+      try {
+        base = this.o.routes().find((r) => r.group === q.group)?.chartStyle
+      } catch {
+        base = undefined
+      }
+      if (!base) base = this.o.styleOf?.(q.group)
+    }
+    if (q.style === undefined || q.style === null || q.style === '') return { ok: true, style: chartStyleOf(base) }
+    const r = parseChartStyleInput(q.style, chartStyleOf(base))
+    return r.ok ? { ok: true, style: r.value } : { ok: false, error: r.error }
+  }
+
   /**
-   * Ảnh xem trước từ tín hiệu Entry gần nhất (không gửi gì). Dùng nến đã lưu của tín hiệu đó; chưa có thì xin EA (chờ tối đa 6 giây).
-   * Chưa có tín hiệu nào thì vẽ bằng tín hiệu mẫu.
+   * Ảnh xem trước từ tín hiệu Entry gần nhất theo kiểu ảnh `style` của nhóm (không gửi gì). Dùng nến đã lưu của tín hiệu đó (đúng khung);
+   * chưa có thì xin EA (chờ tối đa 6 giây). Chưa có tín hiệu nào thì vẽ bằng tín hiệu mẫu.
    */
-  async previewPng(): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; symbol: string; tf: string; side: string; at: number } } | { ok: false; error: string }> {
+  async previewPng(style?: ChartStyle): Promise<{ ok: true; png: Uint8Array; info: { signal: number | null; sample: boolean; candles: boolean; symbol: string; tf: string; chart_tf: string; side: string; at: number; style: ChartStyle } } | { ok: false; error: string }> {
+    const st = chartStyleOf(style)
     try {
       const id = this.latestEntry()
       if (id === null) {
         const sig = sampleSignal(this.now)
-        const png = await this.draw(sig, null)
-        return { ok: true, png, info: { signal: null, sample: true, candles: false, symbol: sig.symbol, tf: sig.tf, side: sig.side, at: sig.at } }
+        const tf = chartTfFor(st, sig.tf)
+        const png = await this.draw(sig, null, st, tf)
+        return { ok: true, png, info: { signal: null, sample: true, candles: false, symbol: sig.symbol, tf: sig.tf, chart_tf: tf, side: sig.side, at: sig.at, style: st } }
       }
       const s = this.signal(id)
       if (!s) return { ok: false, error: 'Không đọc được tín hiệu Entry gần nhất.' }
-      const stored = this.o.bars.stored(id)
+      const tf = chartTfFor(st, s.sig.tf)
+      const stored = this.o.bars.stored(id, tf)
       let bars: Bar[] | null = stored?.bars ?? null
       if (!bars) {
-        // Tín hiệu cũ chưa có nến lưu: xin nến hiện tại của EA; chỉ dùng phần tới lúc vào lệnh (tín hiệu quá cũ thì nến không còn khớp → vẽ không nến).
-        const r = (await this.o.bars.fetch(s.sig.symbol, s.sig.tf, this.o.waitMs ?? CHART_BARS_WAIT_MS)) ?? this.o.bars.cached(s.sig.symbol, s.sig.tf, 900)
+        // Tín hiệu cũ chưa có nến lưu ở khung này: xin nến hiện tại của EA; chỉ dùng phần tới lúc vào lệnh (tín hiệu quá cũ thì nến không còn khớp → vẽ không nến).
+        const r = (await this.o.bars.fetch(s.sig.symbol, tf, this.o.waitMs ?? CHART_BARS_WAIT_MS)) ?? this.o.bars.cached(s.sig.symbol, tf, 900)
         const upto = r?.bars.filter((b) => b.t <= s.at) ?? []
         bars = upto.length >= 10 ? upto : null
       }
-      const png = await this.draw(s.sig, bars)
-      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, side: s.sig.side, at: s.at } }
+      const png = await this.draw(s.sig, bars, st, tf)
+      return { ok: true, png, info: { signal: id, sample: false, candles: bars !== null, symbol: bareSymbol(s.sig.symbol), tf: s.sig.tf, chart_tf: tf, side: s.sig.side, at: s.at, style: st } }
     } catch (e) {
       return { ok: false, error: `Không dựng được ảnh chart: ${String((e as Error)?.message ?? e).slice(0, 160)}` }
     }
   }
 
-  /** /api/chart/preview (trang bản cài, chỉ từ chính VPS) và /api/chart/remote (trang Worker, ký HMAC). Trả true nếu đã xử lý. */
+  /**
+   * /api/chart/preview (trang bản cài, chỉ từ chính VPS; `?group=<id>&style=<JSON>`) và /api/chart/remote (trang Worker, ký HMAC;
+   * thân `{op:'preview', group?, style?}`). Trả true nếu đã xử lý.
+   */
   async http(req: IncomingMessage, res: ServerResponse, p: string, h: HttpHelpers): Promise<boolean> {
     if (p !== '/api/chart/preview' && p !== '/api/chart/remote') return false
     const send = async (r: Awaited<ReturnType<ChartService['previewPng']>>) => {
@@ -342,7 +412,19 @@ export class ChartService {
     if (p === '/api/chart/preview') {
       if (!h.local) return h.json(res, 403, { error: 'local_only' }), true
       if ((req.method ?? 'GET') !== 'GET') return h.json(res, 405, { error: 'method_not_allowed' }), true
-      await send(await this.previewPng())
+      const url = new URL(req.url ?? '/', 'http://local')
+      let style: unknown
+      const raw = url.searchParams.get('style')
+      if (raw) {
+        try {
+          style = JSON.parse(raw.slice(0, 2000))
+        } catch {
+          return h.json(res, 400, { ok: false, error: 'bad_chart_style', message: 'Kiểu ảnh chart không hợp lệ.' }), true
+        }
+      }
+      const ps = this.previewStyle({ group: url.searchParams.get('group') ?? undefined, style })
+      if (!ps.ok) return h.json(res, 400, { ok: false, error: 'bad_chart_style', message: ps.error }), true
+      await send(await this.previewPng(ps.style))
       return true
     }
     const key = this.o.syncKey?.() ?? ''
@@ -358,16 +440,25 @@ export class ChartService {
     const sig = String(req.headers['x-ocean-sig'] ?? '')
     if (!Number.isInteger(ts) || Math.abs(this.now - ts) > SKEW_SEC) return h.json(res, 401, { error: 'bad_time' }), true
     if (!safeEqual(sig, await signBody(key, ts, raw))) return h.json(res, 401, { error: 'bad_sig' }), true
-    let op: unknown
+    let body: { op?: unknown; group?: unknown; style?: unknown }
     try {
-      op = (JSON.parse(raw) as { op?: unknown }).op
+      body = JSON.parse(raw) as typeof body
     } catch {
       return h.json(res, 400, { error: 'bad_json' }), true
     }
-    if (op !== 'preview') return h.json(res, 400, { error: 'bad_op' }), true
-    await send(await this.previewPng())
+    if (!body || body.op !== 'preview') return h.json(res, 400, { error: 'bad_op' }), true
+    const ps = this.previewStyle(body)
+    if (!ps.ok) return h.json(res, 400, { ok: false, error: ps.error }), true
+    await send(await this.previewPng(ps.style))
     return true
   }
+}
+
+/** Chú thích ảnh: "BUY XAUUSD · M3 · Entry 4094.540" (chữ hướng lệnh theo nhóm; khung nến khác khung tín hiệu thì ghi thêm). */
+export function chartCaption(sig: ChartSignal, style: ChartStyle, chartTf?: string): string {
+  const tf = String(sig.tf).toUpperCase()
+  const ctf = String(chartTf || tf).toUpperCase()
+  return `${sideText(sig.side, style.labels)} ${bareSymbol(sig.symbol)} · ${tf}${ctf !== tf ? ` (chart ${ctf})` : ''} · Entry ${sig.entry.toFixed(sig.digits)}`
 }
 
 /** Tín hiệu Entry đã đọc → dữ liệu vẽ (số chữ số thập phân theo alert gốc). */

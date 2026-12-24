@@ -5,6 +5,7 @@ import { FAST_POLL_SEC, type HookHit, type Target, broadcastTargetList, hookLook
 import { pendingParams, pendingSwitches, reportAccounts } from './ea'
 import { sanitizeLatItems } from '../../src/shared/latency'
 import { json } from './http'
+import { newRef, recordError, redact } from './diag'
 import { tgPullRev, tgSyncRoute } from './telegram'
 import { type TgResolver, claimForVps, doneFromVps } from './telegram-push'
 import { defaultTgResolver } from './telegram-routes'
@@ -110,11 +111,30 @@ export async function handle(req: Request, env: Env, ctx: Ctx, deps: Deps = {}):
     return await route(req, env, ctx, deps)
   } catch (e) {
     const msg = String((e as Error)?.message ?? e)
+    // Trước đây lỗi bị nuốt ở đây mà không ghi gì (Observability trống). Giờ: một dòng JSON có `ref` + lưu vào kv (tab chẩn đoán của Admin).
+    const ref = newRef()
+    let path = ''
+    try {
+      path = new URL(req.url).pathname
+    } catch {
+      path = '?'
+    }
+    const stack = redact(String((e as Error)?.stack ?? msg)).slice(0, 800)
+    try {
+      console.error(JSON.stringify({ ev: 'error', ref, method: req.method, path, error: redact(msg).slice(0, 300), stack }))
+    } catch {
+      /* không bao giờ làm hỏng trả lời vì log */
+    }
+    try {
+      ctx.waitUntil(recordError(env, { at: Math.floor(Date.now() / 1000), ref, method: req.method, path, error: msg }))
+    } catch {
+      /* bỏ qua */
+    }
     // Quên chạy migration sau khi cập nhật mã: báo thẳng cách sửa thay vì "internal error" khó hiểu.
     if (/no such (table|column)|has no column named/i.test(msg)) {
-      return json(500, { error: 'db_not_migrated', message: 'D1 chưa được cập nhật bảng mới. Admin vào GitHub → Actions → Deploy Worker → Run workflow: workflow tự áp migration (không cần gõ lệnh).' })
+      return json(500, { error: 'db_not_migrated', ref, message: 'D1 chưa được cập nhật bảng mới. Admin vào GitHub → Actions → Deploy Worker → Run workflow: workflow tự áp migration (không cần gõ lệnh).' })
     }
-    return json(500, { error: 'internal', message: 'Lỗi nội bộ của Worker (xem Observability trên Cloudflare)' })
+    return json(500, { error: 'internal', ref, message: `Lỗi nội bộ của Worker (mã ${ref}: Admin xem ở tab Hướng dẫn → Chẩn đoán Worker, hoặc Observability trên Cloudflare)` })
   }
 }
 

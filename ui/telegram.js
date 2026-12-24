@@ -194,7 +194,7 @@
     // Bỏ qua từng loại tin (msg-skip): công tắc mỗi loại, Entry khóa bật.
     fields.append(skipBlock(c,list=>act(()=>api('PATCH','/api/tg/chats/'+c.id,{skip:list}),list.length?'Đã lưu: nhóm bỏ qua '+list.length+' loại tin.':'Đã lưu: nhóm nhận mọi loại tin.'),c.name));
     // Ảnh chart vị thế kèm tin Entry (chart-capture, ui/chart.js).
-    if(window.oceanChart)fields.append(window.oceanChart.row(c,b=>act(()=>api('PATCH','/api/tg/chats/'+c.id,b),b.chart?'Đã bật: tin Entry gửi vào nhóm này sẽ kèm ảnh chart vị thế.':'Đã tắt ảnh chart của nhóm này.')));
+    if(window.oceanChart)fields.append(window.oceanChart.row(c,b=>act(()=>api('PATCH','/api/tg/chats/'+c.id,b),'chart_style' in b?(b.chart_style===null?'Đã đưa kiểu ảnh chart của nhóm về mặc định.':'Đã lưu kiểu ảnh chart của nhóm.'):b.chart?'Đã bật: tin Entry gửi vào nhóm này sẽ kèm ảnh chart vị thế.':'Đã tắt ảnh chart của nhóm này.')));
     row.append(fields);
     if(!c.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(c.check));

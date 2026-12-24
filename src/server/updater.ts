@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
+import { writeFileAtomic } from './fsx'
 import { GITHUB_DOWNLOAD_HOSTS, digestSha256, downloadVerified, fetchAllowed, parseSha256Sums } from './download'
 import type { Logger } from './log'
 
@@ -174,10 +175,7 @@ function readJson(file: string): unknown {
 }
 
 function writeJson(file: string, v: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(v, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  renameSync(tmp, file)
+  writeFileAtomic(file, `${JSON.stringify(v, null, 2)}\n`)
 }
 
 function sha256File(file: string): string | null {

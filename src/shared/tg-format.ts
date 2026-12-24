@@ -1,4 +1,4 @@
-import { type Parsed, fmtRR, parseAlert, riskReward } from './parse'
+import { type Parsed, cleanBody, fmtRR, parseAlert, riskReward } from './parse'
 import { TG_LATE_NOTE_SEC, buildMessage, escapeHtml } from './telegram-push'
 
 /**
@@ -105,7 +105,7 @@ export function foldText(s: string): string {
  * (để "Entry: 4118" của tin cập nhật không khớp từ khóa Entry, "TP1 40%: 4099" của tin vào lệnh không khớp TP1).
  */
 export function matchText(raw: string): string {
-  const fields = nfcText(raw)
+  const fields = nfcText(cleanBody(raw))
     .split('|')
     .map((x) => x.trim())
     .filter((x) => x !== '')
@@ -297,7 +297,7 @@ const ICON: Record<TgKind, string> = { entry: '', protect: '🛡️', tp1: '🎯
 /** Lấy nguyên văn số sau nhãn (giữ số chữ số thập phân của indicator). */
 function rawNumbers(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const f of nfcText(raw).split('|').map((x) => x.trim())) {
+  for (const f of nfcText(cleanBody(raw)).split('|').map((x) => x.trim())) {
     const m = /^(Entry|SL|TP\d?)\b[^:]*:\s*(-?\d+(?:\.\d+)?)$/i.exec(f)
     if (m) out[(m[1] as string).toLowerCase()] = m[2] as string
   }

@@ -1,3 +1,4 @@
+import { parseChartStyleInput } from '../../src/shared/chart-style'
 import type { Ctx, Env } from './handler'
 import { json } from './http'
 import { toB64, vpsProfitCall } from './parity'
@@ -18,7 +19,16 @@ export async function chartRoute(req: Request, env: Env, parts: string[], actor:
   if (req.method !== 'POST') return err(405, 'method_not_allowed', 'Phương thức không hợp lệ')
   const s = await serverFor(env, actor, server)
   if (!s) return err(404, 'no_server', 'Không có VPS này')
-  const r = await vpsProfitCall(env, server, { op: 'preview' }, deps.now, deps.fetchFn, 20_000, '/api/chart/remote')
+  // Kiểu ảnh của nhóm (chart-style, 0.1.8): giao diện gửi kèm mã nhóm + kiểu đang hiện (chưa lưu cũng được); VPS kiểm và dựng.
+  const body = (await req.json().catch(() => ({}))) as { group?: unknown; style?: unknown } | null
+  const fwd: Record<string, unknown> = { op: 'preview' }
+  if (body && typeof body.group === 'string' && /^[a-z]{1,3}_[A-Za-z0-9_-]{1,40}$/.test(body.group)) fwd.group = body.group
+  if (body && body.style !== undefined) {
+    const cs = parseChartStyleInput(body.style)
+    if (!cs.ok) return err(400, 'bad_chart_style', cs.error)
+    fwd.style = body.style
+  }
+  const r = await vpsProfitCall(env, server, fwd, deps.now, deps.fetchFn, 20_000, '/api/chart/remote')
   if (r.ok && r.res.ok && /^image\/png/i.test(r.res.headers.get('content-type') ?? '')) {
     const png = new Uint8Array(await r.res.arrayBuffer())
     let info: unknown = null
@@ -32,7 +42,8 @@ export async function chartRoute(req: Request, env: Env, parts: string[], actor:
   let why = r.ok ? 'VPS không dựng được ảnh chart.' : r.why
   if (r.ok) {
     const j = (await r.res.json().catch(() => null)) as { error?: unknown } | null
-    if (j && typeof j.error === 'string' && r.res.status === 500) why = j.error.slice(0, 200)
+    if (j && typeof j.error === 'string' && (r.res.status === 500 || r.res.status === 400)) why = j.error.slice(0, 200)
+    // VPS bản cũ (0.1.7) không biết kiểu ảnh: ảnh vẫn dựng nhưng theo kiểu mặc định.
   }
   return json(200, { ok: false, why })
 }

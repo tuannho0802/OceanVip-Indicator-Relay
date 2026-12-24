@@ -28,3 +28,11 @@
 .zl-add select{flex:1 1 160px}
 .zl-add-opts{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;flex:1 1 100%}
 .zl-add-opts input[type=text]{flex:1 1 200px}
+/* Bản 0.1.8 (ui-parity): ô thêm nhóm Zalo xếp gọn trên điện thoại. */
+@media(max-width:640px){
+  .zl-add input[type=text],.zl-add select{flex:1 1 100%}
+  .zl-add-opts{gap:8px 12px}
+  .zl-add-opts .btn{flex:1 1 100%}
+  .zl-acts{flex:1 1 100%;justify-content:stretch}
+  .zl-acts>.btn{flex:1 1 auto}
+}

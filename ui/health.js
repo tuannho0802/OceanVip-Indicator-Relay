@@ -56,7 +56,7 @@
       if(MIN[k]){
         const [key,lo,hi]=MIN[k];
         const n=el('input');n.type='number';n.min=lo;n.max=hi;n.value=cfg[key];n.dataset.min=key;n.style.width='5em';n.setAttribute('aria-label','Số phút');n.addEventListener('input',()=>{dirty=true});
-        line.append(el('span','hint','sau'),n,el('span','hint','phút'));
+        const mn=el('span','hc-min');mn.append(el('span','hint','sau'),n,el('span','hint','phút'));line.append(mn);
       }
       kinds.append(line);
     }

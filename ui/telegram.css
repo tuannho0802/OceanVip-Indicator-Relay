@@ -117,3 +117,18 @@
 .tg-chip.lock{cursor:not-allowed;font-weight:600!important}
 .tg-skip .tg-chip{flex:0 0 auto}
 .tg-skip .tg-chip input{flex:none;min-width:0;width:16px;height:16px}
+/* Bản 0.1.8 (ui-parity): ô thêm nhóm không bị bóp chữ (công tắc giữ một dòng), dòng nhóm/bot gọn trên điện thoại. */
+.tg-add .tg-inl{flex:none;white-space:nowrap}
+.tg-add>.btn{flex:none}
+.tg-row .tg-top>.tg-name:first-child{font-size:14px}
+.tg-fields .tg-syms{padding:4px 0}
+.tg-fields .tg-syms+.tg-syms{border-top:1px solid var(--line);padding-top:8px}
+@media(max-width:640px){
+  .tg-add>input,.tg-add>select,.tg-add>.tg-slot>input{flex:1 1 100%}
+  .tg-add>.btn{flex:1 1 100%}
+  .tg-syms>input[type=text]{min-width:0;flex:1 1 100%}
+  .tg-syms>.btn{flex:1 1 auto}
+  .tg-row .tg-top>.btn{flex:1 1 auto}
+  .tg-row .tg-top>select{flex:1 1 100%}
+  .tg-add>label.tg-inl[for]{flex:1 1 100%}
+}

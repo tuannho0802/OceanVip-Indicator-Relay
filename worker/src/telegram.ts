@@ -44,6 +44,7 @@ import {
   tgFormatMeta,
 } from '../../src/shared/tg-format'
 import { serverKey, serverOrigin } from './deliver'
+import { chartStyleJson, chartStyleOf, chartStyleOfJson, parseChartStyleInput, sameChartStyle } from '../../src/shared/chart-style'
 import { parseSkipInput, sameSkip, skipJson, skipOfJson } from '../../src/shared/msg-skip'
 import { healthView, tgHealthRoute } from './health'
 import type { Ctx, Env } from './handler'
@@ -87,6 +88,8 @@ type ChatRow = {
   skip_json?: string | null
   /** 1 = nhóm nhận ảnh chart vị thế kèm tin Entry (migration 0018_chart.sql). */
   chart?: number | null
+  /** Kiểu ảnh chart của nhóm (JSON, src/shared/chart-style.ts). NULL = mặc định. D1 0020. */
+  chart_style_json?: string | null
 }
 
 const err = (code: number, error: string, message: string): Response => json(code, { ok: false, error, message })
@@ -159,12 +162,12 @@ async function botRows(env: Env, server: string, all = false): Promise<BotRow[]>
   return (await env.DB.prepare(`SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<BotRow>()).results
 }
 async function chatRows(env: Env, server: string, all = false): Promise<ChatRow[]> {
-  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
+  return (await env.DB.prepare(`SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart, chart_style_json FROM tg_chats WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<ChatRow>()).results
 }
 const botRow = (env: Env, server: string, id: string) =>
   env.DB.prepare('SELECT id, name, token_enc, token_hint, username, bot_user_id, updated, deleted, check_at, check_json FROM tg_bots WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<BotRow>()
 const chatRow = (env: Env, server: string, id: string) =>
-  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
+  env.DB.prepare('SELECT id, name, chat_id, bot, reply_prev, enabled, updated, deleted, chat_type, title, check_at, check_json, tpl_json, need_entry, syms_json, follow_url, skip_json, chart, chart_style_json FROM tg_chats WHERE server = ? AND id = ? AND deleted = 0').bind(server, id).first<ChatRow>()
 
 // Cấu hình cảnh báo sức khỏe (đi cùng bản đồng bộ Telegram): lưu ở bảng kv, khóa `hcfg:<server>` (không cần migration). Xem health.ts.
 export const healthCfgKey = (server: string): string => `hcfg:${server}`
@@ -233,6 +236,7 @@ export async function readTgDoc(env: Env, server: string, now: number, sync = tr
             const syms = parseSyms(c.syms_json)
             const follow = c.follow_url === null || c.follow_url === undefined ? undefined : sanitizeFollow(c.follow_url)
             const skip = skipOfJson(c.skip_json)
+            const chartStyle = chartStyleOfJson(c.chart_style_json)
             return {
               id: c.id,
               name: c.name,
@@ -247,6 +251,7 @@ export async function readTgDoc(env: Env, server: string, now: number, sync = tr
               ...(follow !== undefined ? { follow } : {}),
               ...(skip !== undefined ? { skip } : {}),
               chart: c.chart === 1,
+              ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}),
             }
           })(),
     )
@@ -345,6 +350,8 @@ async function writeTgDoc(env: Env, server: string, doc: TgDoc): Promise<void> {
     if (c.skip !== undefined) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(c.skip), server, c.id).run()
     // Ảnh chart (chart-capture): VPS bản cũ không gửi `chart` thì giữ công tắc đang có.
     if (c.chart !== undefined) await env.DB.prepare('UPDATE tg_chats SET chart = ? WHERE server = ? AND id = ?').bind(c.chart ? 1 : 0, server, c.id).run()
+    // Kiểu ảnh chart (chart-style): VPS bản cũ không gửi `chart_style` thì giữ kiểu đang có.
+    if (c.chart_style !== undefined) await env.DB.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE server = ? AND id = ?').bind(chartStyleJson(c.chart_style), server, c.id).run()
   }
   for (const id of exChats.keys()) await env.DB.prepare('DELETE FROM tg_chats WHERE server = ? AND id = ?').bind(server, id).run()
   if (doc.fmt) await writeFormat(env, server, doc.fmt)
@@ -527,6 +534,7 @@ async function view(env: Env, server: string): Promise<Record<string, unknown>> 
         follow_default: c.follow_url === null || c.follow_url === undefined,
         skip: skipOfJson(c.skip_json) ?? [],
         chart: c.chart === 1,
+        chart_style: chartStyleOf(chartStyleOfJson(c.chart_style_json)),
       })),
   }
 }
@@ -704,6 +712,8 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
     }
     const sk = 'skip' in body ? parseSkipInput(body.skip) : null
     if (sk && !sk.ok) return err(400, 'bad_skip', sk.error)
+    const cs = 'chart_style' in body ? parseChartStyleInput(body.chart_style) : null
+    if (cs && !cs.ok) return err(400, 'bad_chart_style', cs.error)
     const cid = newTgId('c')
     await env.DB.prepare("INSERT INTO tg_chats (server, id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,?,'{}',?,?)")
       .bind(server, cid, name, chatId, bot, flag(body.reply_prev) === false ? 0 : 1, flag(body.enabled) === false ? 0 : 1, flag(body.need_entry) === false ? 0 : 1, stamp(now), syms === null ? null : JSON.stringify(syms), follow)
@@ -711,6 +721,7 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
     if (sk?.ok) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(sk.value), server, cid).run()
     // Ảnh chart vị thế (chart-capture): mặc định tắt.
     if (flag(body.chart) === true) await env.DB.prepare('UPDATE tg_chats SET chart = 1 WHERE server = ? AND id = ?').bind(server, cid).run()
+    if (cs?.ok) await env.DB.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE server = ? AND id = ?').bind(chartStyleJson(cs.value), server, cid).run()
     return changed({ id: cid })
   }
 
@@ -779,13 +790,19 @@ export async function tgRoute(req: Request, env: Env, parts: string[], actor: Ac
       const sk = 'skip' in body ? parseSkipInput(body.skip) : null
       if (sk && !sk.ok) return err(400, 'bad_skip', sk.error)
       const skipChanged = sk !== null && sk.ok && (oldSkip === undefined || !sameSkip(oldSkip, sk.value))
-      if (!skipChanged && follow === (ex.follow_url ?? null) && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl && sameTgSyms(oldSyms, syms) && !chartChanged) return json(200, { ok: true, id, changed: false })
+      // Kiểu ảnh chart (chart-style): gộp phần gửi lên vào kiểu đang có; null = về mặc định. Câu UPDATE riêng bên dưới.
+      const oldStyle = chartStyleOfJson(ex.chart_style_json)
+      const cs = 'chart_style' in body ? parseChartStyleInput(body.chart_style, oldStyle) : null
+      if (cs && !cs.ok) return err(400, 'bad_chart_style', cs.error)
+      const styleChanged = cs !== null && cs.ok && (oldStyle === undefined || !sameChartStyle(oldStyle, cs.value))
+      if (!styleChanged && !skipChanged && follow === (ex.follow_url ?? null) && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && sameTpl && sameTgSyms(oldSyms, syms) && !chartChanged) return json(200, { ok: true, id, changed: false })
       const reset = chatId !== ex.chat_id || bot !== ex.bot
       await env.DB.prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE server = ? AND id = ?`)
         .bind(name, chatId, bot, rp ? 1 : 0, en ? 1 : 0, ne ? 1 : 0, tp.value === undefined ? null : JSON.stringify(tp.value), syms === undefined ? null : JSON.stringify(syms), follow, stamp(now, ex.updated), server, id)
         .run()
       if (skipChanged && sk?.ok) await env.DB.prepare('UPDATE tg_chats SET skip_json = ? WHERE server = ? AND id = ?').bind(skipJson(sk.value), server, id).run()
       if (chartChanged) await env.DB.prepare('UPDATE tg_chats SET chart = ? WHERE server = ? AND id = ?').bind(ch ? 1 : 0, server, id).run()
+      if (styleChanged && cs?.ok) await env.DB.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE server = ? AND id = ?').bind(chartStyleJson(cs.value), server, id).run()
       return changed({ id, changed: true })
     }
     if (m === 'DELETE') {

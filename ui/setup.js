@@ -180,3 +180,41 @@
   };
   window.addEventListener('hashchange',route);
 })();
+// Bản 0.1.8 (ui-parity): mục lục trang Cài đặt sáng theo mục đang xem (cuộn tới đâu sáng tới đó, điện thoại tự cuộn
+// thanh mục lục cho mục đó lọt vào màn hình) và nút "Lên đầu trang" khi trang dài. Chỉ đọc vị trí cuộn, không đổi dữ liệu.
+(function(){
+  const nav=document.querySelector('.setup-nav');
+  if(!nav)return;
+  const links=Array.prototype.slice.call(nav.querySelectorAll('a[data-goto]'));
+  const ids=links.map(a=>a.getAttribute('data-goto'));
+  let cur='';
+  function mark(id){
+    if(id===cur)return;cur=id;
+    for(const a of links){const on=a.getAttribute('data-goto')===id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','true');else a.removeAttribute('aria-current')}
+    const a=links[ids.indexOf(id)];
+    if(a&&nav.scrollWidth>nav.clientWidth+4){
+      const l=a.offsetLeft-nav.offsetLeft,r=l+a.offsetWidth;
+      if(l<nav.scrollLeft+16||r>nav.scrollLeft+nav.clientWidth-16)nav.scrollTo({left:Math.max(0,l-nav.clientWidth/2+a.offsetWidth/2),behavior:'smooth'});
+    }
+  }
+  // Mục đang xem = mục cuối cùng có mép trên đã qua 40% chiều cao màn hình (mục ẩn bỏ qua).
+  function spy(){
+    const view=document.getElementById('setupView');
+    if(!view||view.hidden)return;
+    const y=window.innerHeight*0.4;let best=ids[0];
+    for(const id of ids){const s=document.getElementById(id);if(!s||s.hidden||!s.offsetParent)continue;if(s.getBoundingClientRect().top<=y)best=id}
+    if(window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4){for(let i=ids.length-1;i>=0;i--){const s=document.getElementById(ids[i]);if(s&&!s.hidden&&s.offsetParent){best=ids[i];break}}}
+    mark(best);
+  }
+  nav.addEventListener('click',ev=>{const a=ev.target&&ev.target.closest?ev.target.closest('a[data-goto]'):null;if(a)mark(a.getAttribute('data-goto'))});
+  // Nút lên đầu trang.
+  const top=document.createElement('button');top.type='button';top.className='to-top';top.setAttribute('aria-label','Lên đầu trang');top.title='Lên đầu trang';top.textContent='↑';
+  top.addEventListener('click',()=>{const rm=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;window.scrollTo({top:0,behavior:rm?'auto':'smooth'})});
+  document.body.appendChild(top);
+  let tick=false;
+  function onScroll(){if(tick)return;tick=true;requestAnimationFrame(()=>{tick=false;top.classList.toggle('show',window.scrollY>900);spy()})}
+  window.addEventListener('scroll',onScroll,{passive:true});
+  window.addEventListener('resize',onScroll);
+  window.addEventListener('hashchange',()=>setTimeout(onScroll,60));
+  setTimeout(onScroll,300);
+})();

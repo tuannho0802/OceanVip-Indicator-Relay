@@ -6,6 +6,7 @@ import { ZL_CSS, ZL_JS } from './ui-zalo'
 import { SKIP_CSS, SKIP_JS } from './ui-skip'
 import { PARITY_CSS, PARITY_JS } from './ui-parity'
 import { CHART_CSS, CHART_JS } from './ui-chart'
+import { POLISH_CSS, POLISH_JS, UPD_CSS } from './ui-polish'
 
 /**
  * Trang quản lý của Worker (một trang, JS thuần, không thư viện) và trang hướng dẫn /help.
@@ -137,6 +138,8 @@ ${ZL_CSS}
 ${SKIP_CSS}
 ${CHART_CSS}
 ${PARITY_CSS}
+${POLISH_CSS}
+${UPD_CSS}
 `
 
 const CLIENT_JS = String.raw`
@@ -268,6 +271,7 @@ const CLIENT_JS = String.raw`
   function render() {
     if (window.oceanFx && window.oceanFx.swap) window.oceanFx.swap(root, draw)
     else draw()
+    if (typeof polishAfter === 'function') polishAfter()
   }
   function draw() {
     root.textContent = ''
@@ -953,7 +957,9 @@ const CLIENT_JS = String.raw`
         'Admin cấp quyền: ở thẻ VPS chọn người dùng, tick đúng các tài khoản MT cho phép (ví dụ 2/3 tài khoản) rồi bấm “+ Cấp cho người dùng”. Người đó chỉ thấy và bật/tắt được các tài khoản được tick; muốn đổi thì tick/bỏ tick ngay ở dòng của họ.',
         'Nếu hiện “Đang chờ VPS áp dụng”: tunnel đang rớt, VPS sẽ tự áp dụng khi liên lạc lại với Worker (thường trong vài chục giây).'
       ])),
-      h('p', { class: 'muted' }, 'Hướng dẫn vận hành Worker dành cho Admin: ', h('a', { href: '/help', text: '/help' })))
+      h('p', { class: 'muted' }, 'Hướng dẫn vận hành Worker dành cho Admin: ', h('a', { href: '/help', text: '/help' })),
+      // Chẩn đoán Worker (Admin): lỗi gần đây kèm mã, kết quả từng bước Cron, hàng đợi giao VPS/Telegram/Zalo. Tệp không chứa khóa.
+      S.user.role === 'admin' ? h('p', { class: 'muted', 'data-fx-key': 'diag' }, 'Gặp sự cố? ', h('a', { href: '/api/diag?download=1', download: '', text: 'Tải chẩn đoán Worker (.json)' }), ' rồi gửi cho người hỗ trợ cùng gói chẩn đoán của bản cài (trang Cài đặt trên VPS → Chẩn đoán). Tệp không chứa khóa hay token.') : null)
   }
 
   // ---------- thao tác ----------
@@ -1244,6 +1250,7 @@ ${ZL_JS}
 ${SKIP_JS}
 ${PARITY_JS}
 ${HC_JS}
+${POLISH_JS}
   root.addEventListener('click', function (ev) {
     var el = ev.target
     if (el.hasAttribute && el.hasAttribute('data-sel') && el.select) el.select()

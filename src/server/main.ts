@@ -6,7 +6,8 @@ loadEnvIfPresent('server.env')
 import { createApp } from './app'
 import { APP_VERSION, ConfigError, defaultDataDir, ensureDataDir, loadConfig, type ServerConfig } from './config'
 import { HealthMonitor } from './health'
-import { createLogger } from './log'
+import { LogControl, LogRing, createLogger } from './log'
+import { runOfflineDiag } from './diag-cli'
 import { RetentionJob } from './retention'
 import { Runtime } from './runtime'
 import { SetupController } from './setup'
@@ -62,8 +63,17 @@ if (process.argv[2] === 'info') {
   process.exit(0)
 }
 
+// `node server.mjs diag`: xuất gói chẩn đoán ngay cả khi Server không lên được (đọc thẳng DB + tệp log), in đường dẫn tệp.
+if (process.argv[2] === 'diag') {
+  ensureDataDir(cfg)
+  process.exit(runOfflineDiag(cfg, APP_VERSION))
+}
+
 ensureDataDir(cfg)
-const log = createLogger(cfg.logLevel, cfg.logDir)
+// Bộ nhớ log gần đây (trang Chẩn đoán) + công tắc "log chi tiết N phút" (không cần sửa server.env, không cần chạy lại).
+const logRing = new LogRing(400)
+const logControl = new LogControl(cfg.logLevel)
+const log = createLogger(cfg.logLevel, cfg.logDir, 'server', { ring: logRing, control: logControl })
 process.on('uncaughtException', (e) => {
   log.error(`uncaughtException: ${String(e.stack ?? e).slice(0, 500)}`)
   process.exit(1)
@@ -72,6 +82,7 @@ process.on('unhandledRejection', (e) => log.error(`unhandledRejection: ${String(
 
 let runtime: Runtime | null = null
 let tgPush: TelegramPush | null = null
+let health: HealthMonitor | null = null
 // Lúc (giây) tín hiệu mới nhất về TỚI Server (tín hiệu kéo bù mang giờ nhận cũ nên tính cả lúc lưu): trình cập nhật chờ rảnh theo mốc này.
 let lastIngestSec = 0
 let lastSignalAt: () => number | null = () => null
@@ -103,6 +114,15 @@ const app = createApp(cfg, {
   onSwitched: () => runtime?.sync?.notifyAccounts(),
   onParamsChanged: () => runtime?.sync?.notifyAccounts(),
   update: updater,
+  diag: {
+    ring: logRing,
+    control: logControl,
+    live: {
+      telegram_push: () => (tgPush ? { sent: tgPush.sent, last_error: tgPush.lastError || null } : null),
+      update: () => updater.view(),
+      health: () => health?.status() ?? null,
+    },
+  },
   setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols() }),
 })
 runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d),
@@ -120,7 +140,7 @@ tgPush = new TelegramPush({
 tgPush.start()
 app.chart.start()
 // Cảnh báo sức khỏe qua Telegram (terminal mất liên lạc, Algo Trading tắt, gửi Telegram lỗi khi VPS chạy một mình). Nhóm nhận do người dùng chọn.
-const health = new HealthMonitor({
+health = new HealthMonitor({
   db: app.store.db,
   terminals: () => app.store.terminals(),
   flags: app.eaFlags,
@@ -130,7 +150,7 @@ const health = new HealthMonitor({
   title: () => `${app.telegram.format().brand || DEFAULT_TG_BRAND} · ${cfg.serverId || 'VPS'}`,
   standalone: () => !cfg.workerUrl,
 })
-app.telegram.healthStatus = () => health.status()
+app.telegram.healthStatus = () => health?.status() ?? null
 health.start()
 // Ảnh tổng kết lợi nhuận (định kỳ + chạm mốc) gửi vào các nhóm người dùng chọn.
 app.profit.start()
@@ -160,7 +180,7 @@ const shutdown = () => {
   updater.stop()
   tgPush?.stop()
   app.chart.stop()
-  health.stop()
+  health?.stop()
   runtime?.stop()
   app.close()
   process.exit(0)

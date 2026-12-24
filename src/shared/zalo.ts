@@ -15,6 +15,7 @@
  * Quy tắc như Telegram: 1 bot gán cho nhiều nhóm, 1 nhóm đúng 1 bot (`chat_id` duy nhất trong một VPS).
  */
 
+import { type ChartStyle, parseChartStyleInput, sameChartStyle, sanitizeChartStyle } from './chart-style'
 import { parseSkipInput, sameSkip, sanitizeSkip } from './msg-skip'
 import { type TgTemplates, applyTemplateEdit, nfcText, sameTemplates, sanitizeTemplates } from './tg-format'
 import { DEFAULT_FOLLOW_URL, DEFAULT_TG_SYMS, cleanTgName, parseFollowInput, parseTgSymsInput, sameTgSyms, sanitizeFollow, sanitizeTgSyms } from './telegram'
@@ -59,6 +60,8 @@ export type ZlGroupDoc = {
   skip?: string[]
   /** Ảnh chart vị thế kèm tin Entry (bản 0.1.7, mặc định tắt). Vắng = bên gửi là bản cũ chưa biết (gộp giữ giá trị bên kia). */
   chart?: boolean
+  /** Kiểu ảnh chart của nhóm (src/shared/chart-style.ts, bản 0.1.8). Vắng = mặc định / bên gửi là bản cũ (gộp giữ giá trị bên kia). */
+  chart_style?: ChartStyle
 }
 export type ZlPart = { bots: ZlBotDoc[]; groups: ZlGroupDoc[] }
 
@@ -74,7 +77,7 @@ export type ZlCheck = {
 
 /** Một nhóm Zalo sẽ nhận tín hiệu (đang bật, có bot còn sống). */
 export type ZlRoute = {
-  group: { id: string; name: string; chat_id: string; quote_prev: boolean; card: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; follow: string; skip?: string[]; chart?: boolean }
+  group: { id: string; name: string; chat_id: string; quote_prev: boolean; card: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; follow: string; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }
   bot: { id: string; name: string; token: string }
 }
 
@@ -157,6 +160,7 @@ export function sanitizeZlPart(input: unknown): ZlPart | undefined {
     const syms = sanitizeTgSyms(g.syms)
     const follow = sanitizeFollow(g.follow)
     const skip = sanitizeSkip(g.skip)
+    const chartStyle = sanitizeChartStyle(g.chart_style)
     out.groups.push({
       id: g.id,
       name,
@@ -172,6 +176,7 @@ export function sanitizeZlPart(input: unknown): ZlPart | undefined {
       ...(follow !== undefined ? { follow } : {}),
       ...(skip !== undefined ? { skip } : {}),
       ...(typeof g.chart === 'boolean' ? { chart: g.chart } : {}),
+      ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}),
     })
     seen.add(g.id)
   }
@@ -237,7 +242,10 @@ export function mergeZlParts(primary: ZlPart | undefined, other: ZlPart | undefi
   })
   // Ảnh chart (0.1.7): nhóm thắng đến từ bản cũ chưa biết `chart` thì giữ công tắc của bên kia.
   const alt = new Map([...primary.groups, ...other.groups].filter((g) => !g.deleted && g.chart !== undefined).map((g) => [g.id, g.chart as boolean]))
-  const groups = groups0.map((g) => (g.deleted || g.chart !== undefined || !alt.has(g.id) ? g : { ...g, chart: alt.get(g.id) as boolean }))
+  const groups1 = groups0.map((g) => (g.deleted || g.chart !== undefined || !alt.has(g.id) ? g : { ...g, chart: alt.get(g.id) as boolean }))
+  // Kiểu ảnh chart (0.1.8): nhóm thắng đến từ bản cũ chưa biết `chart_style` thì giữ kiểu của bên kia.
+  const altStyle = new Map([...primary.groups, ...other.groups].filter((g) => !g.deleted && g.chart_style !== undefined).map((g) => [g.id, g.chart_style as ChartStyle]))
+  const groups = groups1.map((g) => (g.deleted || g.chart_style !== undefined || !altStyle.has(g.id) ? g : { ...g, chart_style: altStyle.get(g.id) as ChartStyle }))
   return normalizeZlPart({ bots: pick(primary.bots, other.bots), groups }, now)
 }
 
@@ -253,7 +261,7 @@ export function zlRoutesOf(part: ZlPart | undefined): ZlRoute[] {
     const b = bots.get(g.bot)
     if (!b) continue
     out.push({
-      group: { id: g.id, name: g.name, chat_id: g.chat_id, quote_prev: g.quote_prev, card: g.card, need_entry: g.need_entry !== false, ...(g.tpl ? { tpl: g.tpl } : {}), syms: zlSymsOf(g), follow: zlFollowOf(g), ...(g.skip && g.skip.length > 0 ? { skip: g.skip } : {}), ...(g.chart === true ? { chart: true } : {}) },
+      group: { id: g.id, name: g.name, chat_id: g.chat_id, quote_prev: g.quote_prev, card: g.card, need_entry: g.need_entry !== false, ...(g.tpl ? { tpl: g.tpl } : {}), syms: zlSymsOf(g), follow: zlFollowOf(g), ...(g.skip && g.skip.length > 0 ? { skip: g.skip } : {}), ...(g.chart === true ? { chart: true } : {}), ...(g.chart_style ? { chart_style: g.chart_style } : {}) },
       bot: { id: b.id, name: b.name, token: b.token },
     })
   }
@@ -675,9 +683,16 @@ function groupFields(p: ZlPart, b: Record<string, unknown>, ex: ZlGroupDoc | und
     if (!kr.ok) return { ok: false, status: 400, error: kr.error }
     skip = kr.value
   }
+  // Kiểu ảnh chart (chart-style, 0.1.8): gộp phần gửi lên vào kiểu đang có; null = về mặc định.
+  let chartStyle = ex?.chart_style
+  if ('chart_style' in b) {
+    const cr = parseChartStyleInput(b.chart_style, ex?.chart_style)
+    if (!cr.ok) return { ok: false, status: 400, error: cr.error }
+    chartStyle = cr.value
+  }
   return {
     ok: true,
-    g: { name, chat_id: chatId, bot, enabled: en, quote_prev: qp, card: cd, ...(ne ? {} : { need_entry: false as const }), ...(tp.value !== undefined ? { tpl: tp.value } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), chart: chv },
+    g: { name, chat_id: chatId, bot, enabled: en, quote_prev: qp, card: cd, ...(ne ? {} : { need_entry: false as const }), ...(tp.value !== undefined ? { tpl: tp.value } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), chart: chv, ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}) },
   }
 }
 
@@ -703,7 +718,9 @@ const sameGroup = (a: Omit<ZlGroupDoc, 'id' | 'updated'>, b: ZlGroupDoc): boolea
   a.follow === b.follow &&
   (a.skip === undefined) === (b.skip === undefined) &&
   sameSkip(a.skip, b.skip) &&
-  (a.chart === true) === (b.chart === true)
+  (a.chart === true) === (b.chart === true) &&
+  (a.chart_style === undefined) === (b.chart_style === undefined) &&
+  sameChartStyle(a.chart_style, b.chart_style)
 
 export function zlUpdateGroup(p: ZlPart, id: string, b: Record<string, unknown>, now: number): ZlEdit {
   const ex = liveGroup(p, id)

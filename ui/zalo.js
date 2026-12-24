@@ -205,7 +205,7 @@
     // Bỏ qua từng loại tin (msg-skip): khối dùng chung với nhóm Telegram (ui/telegram.js → window.oceanSkip). Entry khóa bật.
     if(window.oceanSkip)row.append(window.oceanSkip.block(g,list=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{skip:list}),list.length?'Đã lưu: nhóm bỏ qua '+list.length+' loại tin.':'Đã lưu: nhóm nhận mọi loại tin.'),'Zalo '+g.name));
     // Ảnh chart vị thế kèm tin Entry (chart-capture, ui/chart.js). Ảnh Zalo tính vào hạn mức tin của bot.
-    if(window.oceanChart)row.append(window.oceanChart.row(g,b=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),b.chart?'Đã bật: tin Entry gửi vào nhóm Zalo này sẽ kèm ảnh chart (mỗi ảnh tính vào hạn mức tin của bot).':'Đã tắt ảnh chart của nhóm này.')));
+    if(window.oceanChart)row.append(window.oceanChart.row(g,b=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),'chart_style' in b?(b.chart_style===null?'Đã đưa kiểu ảnh chart của nhóm về mặc định.':'Đã lưu kiểu ảnh chart của nhóm.'):b.chart?'Đã bật: tin Entry gửi vào nhóm Zalo này sẽ kèm ảnh chart (mỗi ảnh tính vào hạn mức tin của bot).':'Đã tắt ảnh chart của nhóm này.')));
     if(!g.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
     row.append(checkBlock(g.check));
     return row;

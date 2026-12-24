@@ -3,3 +3,20 @@
 .oc-chart input[type=checkbox]{flex:none!important;min-width:0!important;width:auto}
 .oc-chart-prev{margin:6px 0 2px;display:grid;gap:6px}
 .oc-chart-prev img{display:block;width:100%;max-width:960px;height:auto;border-radius:8px;border:1px solid var(--line,#2a2e39);background:#131722}
+/* Kiểu ảnh chart theo nhóm (chart-style, 0.1.8). */
+.oc-style{margin:4px 0 2px;border:1px solid var(--line,#2a2e39);border-radius:8px;padding:0 10px}
+.oc-style[open]{padding-bottom:10px}
+.oc-style-sum{cursor:pointer;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;list-style:none}
+.oc-style-sum::-webkit-details-marker{display:none}
+.oc-style-sum::before{content:'▸';opacity:.6;transition:transform .15s}
+.oc-style[open] .oc-style-sum::before{transform:rotate(90deg)}
+.oc-style-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 14px;align-items:end}
+.oc-f,.oc-style label.oc-f{display:grid;gap:4px;min-width:0;margin:0;font-weight:400}
+.oc-fl{font-size:12px;opacity:.75;font-weight:600}
+.oc-sel{min-width:0;width:100%}
+.oc-color{width:46px;height:32px;padding:2px;border-radius:6px;border:1px solid var(--line,#2a2e39);background:transparent;cursor:pointer}
+.oc-color:disabled{opacity:.35;cursor:not-allowed}
+.oc-wick{display:flex;gap:8px;align-items:center}
+.oc-wick input[type=checkbox]{flex:none!important;min-width:0!important;width:auto}
+.oc-style-grid .grow{grid-column:1/-2}
+@media (max-width:560px){.oc-style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oc-style-grid .grow{display:none}}

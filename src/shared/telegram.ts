@@ -16,6 +16,7 @@ import { normSymbol, parseSymbolList } from './symbols'
 import { type ZlPart, mergeZlParts, normalizeZlPart, sanitizeZlPart } from './zalo'
 import { type PfPart, mergePfParts, sanitizePfPart } from './profit-cfg'
 import { type VsPart, mergeVsParts, sanitizeVsPart } from './vps-settings'
+import { type ChartStyle, sanitizeChartStyle } from './chart-style'
 import { sanitizeSkip } from './msg-skip'
 
 export const TG_API = 'https://api.telegram.org'
@@ -41,7 +42,8 @@ export type TgBotDoc = { id: string; name: string; token: string; updated: numbe
 /** `follow`: link theo dõi ở dải cuối ảnh tổng kết lợi nhuận của nhóm ('' = không vẽ dải). Vắng = mặc định DEFAULT_FOLLOW_URL. */
 /** `skip`: các loại tin KHÔNG gửi vào nhóm (src/shared/msg-skip.ts, bản 0.1.7 round 6). Vắng = không bỏ gì / bên gửi là bản cũ. Không bao giờ có `entry`. */
 /** `chart`: nhóm nhận ảnh chart vị thế kèm tin Entry (bản 0.1.7, mặc định tắt). Vắng = bên gửi là bản cũ chưa biết (gộp giữ giá trị bên kia). */
-export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false; syms?: string[]; follow?: string; skip?: string[]; chart?: boolean }
+/** `chart_style`: kiểu ảnh chart của nhóm (src/shared/chart-style.ts, bản 0.1.8). Vắng = mặc định / bên gửi là bản cũ (gộp giữ giá trị bên kia). */
+export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false; syms?: string[]; follow?: string; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }
 /** `fmt`: từ khóa nhận diện loại thông báo + múi giờ của cả phạm vi (VPS). Vắng = mặc định / bên gửi là bản cũ. */
 /** `health`: cấu hình cảnh báo sức khỏe hệ thống (src/shared/health.ts), đi cùng bản đồng bộ để sửa ở VPS hay Worker đều được. Bản cũ không có. */
 /** `zl`: bot + nhóm Zalo (src/shared/zalo.ts) của cùng VPS, đồng bộ cùng bản này. Vắng = bên gửi là bản cũ chưa biết Zalo (giữ phần của bên kia). */
@@ -66,7 +68,7 @@ export type TgCheck = {
   migrated_to?: string
 }
 
-export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; skip?: string[]; chart?: boolean }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
+export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
 
 export const emptyTgDoc = (): TgDoc => ({ v: 1, bots: [], chats: [] })
 
@@ -238,7 +240,8 @@ export function sanitizeTgDoc(input: unknown): TgDoc {
     const syms = sanitizeTgSyms(c.syms)
     const follow = sanitizeFollow(c.follow)
     const skip = sanitizeSkip(c.skip)
-    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), ...(typeof c.chart === 'boolean' ? { chart: c.chart } : {}) })
+    const chartStyle = sanitizeChartStyle(c.chart_style)
+    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), ...(typeof c.chart === 'boolean' ? { chart: c.chart } : {}), ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}) })
     seen.add(c.id)
   }
   const health = sanitizeHealthCfg(input.health)
@@ -318,6 +321,8 @@ export function mergeTgDocs(primary: TgDoc, other: TgDoc, now: number): TgDoc {
     if (c.skip === undefined && alt && !alt.deleted && alt.skip !== undefined) out = { ...out, skip: alt.skip }
     // Ảnh chart (0.1.7): bản thắng đến từ bản cũ chưa biết `chart` thì giữ công tắc của bên kia.
     if (c.chart === undefined && alt && !alt.deleted && alt.chart !== undefined) out = { ...out, chart: alt.chart }
+    // Kiểu ảnh chart (0.1.8): bản thắng đến từ bản cũ chưa biết `chart_style` thì giữ kiểu của bên kia.
+    if (c.chart_style === undefined && alt && !alt.deleted && alt.chart_style !== undefined) out = { ...out, chart_style: alt.chart_style }
     return out
   })
   // Cấu hình cảnh báo: bản mới hơn thắng; bản cài đời cũ không gửi `health` thì giữ bản đang có (không bị xóa mất).
@@ -346,7 +351,7 @@ export function tgRoutesOf(doc: TgDoc): TgRoute[] {
     const b = bots.get(c.bot)
     if (!b) continue
     out.push({
-      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}), syms: tgSymsOf(c), ...(c.skip && c.skip.length > 0 ? { skip: c.skip } : {}), ...(c.chart === true ? { chart: true } : {}) },
+      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}), syms: tgSymsOf(c), ...(c.skip && c.skip.length > 0 ? { skip: c.skip } : {}), ...(c.chart === true ? { chart: true } : {}), ...(c.chart_style ? { chart_style: c.chart_style } : {}) },
       bot: { id: b.id, name: b.name, token: b.token },
       ...(doc.fmt ? { fmt: doc.fmt } : {}),
     })

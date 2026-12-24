@@ -449,15 +449,41 @@ export const PARITY_JS = String.raw`
         now(e ? e.retentionDays + ' ngày' : '')),
       h('p', { class: 'muted', text: 'Lọc symbol theo từng tài khoản MT: đặt ở tab Bật/tắt EA (mỗi tài khoản một ô; Worker đặt cho tài khoản nào thì Worker thắng bản cài). Ngày tự xóa ở đây là của VPS; Worker tự xóa tín hiệu của mình theo ô ở tab Tín hiệu.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt VPS' }))))
+    // Cập nhật phần mềm (bản 0.1.8): chu kỳ tự kiểm bản mới + tự cài sửa được từ đây; nút Cập nhật ngay vẫn ở trên VPS.
+    add(out, h('h2', { text: 'Cập nhật phần mềm của VPS' }))
+    var u = e && e.upd
+    var hrs = s.updHours === null || s.updHours === undefined ? 6 : s.updHours
+    var hOpts = [[0, 'Tắt (chỉ kiểm khi bấm nút trên VPS)'], [1, 'Mỗi 1 giờ'], [3, 'Mỗi 3 giờ'], [6, 'Mỗi 6 giờ (mặc định)'], [12, 'Mỗi 12 giờ'], [24, 'Mỗi ngày'], [168, 'Mỗi tuần']]
+    if (hOpts.every(function (o) { return o[0] !== hrs })) hOpts.push([hrs, 'Mỗi ' + hrs + ' giờ'])
+    var when = function (t) { if (!t) return 'chưa có'; var ms = t > 1e12 ? t : t * 1000; try { return new Date(ms).toLocaleString('vi-VN') } catch (x) { return String(t) } }
+    add(out, h('form', { class: 'card vs-f vs-upd', 'data-form': 'vsUpd' },
+      u ? h('ul', { class: 'vs-upd-st' },
+        h('li', { text: 'VPS đang chạy bản ' + (u.current || '?') + (u.latest ? ' · bản mới nhất trên GitHub: ' + u.latest + (u.newer ? ' (có bản mới)' : ' (đã mới nhất)') : '') }),
+        h('li', { class: 'muted', text: 'Lần kiểm gần nhất: ' + when(u.lastCheckAt) + (u.nextCheckAt ? ' · lần tới: ' + when(u.nextCheckAt) : '') }),
+        u.canInstall ? null : h('li', { class: 'muted', text: 'VPS này không tự cài được: ' + (u.reason || 'không rõ lý do') })) : h('p', { class: 'muted', text: 'VPS chưa gửi trạng thái cập nhật (bản cài cũ hơn 0.1.8). Cài đặt dưới đây VPS nhận khi lên 0.1.8.' }),
+      h('label', { text: 'Tự kiểm tra bản mới trên GitHub' },
+        h('select', { name: 'updHours', 'data-v0': String(hrs) }, hOpts.map(function (o) { return h('option', { value: String(o[0]), selected: o[0] === hrs ? true : null, text: o[1] }) }))),
+      h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', class: 'sw', name: 'updAuto', 'data-v0': s.updAuto === false ? '0' : '1', checked: s.updAuto === false ? null : true }), 'Tự cài khi có bản mới'),
+      h('p', { class: 'muted', text: 'Bộ cài chỉ tải từ trang phát hành GitHub của dự án và phải khớp SHA-256. VPS cài lúc không có tín hiệu trong 1 phút, giữ nguyên cài đặt và dữ liệu, bản mới lỗi thì tự quay lại bản cũ. Muốn cài ngay thì bấm Cập nhật ngay ở trang Cài đặt trên VPS.' }),
+      h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt cập nhật' }))))
     add(out, h('h2', { text: 'Chỉ sửa được trên chính VPS' }))
     add(out, h('div', { class: 'card' }, h('table', { class: 'vs-only' }, h('tbody', null, [
       ['Mã kết nối', 'Đổi sai từ xa là VPS mất liên lạc với Worker. Lấy mã ở tab Kết nối, dán ở trang Cài đặt của VPS.'],
       ['Cổng Gateway', 'Cổng nội bộ giữa EA trong MT5 và VPS; đổi xong phải sửa InpGateway trong MT5 ngay trên VPS.'],
-      ['Cập nhật phần mềm', 'Cài bản mới phải chạy tại VPS (tải, kiểm SHA-256, chạy lại dịch vụ). Phiên bản VPS đang chạy hiện ở tab Kết nối.'],
+      ['Cập nhật ngay / Kiểm tra ngay', 'Cài bản mới phải chạy tại VPS (tải, kiểm SHA-256, chạy lại dịch vụ). Chu kỳ tự kiểm và Tự cài thì sửa được ở trên.'],
       ['Việc trong MT5', 'Allow WebRequest, gắn EA, chuyển cổng cho MT4: làm trong MT5 trên VPS (trang Cài đặt của VPS có hướng dẫn).'],
       ['Xóa tín hiệu ngay', 'Nút xóa tín hiệu của VPS chỉ hiện khi mở trang từ chính VPS; Worker có nút riêng cho dữ liệu của Worker ở tab Tín hiệu.']
     ].map(function (r) { return h('tr', null, h('td', { text: r[0] }), h('td', { class: 'muted', text: r[1] })) })))))
     return out
+  }
+  forms.vsUpd = function (f) {
+    var b = {}
+    var hs = f.elements.namedItem('updHours')
+    var au = f.elements.namedItem('updAuto')
+    if (hs && hs.value !== hs.getAttribute('data-v0')) b.updHours = Number(hs.value)
+    if (au && (au.checked ? '1' : '0') !== au.getAttribute('data-v0')) b.updAuto = au.checked
+    if (Object.keys(b).length === 0) { toast('Bạn chưa đổi ô nào', true); return }
+    call('PATCH', '/api/vset/' + S.parServer, b).then(function (r) { if (r) { S.vs = { d: r, server: S.parServer }; toast(r.changed === false ? 'Không có gì thay đổi' : 'Đã lưu. VPS nhận trong vài giây khi đang online.'); render() } })
   }
   forms.vsSave = function (f) {
     // Chỉ gửi ô đã đổi so với lúc trang hiện (ô khác giữ mốc sửa cũ, nên sửa cùng lúc trên VPS ô khác không bị đè).

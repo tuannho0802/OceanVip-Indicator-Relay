@@ -11,6 +11,7 @@ import './zalo-api'
 import { zlRoute } from './zalo-routes'
 import { pfRoute, vsRoute } from './parity'
 import { chartRoute } from './chart'
+import { diagRoute } from './diag'
 import { MAX_RETENTION_DAYS, getRetentionDays, lastRun, purge, setRetentionDays, stats } from './retention'
 
 /**
@@ -236,7 +237,7 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
   const m = req.method
   const parts = p.split('/').filter(Boolean) // ['api', 'servers', ':id', 'code']
   const head = parts[1] ?? ''
-  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea', 'tg', 'zl', 'pf', 'vset', 'chart'].includes(head)) return null
+  if (!['session', 'login', 'logout', 'password', 'overview', 'servers', 'hooks', 'users', 'signals', 'ea', 'tg', 'zl', 'pf', 'vset', 'chart', 'diag'].includes(head)) return null
 
   // Chống CSRF: yêu cầu ghi từ trình duyệt phải cùng nguồn (cookie còn SameSite=Strict).
   if (m !== 'GET' && m !== 'HEAD') {
@@ -305,6 +306,9 @@ export async function appRoute(req: Request, env: Env, ctx: Ctx, url: URL, deps:
   if (u.must_change === 1) return err(403, 'must_change_password', 'Hãy đổi mật khẩu trước khi dùng tiếp')
 
   if (head === 'overview' && m === 'GET') return overview(env, u, workerUrl, now)
+
+  // ---- Chẩn đoán Worker (diag.ts): lỗi gần đây, kết quả từng bước Cron, hàng đợi giao VPS/Telegram/Zalo. Chỉ Admin. ----
+  if (head === 'diag' && parts.length === 2) return diagRoute(req, env, url, admin, now)
 
   // ---- Bật/tắt EA từ xa theo tài khoản MT + cấp quyền (ea.ts) ----
   if (head === 'ea') return eaRoute(req, env, parts, { id: u.id, role: u.role, username: u.username }, () => readBody(req), { now, fetchFn: deps.fetchFn })

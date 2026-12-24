@@ -216,11 +216,13 @@ export type LwcSeries = {
   createPriceLine(o: Props): unknown
   attachPrimitive(p: unknown): void
   priceToCoordinate(p: number): number | null
+  coordinateToPrice(y: number): number | null
   applyOptions(o: Props): void
 }
 export type LwcChart = {
   addSeries(kind: unknown, o?: Props): LwcSeries
-  timeScale(): { timeToCoordinate(t: number): number | null; logicalToCoordinate(l: number): number | null; setVisibleLogicalRange(r: { from: number; to: number }): void; fitContent(): void; width(): number }
+  timeScale(): { timeToCoordinate(t: number): number | null; logicalToCoordinate(l: number): number | null; setVisibleLogicalRange(r: { from: number; to: number }): void; fitContent(): void; width(): number; height(): number }
+  priceScale(id: string): { width(): number }
   takeScreenshot(): FakeCanvas
   remove(): void
 }

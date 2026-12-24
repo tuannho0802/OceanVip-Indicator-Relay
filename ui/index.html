@@ -237,12 +237,25 @@
         <option value="168">Mỗi tuần</option>
       </select>
       <label class="tg-inl"><input id="updAuto" type="checkbox"> Tự cài khi có bản mới</label>
-      <p class="hint">Bộ cài chỉ được tải từ trang phát hành GitHub của dự án qua HTTPS và phải khớp SHA-256 trong SHA256SUMS.txt, sai là bỏ. Server cài lúc không có tín hiệu nào trong 1 phút, giữ nguyên mã kết nối, khóa, cài đặt và dữ liệu, rồi tự bật lại Server và Gateway (mất vài phút). Bản mới không chạy được thì tự quay lại bản cũ và không tự cài lại bản đó. Tắt ô "Tự cài" nếu chỉ muốn được báo rồi tự bấm Cập nhật ngay. Nhật ký: C:\ProgramData\OceanRelay\logs\update.log.</p>
+      <p class="hint">Bộ cài chỉ được tải từ trang phát hành GitHub của dự án qua HTTPS và phải khớp SHA-256 trong SHA256SUMS.txt, sai là bỏ. Server cài lúc không có tín hiệu nào trong 1 phút, giữ nguyên mã kết nối, khóa, cài đặt và dữ liệu, rồi tự bật lại Server và Gateway (mất vài phút). Bản mới không chạy được thì tự quay lại bản cũ và không tự cài lại bản đó. Tắt ô "Tự cài" nếu chỉ muốn được báo rồi tự bấm Cập nhật ngay. Nhật ký: C:\ProgramData\OceanRelay\logs\update.log. Chu kỳ kiểm và ô Tự cài sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>), hai bên tự cập nhật cho nhau; Kiểm tra ngay và Cập nhật ngay chỉ có ở đây.</p>
       <div class="actions">
         <button class="btn ghost sm" id="btnUpdCheck" type="button">Kiểm tra ngay</button>
         <button class="btn primary sm" id="btnUpdInstall" type="button" hidden>Cập nhật ngay</button>
       </div>
       <div class="msg sm" id="updMsg" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="diagCard" hidden>
+      <h2>Chẩn đoán</h2>
+      <ul class="checks" id="diagStatus"></ul>
+      <p class="hint">Khi có sự cố (tín hiệu không tới EA, Telegram/Zalo không gửi, ảnh chart lỗi, cập nhật hỏng), bấm "Tải gói chẩn đoán" rồi gửi tệp .json cho người hỗ trợ. Tệp KHÔNG chứa khóa, token bot hay mã kết nối. Server không mở được thì chạy trong PowerShell: <code>C:\Program Files\OceanRelay\scripts\check-vps.ps1 -Diag</code>.</p>
+      <div class="actions">
+        <a class="btn primary sm" id="diagDownload" href="/api/diag?download=1" download>Tải gói chẩn đoán</a>
+        <button class="btn ghost sm" id="diagDebug" type="button">Bật log chi tiết 30 phút</button>
+        <button class="btn ghost sm" id="diagRefresh" type="button">Xem lại</button>
+      </div>
+      <details id="diagLogBox"><summary>Cảnh báo/lỗi gần đây</summary><pre class="diag-log" id="diagLog"></pre></details>
+      <div class="msg sm" id="diagMsg" role="status" aria-live="polite"></div>
     </section>
     </div>
   </div>
@@ -256,5 +269,6 @@
 <script src="/profit.js"></script>
 <script src="/health.js"></script>
 <script src="/update.js"></script>
+<script src="/diag.js"></script>
 </body>
 </html>

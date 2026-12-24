@@ -72,9 +72,27 @@ export function bareSymbol(field: string): string {
 /** Symbol/khung chỉ nhận ký tự an toàn (EA tách chuỗi bằng tìm ký tự, nên không cho ký tự lạ lọt qua). */
 const SAFE = /^[A-Za-z0-9._#@+-]{1,32}$/
 
+/**
+ * Dọn body trước khi tách trường:
+ *  - bỏ ký tự vô hình (BOM, zero-width space/joiner, word joiner) mà trình soạn alert hoặc proxy chèn vào: trước đây một ký tự
+ *    zero-width dính vào symbol làm cả tín hiệu thành khuôn lạ (không giao cho EA, không gửi Telegram);
+ *  - bỏ MỘT cặp dấu nháy bao ngoài cả body (`"..."`, `'...'`, dấu nháy cong): người dùng hay gõ nháy quanh Message của alert,
+ *    hoặc proxy gửi body dạng chuỗi JSON. Trước đây dấu nháy cuối dính vào số TP3 nên tín hiệu bị xếp vào khuôn lạ.
+ */
+export function cleanBody(body: string): string {
+  let t = body.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').replace(/\r/g, '').trim()
+  const pairs: Record<string, string> = { '"': '"', "'": "'", '\u201C': '\u201D', '\u2018': '\u2019', '`': '`' }
+  const close = pairs[t[0] ?? '']
+  if (t.length >= 2 && close !== undefined && t.endsWith(close)) {
+    const inner = t.slice(1, -1)
+    // Chỉ bỏ khi bên trong không còn cùng loại nháy (tránh cắt nhầm body tự có nháy ở hai đầu hai trường khác nhau).
+    if (!inner.includes(t[0] as string) && !inner.includes(close)) t = inner.trim()
+  }
+  return t
+}
+
 export function parseAlert(body: string): Parsed {
-  const fields = body
-    .replace(/\r/g, '')
+  const fields = cleanBody(body)
     .split('|')
     .map((x) => x.trim())
     .filter((x) => x.length > 0)

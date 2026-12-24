@@ -14,7 +14,7 @@ function latLine(l){if(!l)return null;const p=[];
 const ago=s=>s<60?s+'s':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';
 function lv(label,val,cls){const d=el('div',cls);d.append(el('small','',label),el('span','',fmt(val)));return d}
 function signalCard(s,now){
-  const c=el('div','card'+(s.expired?' exp':''));c.dataset.fxKey='sig-'+s.id;const r=el('div','row');
+  const c=el('div','card sig'+(s.side==='buy'||s.side==='sell'?' sig-'+s.side:'')+(s.expired?' exp':''));c.dataset.fxKey='sig-'+s.id;const r=el('div','row');
   if(s.kind==='entry')r.append(el('span','badge '+s.side,s.side.toUpperCase()+' ENTRY'));
   else if(s.kind==='update')r.append(el('span','badge upd',(s.side||'').toUpperCase()+' · '+s.status));
   else r.append(el('span','badge unk','KHÔNG ĐỌC ĐƯỢC'));

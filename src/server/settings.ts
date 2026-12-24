@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT, isGwPort } from '../shared/defaults'
 import { type SymbolFilterMap, parseSymbolFilterMap } from '../shared/symbols'
 import { normalizeVpsSettings } from '../shared/vps-settings'
+import { writeFileAtomic } from './fsx'
 
 /**
  * Cài đặt do người dùng chỉnh trên giao diện web (trang Cài đặt), lưu ở <thư mục dữ liệu>/settings.json.
@@ -52,10 +53,8 @@ export function readSettings(file: string): Settings {
 
 /** Ghi nguyên tử (ghi tệp tạm rồi đổi tên) để mất điện giữa chừng không để lại tệp dở dang. */
 export function writeSettings(file: string, s: Settings): void {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(s, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  renameSync(tmp, file)
+  // Thử lại khi Windows/diệt virus khóa tệp trong chốc lát (fsx.ts).
+  writeFileAtomic(file, `${JSON.stringify(s, null, 2)}\n`)
 }
 
 export type Normalized = { ok: true; value: Settings; remove: (typeof SETTING_KEYS)[number][] } | { ok: false; error: string }

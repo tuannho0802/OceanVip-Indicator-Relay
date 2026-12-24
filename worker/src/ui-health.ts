@@ -35,7 +35,7 @@ export const HC_JS = String.raw`
       var row = h('div', { class: 'row' },
         h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', name: 'hc_' + k, checked: cfg[k] ? true : null }), HC_LABEL[k]))
       var m = HC_MIN[k]
-      if (m) add(row, h('label', { class: 'row', style: 'flex-direction:row' }, 'sau', h('input', { type: 'number', name: m[0], min: m[1], max: m[2], value: cfg[m[0]], style: 'width:5em' }), 'phút'))
+      if (m) add(row, h('label', { class: 'row hcmin', style: 'flex-direction:row' }, 'sau', h('input', { type: 'number', name: m[0], min: m[1], max: m[2], value: cfg[m[0]], style: 'width:5em' }), 'phút'))
       add(f, row)
     })
     add(f, h('div', { class: 'row' },

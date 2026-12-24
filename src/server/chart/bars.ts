@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS chart_bars (
   bars_json TEXT NOT NULL,         -- [[t,o,h,l,c],...] giờ UTC
   src TEXT,                        -- terminal đã trả
   at INTEGER NOT NULL
+);
+-- 0.1.8 (chart-style): mỗi nhóm chọn được khung nến riêng → lưu nến theo (tín hiệu, khung). Bảng cũ chỉ còn để đọc.
+CREATE TABLE IF NOT EXISTS chart_bars_tf (
+  signal_id INTEGER NOT NULL,
+  tf_min INTEGER NOT NULL,
+  bars_json TEXT NOT NULL,
+  src TEXT,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (signal_id, tf_min)
 );`
 
 export class ChartBars {
@@ -156,17 +165,28 @@ export class ChartBars {
     return true
   }
 
-  /** Lưu nến dùng cho ảnh của một tín hiệu (nút xem trước vẽ lại đúng ảnh). */
+  /** Lưu nến dùng cho ảnh của một tín hiệu theo khung (nút xem trước vẽ lại đúng ảnh). */
   remember(signalId: number, r: BarsResult): void {
     this.o.db
-      .prepare('INSERT OR REPLACE INTO chart_bars (signal_id, tf_min, bars_json, src, at) VALUES (?,?,?,?,?)')
+      .prepare('INSERT OR REPLACE INTO chart_bars_tf (signal_id, tf_min, bars_json, src, at) VALUES (?,?,?,?,?)')
       .run(signalId, r.tfMin, JSON.stringify(r.bars.map((x) => [x.t, x.o, x.h, x.l, x.c])), r.tid.slice(0, 64), this.now)
+    this.o.db.prepare('DELETE FROM chart_bars_tf WHERE at < ?').run(this.now - KEEP_SEC)
     this.o.db.prepare('DELETE FROM chart_bars WHERE at < ?').run(this.now - KEEP_SEC)
   }
 
-  /** Nến đã lưu cho tín hiệu (null = chưa có). */
-  stored(signalId: number): BarsResult | null {
-    const r = this.o.db.prepare('SELECT tf_min, bars_json, src, at FROM chart_bars WHERE signal_id = ?').get(signalId) as { tf_min: number; bars_json: string; src: string | null; at: number } | undefined
+  /**
+   * Nến đã lưu cho tín hiệu (null = chưa có). `tf` = khung muốn (vắng = bất kỳ khung nào đã lưu, ưu tiên bản mới).
+   * Đọc cả bảng cũ `chart_bars` (bản 0.1.7) để xem trước tín hiệu cũ sau khi cập nhật.
+   */
+  stored(signalId: number, tf?: string): BarsResult | null {
+    const want = tf === undefined ? null : tfMinutes(tf)
+    if (tf !== undefined && want === null) return null
+    type R = { tf_min: number; bars_json: string; src: string | null; at: number }
+    const q = (table: string) =>
+      (want === null
+        ? this.o.db.prepare(`SELECT tf_min, bars_json, src, at FROM ${table} WHERE signal_id = ? ORDER BY at DESC LIMIT 1`).get(signalId)
+        : this.o.db.prepare(`SELECT tf_min, bars_json, src, at FROM ${table} WHERE signal_id = ? AND tf_min = ?`).get(signalId, want)) as R | undefined
+    const r = q('chart_bars_tf') ?? q('chart_bars')
     if (!r) return null
     try {
       const bars = cleanBars(JSON.parse(r.bars_json))
