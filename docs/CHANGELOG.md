@@ -1,5 +1,15 @@
 # Lịch sử thay đổi
 
+## 0.2.2 · EA không đổi (MT5 0.12.0 · MT4 0.11.0)
+
+- **Soạn tin dạng khối (Beta)** cho mẫu tin Telegram và Zalo (bản cài và Worker, cả 6 loại Entry / 30% / TP1 / TP2 / TP3 / SL): không cần gõ thẻ HTML. Khối Dòng chữ (B / I / U / S / Chép / Ẩn), Dòng giá, Đường kẻ, Dòng trống, Trích dẫn, HTML nâng cao; nút chèn giá trị tín hiệu, bảng biểu tượng, kéo hoặc ↑ ↓ đổi chỗ; xem trước ngay khi gõ và máy chủ kiểm lại. Thẻ chọn loại thông báo (mỗi lúc mở một loại). **10 mẫu có sẵn**, mỗi mẫu tiếng Việt và tiếng Anh, đủ 6 loại, nạp một lần bấm. Mẫu vẫn lưu như cũ (chuỗi mẫu), mẫu cũ gõ tay mở được bằng khối (docs/MSG-EDITOR.md).
+- **Giao diện nhiều nhóm gọn hơn**: mỗi nhóm Telegram/Zalo là một dòng tóm tắt (tên, chat ID, bot đang gán, symbol, số loại tin bỏ, mẫu riêng, ảnh chart, trạng thái), bấm để mở, mặc định mở một nhóm một lúc; bên trong là các phần thu gọn. Thanh tìm và lọc (Đang nhận / Tạm tắt / Chưa gán bot, theo bot, Mở hết / Thu gọn hết) khi có từ 2 nhóm. Thẻ bot ghi "Đang gửi cho:" các nhóm. **Sao chép cài đặt** sang một hay nhiều nhóm cùng loại (chọn phần cần chép, không chép tên, chat ID, bot).
+- **Nhãn Beta** cho: Zalo, Nến ảnh chart, Ảnh chart vị thế, vai trò Kiểm chéo nến, Soạn tin dạng khối, Cách gửi ảnh chart và emoji.
+- **Cách gửi ảnh chart theo nhóm (Beta)** `chart_send_mode`: Gửi riêng (mặc định, như 0.2.1) hoặc Gửi chung tin Entry (một tin ảnh, chữ Entry làm chú thích). VPS chờ ảnh tối đa 15 giây; ảnh bị bỏ, quá giờ hoặc chú thích quá dài (Telegram 1024, Zalo 2000 ký tự) thì chữ đi ngay và ảnh đi riêng. Zalo gửi chung thì chú thích là chữ thường và đỡ 1 tin hạn mức.
+- **Tự thả emoji ngẫu nhiên theo nhóm (Beta)** `auto_react_enabled` (mặc định tắt), `auto_react_emojis` (1–12, mặc định 🔥 👍 💯 🏆 ⚡ 👏): bot thả một emoji vào tin tín hiệu nó vừa gửi, không thả vào tin SL. Chỉ Telegram (Zalo Bot API không có reaction).
+- Test: `test/msg-editor.test.ts`, `test/group-ui.test.ts`, `test/group-ui-worker.test.ts`, `test/send-options.test.ts`, `test/send-options-push.test.ts`.
+- Cần: bản cài 0.2.2 (VPS 0.2.1 tự cập nhật). EA không đổi. **Migration D1 0026_send_options** (deploy Worker tự áp).
+
 ## 0.2.1 · EA không đổi (MT5 0.12.0 · MT4 0.11.0)
 
 - **Ảnh xem trước #1354 (14:48) báo "đã kiểm, liền mạch" mà nến vẫn có lỗ 13:05 → 14:45**: nút Xem trước dùng lại nến mà bản 0.1.8 đã lưu khi gửi ảnh đó (0.1.8 lưu cả nến chưa kiểm) và không kiểm lại. Nay chỉ dùng lại nến đã qua chốt chặn của bản 0.2.1 (cột `ok`); nến bản cũ lưu bị bỏ, Xem trước xin nến mới và kiểm như ảnh thật. Ảnh thật cũng không dùng lại nến bản cũ.

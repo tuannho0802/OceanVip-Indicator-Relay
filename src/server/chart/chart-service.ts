@@ -177,9 +177,13 @@ export class ChartService {
   private again = false
   /** Ảnh đã dựng theo (tín hiệu, kiểu ảnh): các nhóm cùng kiểu dùng chung một ảnh. */
   private imgs = new Map<string, Promise<Img | null>>()
+  /** Ảnh đã dựng xong (cùng khóa với `imgs`), để đường đẩy hỏi KHÔNG CHỜ ảnh đã sẵn chưa (gửi ảnh chung tin Entry, 0.2.2). */
+  private ready = new Map<string, Img | null>()
   private lastCleanup = 0
   sent = 0
   lastError = ''
+  /** Một ảnh vừa dựng xong (send-options 0.2.2): đường đẩy chạy vòng gửi ngay để tin Entry kèm ảnh khỏi chờ nhịp 2 giây. */
+  onImageReady: (() => void) | null = null
 
   constructor(private readonly o: ChartServiceOptions) {
     o.db.exec(SCHEMA)
@@ -226,10 +230,33 @@ export class ChartService {
     for (const st of styles.values()) void this.image(signalId, st)
   }
 
+  /**
+   * Gửi ảnh chung tin Entry (send-options, 0.2.2 Beta): đường đẩy hỏi ảnh của tín hiệu theo kiểu ảnh của nhóm, KHÔNG chờ.
+   * `wait` = đang dựng (chưa có thì bắt đầu dựng), `ready` = có ảnh (nến đã kiểm đúng giờ), `none` = không có ảnh để gửi (bỏ ảnh / lỗi dựng).
+   */
+  photoFor(signalId: number, style?: ChartStyle): { state: 'wait' } | { state: 'ready'; png: Uint8Array; tf: string } | { state: 'none'; reason: string } {
+    const key = `${signalId}|${chartStyleKey(chartStyleOf(style))}`
+    if (this.ready.has(key)) {
+      const img = this.ready.get(key)
+      if (img?.png) return { state: 'ready', png: img.png, tf: img.tf }
+      return { state: 'none', reason: img ? `no_fresh_bars:${img.skip ?? 'no_bars'}` : 'render' }
+    }
+    if (!this.imgs.has(key)) void this.image(signalId, style)
+    return { state: 'wait' }
+  }
+
   /** Đường đẩy vừa gửi xong tin Entry (hoặc Worker đã gửi thay): nhóm bật ảnh chart thì lập lượt gửi ảnh. */
-  entrySent(x: { signalId: number; chat: string; grp: string; messageId: number | null; route: TgRoute | undefined; created: number }): void {
+  entrySent(x: { signalId: number; chat: string; grp: string; messageId: number | null; route: TgRoute | undefined; created: number; photo?: boolean }): void {
     if (!x.route || x.route.chart !== true) return
     const now = this.now
+    if (x.photo) {
+      // Ảnh đã đi CHUNG tin Entry (một tin ảnh): chỉ ghi trạng thái để giao diện hiện "đã gửi ảnh", không gửi ảnh riêng nữa.
+      this.o.db
+        .prepare("INSERT OR IGNORE INTO chart_outbox (signal_id, chat, grp, reply_to, state, tries, next_at, message_id, candles, error, created, updated) VALUES (?,?,?,?,'sent',1,0,?,1,'with_entry',?,?)")
+        .run(x.signalId, x.chat, x.grp, x.messageId, x.messageId, x.created, now)
+      this.sent++
+      return
+    }
     if (now - x.created > CHART_MAX_AGE_SEC) return
     this.o.db
       .prepare("INSERT OR IGNORE INTO chart_outbox (signal_id, chat, grp, reply_to, state, tries, next_at, created, updated) VALUES (?,?,?,?,'pending',0,0,?,?)")
@@ -267,6 +294,17 @@ export class ChartService {
       p = this.build(signalId, st, key, waitMs)
       this.imgs.set(key, p)
       if (this.imgs.size > 60) this.imgs.delete(this.imgs.keys().next().value as string)
+      const mine = p
+      void mine.then((img) => {
+        // Lỗi dựng (null) đã bỏ khóa khỏi `imgs` để lần sau dựng lại; vẫn ghi để người đang chờ biết là không có ảnh.
+        if (this.imgs.get(key) === mine || img === null) this.ready.set(key, img)
+        if (this.ready.size > 60) this.ready.delete(this.ready.keys().next().value as string)
+        try {
+          this.onImageReady?.()
+        } catch {
+          /* chỉ là nhắc chạy sớm */
+        }
+      })
     }
     return p
   }

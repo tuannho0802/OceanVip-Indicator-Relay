@@ -1,0 +1,78 @@
+/* Trình soạn tin dạng khối (Beta, 0.2.2, đi cùng ui/blocks.js). Worker chép y nguyên tệp này (BLOCKS_CSS trong worker/src/ui-blocks.ts).
+   Chỉ dùng biến màu có ở cả hai trang (--line, --panel, --panel2, --text, --muted, --accent, --bg) và CSS chạy trên Chrome 109 / Firefox 115. */
+.ob{border:1px solid var(--line);border-radius:12px;padding:10px;margin:6px 0;background:var(--panel2,var(--panel))}
+.ob [hidden]{display:none!important}
+.ob-head,.ob-row,.ob-seg,.ob-add,.ob-lang{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ob-head{margin-bottom:6px}
+.ob-title{font-weight:700}
+.ob-sp{flex:1}
+.ob-beta{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:1px 7px;border-radius:99px;border:1px solid var(--accent2,#e8b64a);color:var(--accent2,#e8b64a);margin-left:6px;vertical-align:1px}
+.ob-hint{font-size:12px;color:var(--muted)}
+.ob-btn{font:inherit;font-size:12px;line-height:1.2;padding:5px 9px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;transition:background-color .15s,border-color .15s,color .15s}
+.ob-btn:hover:not(:disabled){border-color:var(--accent)}
+.ob-btn:disabled{opacity:.4;cursor:default}
+.ob-btn.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff)}
+.ob-pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff);font-weight:600}
+.ob-ghost{background:transparent}
+.ob-x:hover:not(:disabled){border-color:#e05a6a;color:#e05a6a}
+.ob-small{font-size:11px;padding:3px 8px;margin-top:2px}
+.ob-chips,.ob-emo{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:4px 0 8px}
+.ob-chip{border-radius:99px;padding:3px 9px}
+.ob-emo{padding:6px;border:1px dashed var(--line);border-radius:10px}
+.ob-emo .ob-chip{font-size:16px;padding:2px 6px;min-width:32px}
+.ob-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:10px;align-items:start}
+.ob-side{position:sticky;top:120px}
+.ob-list{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ob-blk{border:1px solid var(--line);border-radius:10px;padding:6px 8px;background:var(--panel);transition:box-shadow .15s,border-color .15s,opacity .15s}
+.ob-blk:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px rgba(25,195,177,.15)}
+.ob-blk.ob-over{border-color:var(--accent);border-style:dashed}
+.ob-blk.ob-dragging{opacity:.45}
+.ob-blk .ob-row .ob-btn{padding:2px 7px}
+.ob-drag{cursor:grab;color:var(--muted);user-select:none;padding:0 2px;letter-spacing:-2px}
+.ob-type{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.ob-t-field .ob-type{color:var(--accent)}
+.ob-t-raw{border-style:dashed}
+.ob-body{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+/* Trang bản cài đặt ô nhập rộng 100% và phông mã cho .setup input: ghi đè trong trình soạn (độ ưu tiên cao hơn). */
+.ob input.ob-in[type=text],.ob select.ob-in,.ob textarea.ob-in{width:auto;min-height:0;margin:0;font:13px/1.35 "Segoe UI","Segoe UI Emoji",system-ui,sans-serif;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);min-width:0;box-shadow:none}
+.ob textarea.ob-in{width:100%}
+.ob textarea.ob-mono,.ob input.ob-in.ob-codein[type=text]{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+.ob-in{font:13px/1.35 "Segoe UI","Segoe UI Emoji",system-ui,sans-serif;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);min-width:0}
+.ob .ob-in:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(25,195,177,.15)}
+.ob .ob-grow{flex:1 1 140px}
+.ob input.ob-icon[type=text]{width:52px;flex:0 0 52px;text-align:center}
+.ob select.ob-sep,.ob select.ob-qv{flex:0 1 auto;max-width:112px}
+.ob-ta{width:100%;resize:vertical}
+.ob-mono,.ob-codein{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace}
+.ob-codein{color:var(--accent)}
+.ob-sty{display:inline-flex;gap:2px;flex-wrap:wrap}
+.ob-s{min-width:24px;padding:3px 5px}
+.ob-s-b{font-weight:800}.ob-s-i{font-style:italic}.ob-s-u{text-decoration:underline}.ob-s-s{text-decoration:line-through}
+.ob-add{margin-top:8px}
+.ob-add-sel{flex:0 0 auto;font-weight:600}
+.ob-adv{margin-top:8px}
+.ob-adv textarea{width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace}
+.ob-empty{padding:14px;text-align:center;color:var(--muted);border:1px dashed var(--line);border-radius:10px}
+.ob-bubble{white-space:pre-wrap;word-break:break-word;border-radius:12px 12px 12px 4px;padding:9px 11px;background:rgba(42,125,225,.12);border:1px solid rgba(42,125,225,.25);font:14px/1.45 "Segoe UI","Segoe UI Emoji",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;min-height:40px}
+.ob-bubble.zl{background:rgba(0,104,255,.08);border-color:rgba(0,104,255,.22);border-radius:12px}
+.ob-st-b{font-weight:700}.ob-st-i{font-style:italic}.ob-st-u{text-decoration:underline}.ob-st-s{text-decoration:line-through}
+.ob-st-code,.ob-st-pre{font-family:Consolas,"Cascadia Mono",ui-monospace,monospace;color:var(--accent)}
+.ob-st-spoiler{background:var(--line);border-radius:3px}
+.ob-st-quote{display:inline-block;border-left:3px solid var(--accent);padding-left:7px;width:100%;box-sizing:border-box}
+.ob-info{font-size:12px;color:var(--muted);margin-top:4px}
+.ob-info.warn{color:var(--warn,#c98a12)}
+.ob-info.bad{color:#e05a6a}
+.ob-tabs{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+.ob-tab{border-radius:99px;padding:5px 12px;font-weight:600}
+.ob-gal{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:6px 0 10px;background:var(--panel2,var(--panel))}
+.ob-gal-sum{cursor:pointer;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ob-gal .ob-lang{margin:8px 0}
+.ob-gal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.ob-card{border:1px solid var(--line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px;background:var(--panel)}
+.ob-card .ob-row{margin-top:auto}
+.ob-mini{font-size:12px;max-height:190px;overflow:hidden}
+@media(max-width:760px){
+  .ob-grid{grid-template-columns:minmax(0,1fr)}
+  .ob-side{position:static}
+  .ob select.ob-sep,.ob select.ob-qv{max-width:none;flex:1 1 120px}
+}

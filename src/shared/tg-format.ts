@@ -1,5 +1,6 @@
 import { type Parsed, cleanBody, fmtRR, parseAlert, riskReward } from './parse'
 import { TG_LATE_NOTE_SEC, buildMessage, escapeHtml } from './telegram-push'
+import { MSG_PRESETS } from './msg-presets'
 
 /**
  * Mẫu tin Telegram riêng cho từng nhóm, theo loại thông báo của indicator (docs/TELEGRAM-TEMPLATES.md).
@@ -7,7 +8,7 @@ import { TG_LATE_NOTE_SEC, buildMessage, escapeHtml } from './telegram-push'
  *
  *  - Loại thông báo nhận ra bằng TỪ KHÓA (tùy chỉnh được, một bộ cho mỗi VPS): Entry, Bảo vệ 30%, TP1, TP2, TP3, Stop Loss.
  *  - Mỗi nhóm có tối đa 6 mẫu (một mẫu mỗi loại). Loại chưa có mẫu, hoặc tin không khớp từ khóa nào → định dạng mặc định như trước (buildMessage).
- *  - Mẫu viết bằng HTML của Telegram (chỉ các thẻ định dạng đơn giản), chỗ trống {symbol}, {entry}... được thay bằng giá trị đã thoát &, <, >.
+ *  - Mẫu viết bằng HTML của Telegram (chỉ các thẻ định dạng đơn giản; giao diện soạn bằng khối, docs/MSG-EDITOR.md), chỗ trống {symbol}, {entry}... được thay bằng giá trị đã thoát &, <, >.
  *  - Mọi chữ (mẫu, từ khóa, giá trị) được chuẩn hóa về Unicode NFC: chữ Việt gõ trên Windows (dấu tách rời, NFD) vẫn hiện đúng trên Telegram.
  */
 
@@ -564,9 +565,24 @@ export function keywordClashes(keywords: Record<TgKind, string[]>): { keyword: s
   return [...by.values()].filter((e) => e.kinds.length > 1)
 }
 
-/** Thông tin cố định cho giao diện (tên loại, mẫu/từ khóa mặc định, chỗ trống), để giao diện không phải chép lại. */
+/**
+ * Giá trị mẫu của các chỗ trống cho từng loại (từ SAMPLE_ALERTS), để trình soạn khối (ui/blocks.js) xem trước ngay trên trình duyệt
+ * trong lúc chờ bản xem trước của máy chủ. {indicator} theo tên cuối tin mặc định; giao diện thay bằng tên đang cài.
+ */
+export function tgSampleVars(at: number = Math.floor(Date.now() / 1000)): Record<TgKind, Record<string, string>> {
+  const out = {} as Record<TgKind, Record<string, string>>
+  for (const k of TG_KINDS) {
+    const p = parseAlert(SAMPLE_ALERTS[k])
+    out[k] = p.kind === 'unknown' ? {} : templateVars(SAMPLE_ALERTS[k], p, k, at)
+  }
+  return out
+}
+
+/** Thông tin cố định cho giao diện (tên loại, mẫu/từ khóa mặc định, chỗ trống, mẫu có sẵn), để giao diện không phải chép lại. */
 export function tgFormatMeta() {
   return {
+    presets: MSG_PRESETS,
+    sample_vars: tgSampleVars(),
     kinds: TG_KINDS.map((k) => ({ key: k, label: TG_KIND_LABEL[k], default_template: defaultTemplate(k), default_keywords: DEFAULT_TG_KEYWORDS[k], sample: SAMPLE_ALERTS[k] })),
     priority: [...TG_KIND_PRIORITY],
     placeholders: TG_PLACEHOLDERS,

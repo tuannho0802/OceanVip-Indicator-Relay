@@ -1,3 +1,4 @@
+import { pickReaction, reactAllowed, tgReact } from '../../src/shared/send-options'
 import {
   TG_CRON_GRACE_SEC,
   TG_DEDUPE_SEC,
@@ -412,6 +413,14 @@ async function sendOne(env: Env, r: TgResolver, fetchFn: typeof fetch, row: DRow
   }
   if (out.kind === 'ok') {
     await recordSent(env, row.sid, chat, 'worker', out.messageId, row.kind, row.pkey, row.pbase, now)
+    // Tự thả emoji (send-options 0.2.2 Beta): bên nào gửi tin thì bên đó thả, nên VPS và Worker không thả trùng. Lỗi không ảnh hưởng tin.
+    if (route.react && route.react.length > 0 && route.channel !== 'zl' && reactAllowed(row.raw, prep.parsed, route.fmt)) {
+      const emoji = pickReaction(route.react)
+      if (emoji) {
+        const rr = await tgReact(fetchFn, route.token, chat, out.messageId, emoji).catch(() => null)
+        if (rr && !rr.ok) console.log(JSON.stringify({ ev: 'tg_react_fail', chat, error: rr.error.slice(0, 120) }))
+      }
+    }
     return 'sent'
   }
   if (out.kind === 'fatal' || out.kind === 'migrate') {

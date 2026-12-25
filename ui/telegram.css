@@ -132,3 +132,15 @@
   .tg-row .tg-top>select{flex:1 1 100%}
   .tg-add>label.tg-inl[for]{flex:1 1 100%}
 }
+/* Tùy chọn gửi theo nhóm (send-options 0.2.2 Beta, ui/send-opts.js): kiểu gửi ảnh chart + tự thả emoji. */
+.oc-send{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px dashed var(--line);border-radius:10px}
+.oc-beta{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.3px;background:var(--accent);color:#fff;vertical-align:middle}
+.oc-emoji{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.oc-emo{font-size:17px;line-height:1.2;padding:2px 8px}
+.oc-emo.off{text-decoration:none;opacity:.45;filter:grayscale(.6)}
+.oc-send-mode .tg-chip input{margin:0 2px 0 0}
+/* 0.2.2 merge: khối Gửi ảnh & emoji trong khung nhóm mới. Ô chọn không giãn như ô nhập (.tg-syms input), danh sách emoji không giãn theo chiều dọc, lựa chọn chưa chọn không gạch ngang. */
+.oc-send input[type=radio],.oc-send input[type=checkbox]{flex:none;min-width:0;width:auto}
+.oc-send .oc-emoji{flex:none}
+.oc-send-mode .tg-chip.off{text-decoration:none;opacity:.75}
+.oc-send-mode .tg-chip{gap:6px}

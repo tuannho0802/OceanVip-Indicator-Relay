@@ -118,7 +118,7 @@ const app = createApp(cfg, {
     ring: logRing,
     control: logControl,
     live: {
-      telegram_push: () => (tgPush ? { sent: tgPush.sent, last_error: tgPush.lastError || null } : null),
+      telegram_push: () => (tgPush ? { sent: tgPush.sent, reacted: tgPush.reacted, last_error: tgPush.lastError || null } : null),
       update: () => updater.view(),
       health: () => health?.status() ?? null,
     },
@@ -136,7 +136,10 @@ tgPush = new TelegramPush({
   worker: () => (cfg.workerUrl && cfg.syncKey ? { url: cfg.workerUrl, key: cfg.syncKey, serverId: cfg.serverId } : null),
   // Ảnh chart vị thế (chart-capture): tin Entry tới nhóm bật "Ảnh chart" thì gửi ảnh trả lời tin đó.
   onEntrySent: (x) => app.chart.entrySent(x),
+  // Ảnh chart gửi CHUNG tin Entry (send-options 0.2.2 Beta, nhóm chọn "Gửi chung với tin Entry"): hỏi ảnh không chờ.
+  entryPhoto: (id, route) => app.chart.photoFor(id, route.chartStyle),
 })
+app.chart.onImageReady = () => tgPush?.kick()
 tgPush.start()
 app.chart.start()
 // Cảnh báo sức khỏe qua Telegram (terminal mất liên lạc, Algo Trading tắt, gửi Telegram lỗi khi VPS chạy một mình). Nhóm nhận do người dùng chọn.

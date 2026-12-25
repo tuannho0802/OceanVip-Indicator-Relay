@@ -2,6 +2,7 @@ import type { ChartStyle } from './chart-style'
 import { type Parsed, cleanBody, dedupeKey, fmtRR, parseAlert, riskReward } from './parse'
 import type { TgFormat, TgTemplates } from './tg-format'
 import { normSymbol } from './symbols'
+import { routeSendOpts } from './send-options'
 import { ZL_CHAT_RE, ZL_KEY_RE, ZL_TOKEN_RE, type ZlRoute, isZlKey, zlKey, tgHtmlToZalo, withQuote, zlChatOfKey, zlQuoteLine, zlSendText } from './zalo'
 
 /**
@@ -46,6 +47,13 @@ export type TgRoute = {
   chart?: boolean
   /** Kiểu ảnh chart của nhóm (src/shared/chart-style.ts, bản 0.1.8). Vắng = mặc định. */
   chartStyle?: ChartStyle
+  /**
+   * 'with_entry' = ảnh chart gửi CHUNG tin Entry (một tin ảnh, chữ Entry làm chú thích; src/shared/send-options.ts, bản 0.2.2 Beta).
+   * Vắng = gửi riêng như cũ. Chỉ có tác dụng khi `chart` bật và chỉ VPS dựng ảnh (Worker dự phòng luôn gửi chữ).
+   */
+  chartSendMode?: 'with_entry'
+  /** Tự thả một emoji ngẫu nhiên trong danh sách này vào tin vừa gửi (Telegram, bản 0.2.2 Beta). Vắng = tắt. Zalo không có. */
+  react?: string[]
 }
 
 /** Tin cập nhật đang chờ tin Entry còn đang gửi dở (hẹn thử lại / chờ Telegram) của cùng lệnh: xem lại sau chừng này (giây). */
@@ -319,6 +327,7 @@ export function zaloTgRoutes(list: ZlRoute[], fmt: TgFormat | undefined): TgRout
       needEntry: r.group.need_entry !== false,
       ...(r.group.chart === true ? { chart: true } : {}),
       ...(r.group.chart_style ? { chartStyle: r.group.chart_style } : {}),
+      ...routeSendOpts(r.group.send_opts, 'zl'),
       ...(r.group.tpl ? { tpl: r.group.tpl } : {}),
       ...(fmt ? { fmt } : {}),
       ...(r.group.skip && r.group.skip.length > 0 ? { skip: r.group.skip } : {}),

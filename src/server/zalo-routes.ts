@@ -84,7 +84,7 @@ export async function zaloHttp(
 
   if (parts.length === 2 && m === 'GET') {
     const meta = tgFormatMeta()
-    return h.json(res, 200, { ...zalo.view(), sync: tg.syncView(), fmt_meta: { kinds: meta.kinds, placeholders: meta.placeholders, template_max: meta.template_max }, text_max: ZL_TEXT_MAX }), true
+    return h.json(res, 200, { ...zalo.view(), sync: tg.syncView(), fmt_meta: { kinds: meta.kinds, placeholders: meta.placeholders, template_max: meta.template_max, presets: meta.presets, sample_vars: meta.sample_vars }, text_max: ZL_TEXT_MAX }), true
   }
   if (kind === 'preview' && parts.length === 3 && m === 'POST') {
     return await send(zalo.preview ? zalo.preview(body) : zaloPreviewFromTg(tg.preview(body))), true

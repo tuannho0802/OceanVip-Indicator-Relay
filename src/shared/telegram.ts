@@ -18,6 +18,7 @@ import { type PfPart, mergePfParts, sanitizePfPart } from './profit-cfg'
 import { type VsPart, mergeVsParts, sanitizeVsPart } from './vps-settings'
 import { type ChartStyle, sanitizeChartStyle } from './chart-style'
 import { sanitizeSkip } from './msg-skip'
+import { type SendOpts, mergeSendOpts, reactCheckItem, sanitizeSendOpts, sendOptsFields } from './send-options'
 
 export const TG_API = 'https://api.telegram.org'
 /** Token BotFather: `<id bot>:<chuỗi bí mật>` (phần bí mật hiện là 35 ký tự; để rộng cho thay đổi sau này). */
@@ -43,7 +44,8 @@ export type TgBotDoc = { id: string; name: string; token: string; updated: numbe
 /** `skip`: các loại tin KHÔNG gửi vào nhóm (src/shared/msg-skip.ts, bản 0.1.7 round 6). Vắng = không bỏ gì / bên gửi là bản cũ. Không bao giờ có `entry`. */
 /** `chart`: nhóm nhận ảnh chart vị thế kèm tin Entry (bản 0.1.7, mặc định tắt). Vắng = bên gửi là bản cũ chưa biết (gộp giữ giá trị bên kia). */
 /** `chart_style`: kiểu ảnh chart của nhóm (src/shared/chart-style.ts, bản 0.1.8). Vắng = mặc định / bên gửi là bản cũ (gộp giữ giá trị bên kia). */
-export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false; syms?: string[]; follow?: string; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }
+/** `chart_send_mode` / `auto_react_enabled` / `auto_react_emojis` (bản 0.2.2, src/shared/send-options.ts): đi cùng nhau; vắng cả ba = bản cũ. */
+export type TgChatDoc = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; updated: number; deleted?: true; tpl?: TgTemplates; need_entry?: false; syms?: string[]; follow?: string; skip?: string[]; chart?: boolean; chart_style?: ChartStyle } & Partial<SendOpts>
 /** `fmt`: từ khóa nhận diện loại thông báo + múi giờ của cả phạm vi (VPS). Vắng = mặc định / bên gửi là bản cũ. */
 /** `health`: cấu hình cảnh báo sức khỏe hệ thống (src/shared/health.ts), đi cùng bản đồng bộ để sửa ở VPS hay Worker đều được. Bản cũ không có. */
 /** `zl`: bot + nhóm Zalo (src/shared/zalo.ts) của cùng VPS, đồng bộ cùng bản này. Vắng = bên gửi là bản cũ chưa biết Zalo (giữ phần của bên kia). */
@@ -68,7 +70,7 @@ export type TgCheck = {
   migrated_to?: string
 }
 
-export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
+export type TgRoute = { chat: { id: string; name: string; chat_id: string; reply_prev: boolean; need_entry: boolean; tpl?: TgTemplates; syms: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle; send_opts?: SendOpts }; bot: { id: string; name: string; token: string }; fmt?: TgFormat }
 
 export const emptyTgDoc = (): TgDoc => ({ v: 1, bots: [], chats: [] })
 
@@ -241,7 +243,8 @@ export function sanitizeTgDoc(input: unknown): TgDoc {
     const follow = sanitizeFollow(c.follow)
     const skip = sanitizeSkip(c.skip)
     const chartStyle = sanitizeChartStyle(c.chart_style)
-    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), ...(typeof c.chart === 'boolean' ? { chart: c.chart } : {}), ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}) })
+    const sendOpts = sanitizeSendOpts(c)
+    out.chats.push({ id: c.id, name, chat_id: chatId, bot, reply_prev: c.reply_prev !== false, enabled: c.enabled !== false, updated, ...(c.need_entry === false ? { need_entry: false as const } : {}), ...(tpl !== undefined ? { tpl } : {}), ...(syms !== undefined ? { syms } : {}), ...(follow !== undefined ? { follow } : {}), ...(skip !== undefined ? { skip } : {}), ...(typeof c.chart === 'boolean' ? { chart: c.chart } : {}), ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}), ...sendOptsFields(sendOpts) })
     seen.add(c.id)
   }
   const health = sanitizeHealthCfg(input.health)
@@ -323,6 +326,9 @@ export function mergeTgDocs(primary: TgDoc, other: TgDoc, now: number): TgDoc {
     if (c.chart === undefined && alt && !alt.deleted && alt.chart !== undefined) out = { ...out, chart: alt.chart }
     // Kiểu ảnh chart (0.1.8): bản thắng đến từ bản cũ chưa biết `chart_style` thì giữ kiểu của bên kia.
     if (c.chart_style === undefined && alt && !alt.deleted && alt.chart_style !== undefined) out = { ...out, chart_style: alt.chart_style }
+    // Tùy chọn gửi (0.2.2): bản thắng đến từ bản cũ chưa biết thì giữ của bên kia.
+    const so = mergeSendOpts(sanitizeSendOpts(c), alt && !alt.deleted ? sanitizeSendOpts(alt) : undefined)
+    if (so !== undefined && sanitizeSendOpts(c) === undefined) out = { ...out, ...sendOptsFields(so) }
     return out
   })
   // Cấu hình cảnh báo: bản mới hơn thắng; bản cài đời cũ không gửi `health` thì giữ bản đang có (không bị xóa mất).
@@ -351,7 +357,7 @@ export function tgRoutesOf(doc: TgDoc): TgRoute[] {
     const b = bots.get(c.bot)
     if (!b) continue
     out.push({
-      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}), syms: tgSymsOf(c), ...(c.skip && c.skip.length > 0 ? { skip: c.skip } : {}), ...(c.chart === true ? { chart: true } : {}), ...(c.chart_style ? { chart_style: c.chart_style } : {}) },
+      chat: { id: c.id, name: c.name, chat_id: c.chat_id, reply_prev: c.reply_prev, need_entry: c.need_entry !== false, ...(c.tpl ? { tpl: c.tpl } : {}), syms: tgSymsOf(c), ...(c.skip && c.skip.length > 0 ? { skip: c.skip } : {}), ...(c.chart === true ? { chart: true } : {}), ...(c.chart_style ? { chart_style: c.chart_style } : {}), ...(sanitizeSendOpts(c) ? { send_opts: sanitizeSendOpts(c) as SendOpts } : {}) },
       bot: { id: b.id, name: b.name, token: b.token },
       ...(doc.fmt ? { fmt: doc.fmt } : {}),
     })
@@ -415,6 +421,8 @@ type TgChatInfo = {
   is_direct_messages?: boolean
   permissions?: { can_send_messages?: boolean }
   slow_mode_delay?: number
+  /** Reaction nhóm cho dùng (vắng = mọi emoji). */
+  available_reactions?: unknown
 }
 type TgMember = { status: string; is_member?: boolean; can_send_messages?: boolean; can_post_messages?: boolean; can_edit_messages?: boolean; until_date?: number }
 
@@ -468,7 +476,8 @@ export async function checkTgBot(fetchFn: typeof fetch, token: string, now: numb
  * Nút "Kiểm tra" của một chat: bot có trong đúng chat chưa và có đủ quyền gửi tin chưa. Chỉ ĐỌC (getMe, getChat, getChatMember với ID của
  * chính bot), không gửi, không ghim, không sửa gì. Tối đa 5 lần gọi Telegram (getChat + getChatMember lặp lại một lần nếu nhóm đã lên supergroup).
  */
-export async function checkTgChat(fetchFn: typeof fetch, token: string, chatIdIn: string, now: number): Promise<TgCheck> {
+/** `opts.react`: emoji nhóm chọn để tự thả (0.2.2): báo khi nhóm tắt các emoji đó. */
+export async function checkTgChat(fetchFn: typeof fetch, token: string, chatIdIn: string, now: number, opts: { react?: readonly string[] } = {}): Promise<TgCheck> {
   const items: TgCheckItem[] = []
   const me = await tgCall<TgUser>(fetchFn, token, 'getMe')
   if (!me.ok) {
@@ -543,6 +552,9 @@ export async function checkTgChat(fetchFn: typeof fetch, token: string, chatIdIn
       if ((c.slow_mode_delay ?? 0) > 0) items.push({ key: 'slow', ok: null, text: `Nhóm bật chế độ chậm ${c.slow_mode_delay} giây: bot không phải quản trị chỉ gửi được 1 tin mỗi ${c.slow_mode_delay} giây. Nên cho bot làm quản trị.` })
     }
     if (c.is_forum) items.push({ key: 'forum', ok: null, text: 'Nhóm đang bật Chủ đề (Topics): tin sẽ vào chủ đề General. Nếu General bị đóng thì bot (không phải quản trị) không gửi được.' })
+    // Tự thả emoji (0.2.2, Beta): emoji đã chọn có bị nhóm tắt không.
+    const ri = opts.react && opts.react.length > 0 ? reactCheckItem(c.available_reactions, opts.react) : null
+    if (ri && ri.ok !== true) items.push(ri)
   }
   return finish(now, items, extra, `Bot ${botName} đã ở trong ${kind} "${title ?? chat.id}" và đủ quyền gửi tin.`, 'send')
 }

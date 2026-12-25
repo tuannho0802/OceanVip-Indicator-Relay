@@ -576,7 +576,7 @@ export const PARITY_JS = String.raw`
       h('p', { class: 'muted', text: 'Lọc symbol theo từng tài khoản MT: đặt ở tab Bật/tắt EA (mỗi tài khoản một ô; Worker đặt cho tài khoản nào thì Worker thắng bản cài). Ngày tự xóa ở đây là của VPS; Worker tự xóa tín hiệu của mình theo ô ở tab Tín hiệu.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt VPS' }))))
     // Nến cho ảnh chart (bản 0.2.1): bảng terminal MT4/MT5 trên VPS (bật/tắt Lấy nến, vai trò) + nút Kiểm tra nến (VPS xin nến ngay, không gửi gì).
-    add(out, h('h2', { id: 'vsCt', text: 'Nến cho ảnh chart: terminal lấy nến' }))
+    add(out, h('h2', { id: 'vsCt', 'data-beta': true, title: 'Tính năng thử nghiệm (Beta): ảnh chart vị thế dựng từ nến EA gửi lên, kiểm chéo nến giữa các terminal.', text: 'Nến cho ảnh chart: terminal lấy nến' }))
     add(out, vsCandles(d))
     // Cập nhật phần mềm (bản 0.1.8): chu kỳ tự kiểm bản mới + tự cài sửa được từ đây; nút Cập nhật ngay vẫn ở trên VPS.
     add(out, h('h2', { text: 'Cập nhật phần mềm của VPS' }))

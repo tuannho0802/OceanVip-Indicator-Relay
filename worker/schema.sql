@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS tg_chats (
   chart INTEGER NOT NULL DEFAULT 0,          -- 1 = gửi ảnh chart vị thế kèm tin Entry (0018_chart.sql)
   skip_json TEXT,                            -- loại tin không gửi vào nhóm (JSON mảng), NULL = không bỏ gì (0019_msg_skip.sql)
   chart_style_json TEXT,                     -- kiểu ảnh chart của nhóm (JSON), NULL = mặc định (0020_chart_style.sql)
+  send_opts_json TEXT,                       -- kiểu gửi ảnh chart + tự thả emoji (JSON), NULL = mặc định (0026_send_options.sql)
   PRIMARY KEY (server, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tg_chats_chat ON tg_chats (server, chat_id) WHERE deleted = 0;
@@ -243,6 +244,7 @@ CREATE TABLE IF NOT EXISTS zl_groups (
   chart INTEGER NOT NULL DEFAULT 0,          -- 1 = gửi ảnh chart vị thế kèm tin Entry (0018_chart.sql)
   skip_json TEXT,                            -- loại tin không gửi vào nhóm (JSON mảng), NULL = không bỏ gì (0019_msg_skip.sql)
   chart_style_json TEXT,                     -- kiểu ảnh chart của nhóm (JSON), NULL = mặc định (0020_chart_style.sql)
+  send_opts_json TEXT,                       -- kiểu gửi ảnh chart + tự thả emoji (JSON), NULL = mặc định (0026_send_options.sql)
   PRIMARY KEY (server, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS zl_groups_chat ON zl_groups (server, chat_id) WHERE deleted = 0;

@@ -1,5 +1,7 @@
+import { routeSendOpts } from '../shared/send-options'
 import { CHAT_RE, TOKEN_RE, type TgRoute, zaloTgRoutes } from '../shared/telegram-push'
 import type { ChartStyle } from '../shared/chart-style'
+import type { SendOpts } from '../shared/send-options'
 import type { TgFormat, TgTemplates } from '../shared/tg-format'
 import type { LocalTgResolver } from './telegram-push'
 import type { ZlRoute } from '../shared/zalo'
@@ -7,7 +9,7 @@ import type { ZlRoute } from '../shared/zalo'
 /** Dạng phần quản lý bot/nhóm trả ra (contracts/telegram-model.md mục 6): `app.telegram`. */
 export type TgManagerLike = {
   routes(): {
-    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle }
+    chat: { id: string; name?: string; chat_id: string; reply_prev: boolean; need_entry?: boolean; tpl?: TgTemplates; syms?: string[]; skip?: string[]; chart?: boolean; chart_style?: ChartStyle; send_opts?: SendOpts }
     bot: { id: string; name?: string; token: string } | null
     fmt?: TgFormat
   }[]
@@ -45,6 +47,8 @@ export function localTgResolver(get: () => TgManagerLike | undefined): LocalTgRe
         ...(r.fmt ? { fmt: r.fmt } : {}),
         // Loại tin nhóm không nhận (msg-skip). Entry luôn gửi.
         ...(r.chat.skip && r.chat.skip.length > 0 ? { skip: r.chat.skip } : {}),
+        // Tùy chọn gửi (0.2.2 Beta): ảnh chart chung tin Entry, tự thả emoji.
+        ...routeSendOpts(r.chat.send_opts, 'tg'),
       })
       }
       // Nhóm Zalo đi chung đường đẩy (VPS chính, Worker dự phòng).

@@ -180,7 +180,7 @@ describe('Worker sửa chu kỳ kiểm / Tự cài của VPS (VPS thật + Worke
       tab('Telegram')
       await until(() => doc.querySelector('[data-tg-chat] .ghead .badge') !== null, 'thẻ nhóm')
       expect(doc.querySelector('[data-tg-chat] .ghead .badge')?.textContent).toBe('Đang nhận tín hiệu')
-      expect(doc.querySelectorAll('[data-tg-chat] .gacts button').length).toBe(4)
+      expect(doc.querySelectorAll('[data-tg-chat] .gacts button').length).toBe(5) // Kiểm tra, Mẫu tin, Sao chép cài đặt (0.2.2), Sửa, Xóa
       expect(doc.querySelectorAll('[data-tg-chat] form.gf').length).toBe(2)
 
       tab('Cài đặt VPS')

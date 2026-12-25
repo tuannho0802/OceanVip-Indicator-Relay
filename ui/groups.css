@@ -1,0 +1,72 @@
+/* Khung thẻ nhóm Telegram/Zalo nhiều nhóm (ui/groups.js, bản 0.2.2) + nhãn Beta. Chrome/Edge 109+, Firefox 115+: không dùng :has, CSS lồng. */
+
+/* ---- Nhãn Beta: phần tử có data-beta (chữ vẽ bằng ::after, textContent không đổi) và span.beta-badge ---- */
+.beta-badge,[data-beta]::after{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;line-height:1;padding:3px 6px;border-radius:6px;color:#3a2600;background:var(--accent2,#e8b64a);vertical-align:middle;white-space:nowrap}
+[data-beta]::after{content:"Beta";margin-left:6px}
+.beta-badge{margin-left:4px;cursor:help}
+.setup-nav a[data-beta]::after{font-size:9px;padding:2px 5px;margin-left:5px}
+
+/* ---- Thanh tìm và lọc ---- */
+.gs-tools{display:flex;flex-direction:column;gap:8px;margin:0 0 10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2,var(--bg))}
+.gs-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.gs-q{flex:1 1 220px;min-width:0}
+.gs-botsel{flex:0 1 220px;min-width:0}
+.gs-filter{display:flex;flex-wrap:wrap;gap:6px}
+.gs-f{font:inherit;font-size:12px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);background:transparent;color:var(--muted);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}
+.gs-f:hover{border-color:var(--accent);color:var(--text)}
+.gs-f.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff);font-weight:600}
+.gs-n{opacity:.8;font-variant-numeric:tabular-nums}
+.gs-one{font-size:12px}
+.gs-count:empty{display:none}
+
+/* ---- Thẻ nhóm: dòng tóm tắt bấm để mở ---- */
+.gs-card{padding:0;overflow:hidden}
+.gs-card.gs-open{border-color:var(--line2,var(--accent))}
+.gs-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 10px}
+.gs-tog{display:flex;align-items:center;gap:8px;min-width:0;flex:0 1 auto;font:inherit;color:inherit;background:transparent;border:0;padding:4px 2px;cursor:pointer;text-align:left;border-radius:8px}
+.gs-tog:hover .tg-name{color:var(--accent)}
+.gs-tog:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.gs-tog .tg-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.gs-tog .tg-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
+.gs-chev{width:8px;height:8px;border-right:2px solid var(--accent);border-bottom:2px solid var(--accent);transform:rotate(-45deg);transition:transform .2s var(--ease,ease);flex:none;margin:0 2px}
+.gs-open .gs-chev{transform:rotate(45deg)}
+.gs-bot{font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--soft,rgba(127,127,127,.08));color:var(--text);white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.gs-bot.warn{color:var(--warn)}
+.gs-sum{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.gs-chip{font:inherit;font-size:11px;padding:1px 7px;border-radius:7px;border:1px solid var(--line);color:var(--muted);white-space:nowrap;background:transparent}
+.gs-chip-beta{border-color:var(--accent2,#e8b64a);color:var(--accent2,#e8b64a)}
+.gs-link{cursor:pointer;color:var(--text)}
+.gs-link:hover{border-color:var(--accent);color:var(--accent)}
+.gs-link.off{opacity:.65;text-decoration:line-through}
+.gs-quick{display:inline-flex;align-items:center}
+.gs-body{padding:0 10px 10px;border-top:1px solid var(--line);animation:gs-in .18s var(--ease,ease)}
+@keyframes gs-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.gs-bar{padding:8px 0 4px}
+
+/* ---- Phần thu gọn bên trong nhóm ---- */
+.gs-sec{border:1px solid var(--line);border-radius:10px;margin:8px 0 0;background:var(--bg)}
+.gs-sec>summary{cursor:pointer;list-style:none;display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 10px;font-weight:600;user-select:none;border-radius:10px}
+.gs-sec>summary::-webkit-details-marker{display:none}
+.gs-sec>summary::before{content:"";width:6px;height:6px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .2s;flex:none}
+.gs-sec[open]>summary::before{transform:rotate(45deg)}
+.gs-sec>summary:hover{background:var(--soft,rgba(127,127,127,.08))}
+.gs-sec-t{font-weight:400}
+.gs-sec-body{padding:0 10px 10px}
+.gs-sec-body>.tg-fields{margin-top:0}
+
+/* ---- Sao chép cài đặt, cặp bot/nhóm ---- */
+.gs-copy{margin:8px 0 0;padding:10px;border:1px dashed var(--accent);border-radius:10px;display:flex;flex-direction:column;gap:6px}
+.gs-copy-list{display:flex;flex-wrap:wrap;gap:6px}
+.gs-copy>.btn{align-self:flex-start}
+.gs-pairs{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:6px}
+
+@media (max-width:640px){
+  .gs-head{padding:8px}
+  .gs-tog{flex:1 1 100%}
+  .gs-tog .tg-name{max-width:60vw}
+  .gs-tog .tg-sub{max-width:30vw}
+  .gs-botsel,.gs-q{flex:1 1 100%}
+  .gs-body{padding:0 8px 8px}
+  .gs-bar select{flex:1 1 100%}
+}
+@media (prefers-reduced-motion:reduce){.gs-body{animation:none}.gs-chev,.gs-sec>summary::before{transition:none}}

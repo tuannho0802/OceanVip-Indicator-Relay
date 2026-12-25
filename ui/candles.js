@@ -73,7 +73,9 @@
     sync(tbl);
     const main=view.terminals.find(t=>t.role==='main');
     const note=el('p','hint',main?('Vẽ ảnh bằng nến tài khoản '+main.login+(view.check.length?', kiểm chéo với '+view.check.join(', '):', không kiểm chéo')+'.'):('Tự động: terminal có nến khung thật (MT5 có M3) được ưu tiên, rồi tới MT4 gộp từ M1'+(view.check.length?'; kiểm chéo với '+view.check.join(', '):'')+'.'));
-    box.replaceChildren(tbl,note);
+    // Kiểm chéo nến là tính năng thử nghiệm (Beta): nhãn vẽ bằng CSS từ data-beta (ui/groups.css).
+    const bt=el('p','hint ct-beta','Vai trò Kiểm chéo: so nến của 1 đến 2 terminal khác trước khi gửi ảnh, khác nhau thì không gửi ảnh.');bt.dataset.beta='';
+    box.replaceChildren(tbl,note,bt);
   }
   async function load(){
     try{

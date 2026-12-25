@@ -6,6 +6,9 @@ import { ZL_CSS, ZL_JS } from './ui-zalo'
 import { SKIP_CSS, SKIP_JS } from './ui-skip'
 import { PARITY_CSS, PARITY_JS } from './ui-parity'
 import { CHART_CSS, CHART_JS } from './ui-chart'
+import { GS_CSS, GS_JS } from './ui-groups'
+import { SEND_OPTS_CSS, SEND_OPTS_JS } from './ui-send-opts'
+import { BLOCKS_CSS, BLOCKS_JS } from './ui-blocks'
 import { POLISH_CSS, POLISH_JS, UPD_CSS } from './ui-polish'
 
 /**
@@ -137,6 +140,9 @@ details.fx-sliding{overflow:hidden}
 ${ZL_CSS}
 ${SKIP_CSS}
 ${CHART_CSS}
+${GS_CSS}
+${SEND_OPTS_CSS}
+${BLOCKS_CSS}
 ${PARITY_CSS}
 ${POLISH_CSS}
 ${UPD_CSS}
@@ -325,7 +331,7 @@ const CLIENT_JS = String.raw`
         h('span', { class: 'muted grow', text: S.user.username }),
         h('button', { 'data-act': 'logout', text: 'Đăng xuất' })),
       h('div', { class: 'tabs' }, tabs.map(function (t) {
-        return h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), 'data-act': 'tab', 'data-v': t[0], text: t[1] })
+        return h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), 'data-act': 'tab', 'data-v': t[0], 'data-beta': t[0] === 'zl' ? true : null, title: t[0] === 'zl' ? 'Zalo: tính năng thử nghiệm (Beta)' : null, text: t[1] })
       })))
     if (S.secret) add(wrap, secretBox())
     // Đổi tab: khung nội dung mờ dần vào (vẽ lại cùng tab sau khi lưu thì không nháy).
@@ -1245,9 +1251,11 @@ const CLIENT_JS = String.raw`
     }
   }
 ${CHART_JS}
+${GS_JS}
 ${TG_JS}
 ${ZL_JS}
 ${SKIP_JS}
+${SEND_OPTS_JS}
 ${PARITY_JS}
 ${HC_JS}
 ${POLISH_JS}
@@ -1319,6 +1327,7 @@ export function appPage(): Response {
     const page = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>OCEAN VIP · Quản lý</title><style>${CSS}${FX_CSS}</style></head>
 <body><main><div id="root"></div><p class="muted" style="margin-top:28px"><a href="/help">Hướng dẫn vận hành Worker</a></p></main><div id="toast" role="status"></div>
 <script nonce="${nonce}">${FX_JS};
+${BLOCKS_JS};
 ${CLIENT_JS}</script></body></html>`
     return new Response(page, {
         headers: {

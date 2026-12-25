@@ -19,6 +19,8 @@
   let data=null,loading=false,busy=false,lastLoad=0;
   const editing={};
   const drafts={};
+  // Trình soạn khối (ui/blocks.js, Beta): loại thông báo đang mở của từng nhóm.
+  const obTab={};
   // Kết quả "Lấy ID nhóm" theo bot (không lưu Server; vẽ lại giữ nguyên tới khi bấm lại).
   const found={};
 
@@ -139,6 +141,8 @@
     acts.append(btn('Xóa','ghost danger',()=>ask('Xóa bot Zalo "'+b.name+'"? '+(b.groups>0?b.groups+' nhóm đang dùng bot này sẽ về "chưa gán bot" và ngừng nhận tín hiệu.':'Token sẽ bị xóa khỏi máy này.'),
       ()=>act(()=>api('DELETE','/api/zl/bots/'+b.id),'Đã xóa bot Zalo.'),{ok:'Xóa',danger:true})));
     row.append(top);
+    // Bot này đang gửi cho nhóm nào (bấm tên nhóm để mở nhóm đó).
+    if(window.oceanGroups)row.append(window.oceanGroups.pairs('zl',b,data.groups,$('zlGroups')));
     if(editing['b'+b.id]){
       const f=el('div','tg-edit');
       const n=el('input');n.type='text';n.value=b.name;n.maxLength=60;n.setAttribute('aria-label','Tên bot Zalo');
@@ -153,40 +157,36 @@
     return row;
   }
 
+  // Chữ báo/tóm tắt của khối send-options (trường chart_send_mode, auto_react_enabled; vắng = bản chưa có send-options).
+  const sendSaved=b=>'chart_send_mode' in b?(b.chart_send_mode==='with_entry'?'Đã lưu: ảnh chart gửi chung với tin Entry.':'Đã lưu: ảnh chart gửi riêng sau tin Entry.'):'auto_react_enabled' in b?(b.auto_react_enabled?'Đã bật tự thả emoji cho nhóm.':'Đã tắt tự thả emoji cho nhóm.'):'Đã lưu.';
+  const sendSum=(x,tg)=>(x.chart_send_mode==='with_entry'?'Ảnh gửi chung tin Entry':'Ảnh gửi riêng')+(tg?' · '+(x.auto_react_enabled?'tự thả emoji':'không thả emoji'):'');
+  const botOf=id=>{const b=id&&data.bots.find(x=>x.id===id);return b?{name:b.name}:null};
   function groupRow(g){
-    const row=el('div','tg-row');row.dataset.zlGroup=g.id;row.dataset.fxKey='zchat-'+g.id;
-    const top=el('div','tg-top');
-    top.append(el('span','tg-name',g.name),el('span','tg-sub',g.chat_id),el('span','tg-sp'),
-      el('span','tg-state '+(!g.bot?'warn':g.enabled?'ok':'off'),!g.bot?'Chưa gán bot':g.enabled?'Đang nhận tín hiệu':'Tạm tắt'));
-    row.append(top);
-    const ctl=el('div','tg-top');
+    const G=window.oceanGroups;
+    const state={cls:!g.bot?'warn':g.enabled?'ok':'off',text:!g.bot?'Chưa gán bot':g.enabled?'Đang nhận tín hiệu':'Tạm tắt'};
     const sel=el('select');sel.setAttribute('aria-label','Bot của nhóm '+g.name);botOptions(sel,g.bot);
     sel.addEventListener('change',()=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{bot:sel.value||null}),sel.value?'Đã gán bot cho nhóm. Bấm Gửi thử để chắc bot đã ở trong nhóm.':'Đã bỏ gán bot: nhóm này ngừng nhận tín hiệu.'));
     const tog=(label,key,title)=>{const l=el('label','tg-inl');const i=el('input');i.type='checkbox';i.checked=!!g[key];i.dataset.k=key;i.title=title;l.title=title;
       i.addEventListener('change',()=>{const b={};b[key]=i.checked;act(()=>api('PATCH','/api/zl/groups/'+g.id,b))});l.append(i,document.createTextNode(' '+label));return l};
-    ctl.append(sel,
-      tog('Nhận tín hiệu','enabled','Tắt = tạm không gửi tín hiệu vào nhóm này'),
-      tog('Trích tin Entry','quote_prev','Zalo không trả lời được vào tin cũ: bật thì tin 30%, TP, SL mở đầu bằng một dòng nhắc lại lệnh Entry (ví dụ ↪ BUY XAUUSD · M15 · Entry 4088.7)'),
-      tog('Cần tin Entry làm mốc','need_entry','Bật = tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó'),
-      tog('Nhận ảnh tổng kết','card','Nhận ảnh tổng kết lợi nhuận (cài ở mục Ảnh tổng kết lợi nhuận)'));
-    row.append(ctl);
-    const bar=el('div','tg-top zl-bar');
+    const tEn=tog('Nhận tín hiệu','enabled','Tắt = tạm không gửi tín hiệu vào nhóm này');
+    const tQu=tog('Trích tin Entry','quote_prev','Zalo không trả lời được vào tin cũ: bật thì tin 30%, TP, SL mở đầu bằng một dòng nhắc lại lệnh Entry (ví dụ ↪ BUY XAUUSD · M15 · Entry 4088.7)');
+    const tNe=tog('Cần tin Entry làm mốc','need_entry','Bật = tin 30%, TP, SL chỉ gửi khi nhóm đã nhận tin Entry của chính lệnh đó');
+    const tCa=tog('Nhận ảnh tổng kết','card','Nhận ảnh tổng kết lợi nhuận (cài ở mục Ảnh tổng kết lợi nhuận)');
     const ck=btn('Kiểm tra','ghost',()=>act(()=>api('POST','/api/zl/groups/'+g.id+'/check')));
     const ts=btn('Gửi thử','primary',()=>ask('Gửi một tin thử vào nhóm "'+g.name+'"? Tin này tính vào hạn mức tin hàng tháng của bot Zalo.',()=>act(()=>api('POST','/api/zl/groups/'+g.id+'/test'),'Đã gửi tin thử. Mở nhóm Zalo xem đã có tin chưa.'),{ok:'Gửi thử'}));
     if(!g.bot){ck.disabled=true;ck.title='Gán bot trước';ts.disabled=true;ts.title='Gán bot trước'}
     const nTpl=Object.keys(g.tpl||{}).length;
-    bar.append(el('span','tg-sp'),ck,ts,btn('Mẫu tin'+(nTpl?' ('+nTpl+')':''),'ghost',()=>{editing['t'+g.id]=!editing['t'+g.id];if(!editing['t'+g.id])delete editing['t'+g.id];render()}),
-      btn('Sửa','ghost',()=>{editing['c'+g.id]=!editing['c'+g.id];if(!editing['c'+g.id])delete editing['c'+g.id];render()}),
-      btn('Xóa','ghost danger',()=>ask('Xóa nhóm Zalo "'+g.name+'" khỏi danh sách? Bot vẫn ở trong nhóm trên Zalo, chỉ là không gửi tín hiệu vào đó nữa.',()=>act(()=>api('DELETE','/api/zl/groups/'+g.id),'Đã xóa nhóm khỏi danh sách.'),{ok:'Xóa',danger:true})));
-    row.append(bar);
+    const tplBtn=btn('Mẫu tin'+(nTpl?' ('+nTpl+')':''),'ghost',()=>{editing['t'+g.id]=!editing['t'+g.id];if(!editing['t'+g.id])delete editing['t'+g.id];render()});
+    const editBtn=btn('Sửa','ghost',()=>{editing['c'+g.id]=!editing['c'+g.id];if(!editing['c'+g.id])delete editing['c'+g.id];render()});
+    const delBtn=btn('Xóa','ghost danger',()=>ask('Xóa nhóm Zalo "'+g.name+'" khỏi danh sách? Bot vẫn ở trong nhóm trên Zalo, chỉ là không gửi tín hiệu vào đó nữa.',()=>act(()=>api('DELETE','/api/zl/groups/'+g.id),'Đã xóa nhóm khỏi danh sách.'),{ok:'Xóa',danger:true}));
+    let editForm=null;
     if(editing['c'+g.id]){
       const f=el('div','tg-edit');
       const n=el('input');n.type='text';n.value=g.name;n.maxLength=60;n.setAttribute('aria-label','Tên nhóm Zalo');
       const id=el('input');id.type='text';id.value=g.chat_id;id.maxLength=64;id.setAttribute('aria-label','ID nhóm Zalo');
       f.append(n,id,btn('Lưu','primary',async()=>{if(await act(()=>api('PATCH','/api/zl/groups/'+g.id,{name:n.value,chat_id:id.value}),'Đã lưu nhóm.')){delete editing['c'+g.id];render()}}),btn('Hủy','ghost',()=>{delete editing['c'+g.id];render()}));
-      row.append(f);
+      editForm=f;
     }
-    if(editing['t'+g.id])row.append(tplEditor(g));
     const sl=Array.isArray(g.syms)?g.syms:['XAUUSD'];
     const syr=el('div','tg-top tg-syms');syr.dataset.syms=g.id;
     const syi=el('input');syi.type='text';syi.maxLength=400;syi.spellcheck=false;syi.value=sl.join(', ');syi.placeholder='Để trống = mọi symbol';
@@ -194,21 +194,50 @@
     const saveSyms=()=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{syms:syi.value}),syi.value.trim()?'Đã lưu symbol gửi Zalo của nhóm.':'Đã lưu: nhóm nhận mọi symbol.');
     syi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveSyms()}});
     syr.append(el('span','tg-name tg-fl','Symbol gửi Zalo'),syi,btn('Lưu symbol','primary',saveSyms),el('span','tg-sub','Đang gửi: '+(sl.length?sl.join(', '):'mọi symbol')+(g.syms_default?' (mặc định)':'')));
-    row.append(syr);
     const fr=el('div','tg-top tg-syms');fr.dataset.follow=g.id;
     const fi=el('input');fi.type='text';fi.maxLength=120;fi.spellcheck=false;fi.value=g.follow||'';fi.placeholder='Để trống = không vẽ dải cuối ảnh';
     fi.setAttribute('aria-label','Link theo dõi của nhóm Zalo '+g.name);fi.dataset.k='follow';fi.title='Ví dụ https://t.me/oceansignalgood, @oceansignalgood hoặc trang web. Hiện ở dải cuối ảnh tổng kết lợi nhuận gửi vào nhóm này.';
     const saveFollow=()=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{follow:fi.value}),fi.value.trim()?'Đã lưu link theo dõi của nhóm.':'Đã lưu: ảnh gửi vào nhóm này không có dải link theo dõi.');
     fi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveFollow()}});
     fr.append(el('span','tg-name tg-fl','Link theo dõi'),fi,btn('Lưu link','primary',saveFollow),el('span','tg-sub',g.follow_default?'(mặc định)':'ở dải cuối ảnh tổng kết'));
-    row.append(fr);
     // Bỏ qua từng loại tin (msg-skip): khối dùng chung với nhóm Telegram (ui/telegram.js → window.oceanSkip). Entry khóa bật.
-    if(window.oceanSkip)row.append(window.oceanSkip.block(g,list=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{skip:list}),list.length?'Đã lưu: nhóm bỏ qua '+list.length+' loại tin.':'Đã lưu: nhóm nhận mọi loại tin.'),'Zalo '+g.name));
+    const skip=window.oceanSkip?window.oceanSkip.block(g,list=>act(()=>api('PATCH','/api/zl/groups/'+g.id,{skip:list}),list.length?'Đã lưu: nhóm bỏ qua '+list.length+' loại tin.':'Đã lưu: nhóm nhận mọi loại tin.'),'Zalo '+g.name):null;
     // Ảnh chart vị thế kèm tin Entry (chart-capture, ui/chart.js). Ảnh Zalo tính vào hạn mức tin của bot.
-    if(window.oceanChart)row.append(window.oceanChart.row(g,b=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),'chart_style' in b?(b.chart_style===null?'Đã đưa kiểu ảnh chart của nhóm về mặc định.':'Đã lưu kiểu ảnh chart của nhóm.'):b.chart?'Đã bật: tin Entry gửi vào nhóm Zalo này sẽ kèm ảnh chart (mỗi ảnh tính vào hạn mức tin của bot).':'Đã tắt ảnh chart của nhóm này.')));
-    if(!g.bot)row.append(el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.'));
-    row.append(checkBlock(g.check));
-    return row;
+    const chart=window.oceanChart?window.oceanChart.row(g,b=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),'chart_style' in b?(b.chart_style===null?'Đã đưa kiểu ảnh chart của nhóm về mặc định.':'Đã lưu kiểu ảnh chart của nhóm.'):b.chart?'Đã bật: tin Entry gửi vào nhóm Zalo này sẽ kèm ảnh chart (mỗi ảnh tính vào hạn mức tin của bot).':'Đã tắt ảnh chart của nhóm này.')):null;
+    // Cách gửi ảnh chart + tự thả emoji (send-options 0.2.2 Beta, ui/send-opts.js): có tệp đó thì thêm khối, không thì bỏ qua.
+    const send=window.oceanSendOpts?window.oceanSendOpts.block(g,b=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),sendSaved(b)),{channel:'zl',name:g.name}):null;
+    const noBot=g.bot?null:el('div','tg-sum warn','Chưa gán bot: nhóm này chưa nhận tín hiệu. Chọn bot ở ô bên trái.');
+    if(!G){
+      // Không có ui/groups.js: vẽ phẳng như bản 0.2.1.
+      const row=el('div','tg-row');row.dataset.zlGroup=g.id;row.dataset.fxKey='zchat-'+g.id;
+      const top=el('div','tg-top');
+      top.append(el('span','tg-name',g.name),el('span','tg-sub',g.chat_id),el('span','tg-sp'),el('span','tg-state '+state.cls,state.text));
+      row.append(top);
+      const ctl=el('div','tg-top');ctl.append(sel,tEn,tQu,tNe,tCa);row.append(ctl);
+      const bar=el('div','tg-top zl-bar');bar.append(el('span','tg-sp'),ck,ts,tplBtn,editBtn,delBtn);row.append(bar);
+      if(editForm)row.append(editForm);
+      if(editing['t'+g.id])row.append(tplEditor(g));
+      row.append(syr,fr);
+      if(skip)row.append(skip);
+      if(chart)row.append(chart);
+      if(send)row.append(send);
+      if(noBot)row.append(noBot);
+      row.append(checkBlock(g.check));
+      return row;
+    }
+    const skipList=Array.isArray(g.skip)?g.skip:[];
+    const tEnQ=el('span','gs-quick');tEnQ.append(tEn);
+    return G.card({platform:'zl',group:g,dataKey:'zlGroup',fxKey:'zchat-'+g.id,name:g.name,sub:g.chat_id,bot:botOf(g.bot),state,
+      quick:[tEnQ],bar:[sel,tQu,tNe,tCa,el('span','tg-sp'),ck,ts],tail:[editBtn,delBtn],extra:[editForm],
+      ctx:{data,patch:(b,t)=>act(()=>api('PATCH','/api/zl/groups/'+g.id,b),t)},
+      copy:{groups:data.groups,patch:(id,b)=>api('PATCH','/api/zl/groups/'+id,b).then(()=>true),done:(ok,t)=>{if(ok){msg('ok',t);load()}else if(ok===false)load();else render()}},
+      sections:[
+        {key:'filter',label:'Symbol và link theo dõi',order:20,summary:'Đang gửi: '+(sl.length?sl.join(', '):'mọi symbol'),chip:sl.length?sl.join(', '):'Mọi symbol',render:()=>{const d=el('div','tg-fields');d.append(syr,fr);return d}},
+        skip?{key:'types',label:'Loại tin gửi vào nhóm',order:30,summary:skipList.length?'Bỏ '+skipList.length+' loại tin':'Gửi mọi loại tin',chip:skipList.length?'Bỏ '+skipList.length+' loại tin':'',render:()=>skip}:null,
+        {key:'messages',label:'Mẫu tin',order:40,lazy:true,summary:nTpl?nTpl+' mẫu riêng':'Định dạng mặc định',chip:nTpl?nTpl+' mẫu riêng':'',render:()=>tplEditor(g)},
+        chart?{key:'chart',label:'Ảnh chart vị thế',order:50,beta:true,summary:g.chart?'Đang bật (mỗi ảnh tính vào hạn mức tin)':'Đang tắt',chip:g.chart?'Ảnh chart':'',render:()=>chart}:null,
+        send?{key:'send',label:'Cách gửi ảnh chart',order:60,beta:true,summary:sendSum(g,false),render:()=>send}:null],
+      footer:[noBot,checkBlock(g.check)]});
   }
 
   // ---------- Mẫu tin (cùng chỗ trống và từ khóa với Telegram, xem trước dạng Zalo) ----------
@@ -228,9 +257,11 @@
   function tplEditor(g){
     const meta=data.fmt_meta;
     const box=el('div','tg-tpl');
-    box.append(el('div','hint','Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Zalo hiện được in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, gạch ngang <s>…</s>; <code>…</code> hiện như chữ thường. Tối đa '+(data.text_max||2000)+' ký tự một tin.'));
+    const OB=window.oceanBlocks;
+    box.append(el('div','hint',OB?'Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Soạn bằng khối, không cần gõ thẻ HTML: Zalo hiện được in đậm (B), nghiêng (I), gạch chân (U), gạch ngang (S). Tối đa '+(data.text_max||2000)+' ký tự một tin.':'Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Zalo hiện được in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, gạch ngang <s>…</s>; <code>…</code> hiện như chữ thường. Tối đa '+(data.text_max||2000)+' ký tự một tin.'));
+    if(OB)box.append(obGallery(g));
     let lastTa=null;
-    const chips=el('div','tg-toks');chips.append(el('span','hint','Bấm để chèn vào mẫu đang sửa:'));
+    const chips=el('div','tg-toks');chips.append(el('span','hint','Bấm để chèn vào mẫu đang sửa:'));if(OB)chips.hidden=true;
     for(const p of meta.placeholders){const b=el('button','tg-tok','{'+p.key+'}');b.type='button';b.title=p.text;
       b.addEventListener('click',()=>{const ta=lastTa||box.querySelector('textarea');if(!ta)return;const a=ta.selectionStart==null?ta.value.length:ta.selectionStart,e=ta.selectionEnd==null?a:ta.selectionEnd,t='{'+p.key+'}';
         ta.value=ta.value.slice(0,a)+t+ta.value.slice(e);ta.focus();try{ta.setSelectionRange(a+t.length,a+t.length)}catch(x){}ta.dispatchEvent(new Event('input'))});chips.append(b)}
@@ -251,10 +282,21 @@
       const rs=btn('Về mặc định','ghost',()=>ask('Bỏ mẫu riêng "'+k.label+'" của nhóm này, dùng lại định dạng mặc định?',async()=>{const b={};b[k.key]=null;if(await act(()=>api('PATCH','/api/zl/groups/'+g.id,{tpl:b}),'Đã về định dạng mặc định.')){delete drafts[dk];render()}},{ok:'Về mặc định'}));
       if(!own)rs.disabled=true;
       top.append(rs);
-      blk.append(top,ta,cnt,slot);
+      const ed=OB?OB.editor(ta,{meta,kind:k.key,platform:'zl',brand:data.fmt&&data.fmt.brand,max:data.text_max||2000,preview:t=>api('POST','/api/zl/preview',{kind:k.key,template:t})}):ta;
+      blk.append(top,ed,cnt,slot);
       box.append(blk);
     }
+    if(OB)OB.tabs(box,{kinds:meta.kinds.map(k=>({key:k.key,label:k.label,own:!!(g.tpl&&typeof g.tpl[k.key]==='string')})),active:obTab[g.id],onChange:k=>{obTab[g.id]=k}});
     return box;
+  }
+  // 10 mẫu tin có sẵn (src/shared/msg-presets.ts), cùng bộ với Telegram: nạp vào loại đang mở (chưa lưu) hoặc lưu cho cả 6 loại.
+  function obGallery(g){
+    const meta=data.fmt_meta;
+    return window.oceanBlocks.gallery({meta,platform:'zl',brand:data.fmt&&data.fmt.brand,open:!g.tpl||Object.keys(g.tpl).length===0,
+      current:()=>obTab[g.id]||'entry',
+      onOne:(k,t,name)=>{drafts[g.id+'|'+k]=t;obTab[g.id]=k;render();msg('ok','Đã nạp mẫu "'+name+'" vào loại đang mở. Sửa tiếp nếu cần rồi bấm Lưu.')},
+      onAll:(map,name)=>ask('Lưu mẫu "'+name+'" cho cả 6 loại thông báo của nhóm Zalo "'+g.name+'"? Mẫu riêng hiện có của nhóm sẽ được thay.',async()=>{
+        if(await act(()=>api('PATCH','/api/zl/groups/'+g.id,{tpl:map}),'Đã lưu mẫu "'+name+'" cho cả 6 loại.')){for(const k of meta.kinds)delete drafts[g.id+'|'+k.key];render()}},{ok:'Áp cả 6 loại'})});
   }
 
   function render(){
@@ -270,6 +312,8 @@
     if(data.groups.length===0)cl.push(el('div','tg-empty','Chưa có nhóm Zalo nào. Thêm bot vào nhóm, gõ @tên bot trong nhóm, rồi bấm "Lấy ID nhóm" ở bot.'));
     for(const g of data.groups)cl.push(groupRow(g));
     const cw=$('zlGroups');if(!cw.firstChild)cw.append(el('div','tg-list'));swap(cw.firstChild,cl);
+    // Thanh tìm/lọc nhóm (ui/groups.js).
+    if(window.oceanGroups)window.oceanGroups.toolbar('zl',cw).update(data.groups,data.bots);
     const keep=$('zlGroupBot').value;
     botOptions($('zlGroupBot'),keep||(data.bots.length===1?data.bots[0].id:''));
   }
@@ -300,4 +344,5 @@
   };
   window.addEventListener('hashchange',()=>{setTimeout(()=>{const v=visible();if(v&&!shown)load();shown=v},0)});
   window.zlReload=load;
+  window.zlRender=render;
 })();

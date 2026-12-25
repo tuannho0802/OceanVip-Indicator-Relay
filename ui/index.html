@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="/zalo.css">
 <link rel="stylesheet" href="/fx.css">
 <link rel="stylesheet" href="/chart.css">
+<link rel="stylesheet" href="/groups.css">
+<link rel="stylesheet" href="/blocks.css">
 </head>
 <body>
 <header>
@@ -56,9 +58,9 @@
       <a href="#setup" data-goto="secAccounts">Tài khoản MT5</a>
       <a href="#setup" data-goto="adv">Nâng cao</a>
       <a href="#setup" data-goto="secMt5">Việc trong MT5</a>
-      <a href="#setup" data-goto="ctCard">Nến ảnh chart</a>
+      <a href="#setup" data-beta data-goto="ctCard">Nến ảnh chart</a>
       <a href="#setup" data-goto="tgCard">Telegram</a>
-      <a href="#setup" data-goto="zlCard">Zalo</a>
+      <a href="#setup" data-beta data-goto="zlCard">Zalo</a>
       <a href="#setup" data-goto="pfCard">Ảnh tổng kết</a>
       <a href="#setup" data-goto="updCard">Cập nhật</a>
     </nav>
@@ -135,7 +137,7 @@
     </section>
 
     <section class="card" id="ctCard">
-      <h2>Nến cho ảnh chart: terminal lấy nến</h2>
+      <h2 data-beta title="Tính năng thử nghiệm (Beta): ảnh chart vị thế dựng từ nến EA gửi lên, có thể còn thay đổi.">Nến cho ảnh chart: terminal lấy nến</h2>
       <p class="hint">Ảnh chart kèm tin Entry chỉ gửi khi nến tới đúng giờ Entry, liền mạch (không thiếu nến giữa chừng) và giá khớp. Bảng dưới là mọi terminal MT4/MT5 đang nối với VPS: bật/tắt <b>Lấy nến</b> từng terminal, chọn <b>Vai trò</b>: <b>Tự động</b> (mặc định: chọn terminal có nến khung thật, ví dụ MT5 có M3, rồi mới tới MT4 gộp từ M1), <b>Vẽ ảnh</b> (chỉ vẽ nến của terminal này) hoặc <b>Kiểm chéo</b> (tối đa 2: ảnh chỉ gửi khi nến khớp với terminal vẽ ảnh). Terminal có EA cũ không gửi nến không bao giờ được dùng. Mỗi nhóm Telegram/Zalo đổi riêng được trong <b>Kiểu ảnh</b>. Trang Worker có cùng bảng ở tab Cài đặt VPS.</p>
       <div id="ctLast" class="ct-last" role="status"></div>
       <div id="ctList" class="ct-list"><p class="hint fx-skel">Đang tải danh sách terminal…</p></div>
@@ -185,7 +187,7 @@
     </section>
 
     <section class="card tg zl" id="zlCard">
-      <h2>5 · Zalo: bot và nhóm nhận tín hiệu</h2>
+      <h2 data-beta title="Tính năng thử nghiệm (Beta): nhóm của Zalo Bot đang thử nghiệm phía Zalo, Zalo có thể giới hạn số nhóm và số tin theo gói.">5 · Zalo: bot và nhóm nhận tín hiệu</h2>
       <p class="hint">Gửi tín hiệu vào nhóm Zalo song song với Telegram: cùng nội dung, cùng từ khóa và "Tên cuối tin" ở mục 4. Lưu token bot Zalo và ID nhóm một lần, đặt tên để dễ nhận ra, rồi chọn bot cho từng nhóm. Một bot dùng cho nhiều nhóm, mỗi nhóm chỉ một bot.</p>
       <ul class="zl-diff">
         <li><b>Chỉ nhóm Zalo.</b> Zalo Bot không đăng được vào Cộng đồng hay kênh như Telegram.</li>
@@ -282,7 +284,10 @@
 <script src="/app.js"></script>
 <script src="/setup.js"></script>
 <script src="/chart.js"></script>
+<script src="/send-opts.js"></script>
 <script src="/candles.js"></script>
+<script src="/groups.js"></script>
+<script src="/blocks.js"></script>
 <script src="/telegram.js"></script>
 <script src="/zalo.js"></script>
 <script src="/profit.js"></script>

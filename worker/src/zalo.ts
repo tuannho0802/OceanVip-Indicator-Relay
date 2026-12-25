@@ -1,4 +1,5 @@
 import { tgSymsOf } from '../../src/shared/telegram'
+import { sanitizeSendOpts, sendOptsFields, sendOptsJson, sendOptsOfJson, sendOptsView } from '../../src/shared/send-options'
 import { chartStyleJson, chartStyleOf, chartStyleOfJson } from '../../src/shared/chart-style'
 import { skipJson, skipOfJson } from '../../src/shared/msg-skip'
 import { type TgFormat, type TgTemplates, defaultTgFormat, sanitizeTemplates } from '../../src/shared/tg-format'
@@ -64,6 +65,8 @@ type GroupRow = {
   chart?: number | null
   /** Kiểu ảnh chart (JSON, src/shared/chart-style.ts). NULL = mặc định. D1 0020. */
   chart_style_json?: string | null
+  /** Tùy chọn gửi (JSON, src/shared/send-options.ts). NULL = mặc định. D1 0026. */
+  send_opts_json?: string | null
 }
 
 const enc = new TextEncoder()
@@ -106,7 +109,7 @@ const symsOf = (j: string | null): string[] | undefined => (j === null || j === 
 const followOfRow = (v: string | null | undefined): string | undefined => (v === null || v === undefined ? undefined : sanitizeFollow(v))
 
 const BOT_COLS = 'id, name, token_enc, token_hint, updated, deleted, account_name, can_join_groups, check_at, check_json'
-const GROUP_COLS = 'id, name, chat_id, bot, enabled, quote_prev, card, need_entry, tpl_json, syms_json, follow_url, skip_json, updated, deleted, check_at, check_json, last_seen, chart, chart_style_json'
+const GROUP_COLS = 'id, name, chat_id, bot, enabled, quote_prev, card, need_entry, tpl_json, syms_json, follow_url, skip_json, updated, deleted, check_at, check_json, last_seen, chart, chart_style_json, send_opts_json'
 
 async function botRows(env: Env, server: string, all = false): Promise<BotRow[]> {
   return (await env.DB.prepare(`SELECT ${BOT_COLS} FROM zl_bots WHERE server = ?${all ? '' : ' AND deleted = 0'} ORDER BY id`).bind(server).all<BotRow>()).results
@@ -163,6 +166,7 @@ export async function readZlPart(env: Env, server: string, now: number): Promise
       ...(skip !== undefined ? { skip } : {}),
       chart: g.chart === 1,
       ...(chartStyle !== undefined ? { chart_style: chartStyle } : {}),
+      ...sendOptsFields(sendOptsOfJson(g.send_opts_json)),
     })
   }
   return normalizeZlPart(part, now)
@@ -228,6 +232,8 @@ export async function writeZlPart(env: Env, server: string, part: ZlPart): Promi
     if (g.chart !== undefined) await env.DB.prepare('UPDATE zl_groups SET chart = ? WHERE server = ? AND id = ?').bind(g.chart ? 1 : 0, server, g.id).run()
     // Kiểu ảnh chart (chart-style): bản cũ không gửi `chart_style` thì giữ kiểu đang có.
     if (g.chart_style !== undefined) await env.DB.prepare('UPDATE zl_groups SET chart_style_json = ? WHERE server = ? AND id = ?').bind(chartStyleJson(g.chart_style), server, g.id).run()
+    // Tùy chọn gửi (send-options, 0.2.2): bản cũ không gửi thì giữ phần đang có.
+    if (sanitizeSendOpts(g) !== undefined) await env.DB.prepare('UPDATE zl_groups SET send_opts_json = ? WHERE server = ? AND id = ?').bind(sendOptsJson(sanitizeSendOpts(g)), server, g.id).run()
   }
   for (const id of exGroups.keys()) await env.DB.prepare('DELETE FROM zl_groups WHERE server = ? AND id = ?').bind(server, id).run()
 }
@@ -314,6 +320,7 @@ function groupView(g: GroupRow): Record<string, unknown> {
     last_seen: g.last_seen,
     chart: g.chart === 1,
     chart_style: chartStyleOf(chartStyleOfJson(g.chart_style_json)),
+    ...sendOptsView(sendOptsOfJson(g.send_opts_json), 'zl'),
   }
 }
 

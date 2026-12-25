@@ -68,6 +68,8 @@ export const TG_JS = String.raw`
           h('button', { type: 'button', 'data-act': 'tgEdit', 'data-k': 'b' + b.id, text: 'Hủy' })))
       }
       add(card, tgCheckView(b.check))
+      // Bot này đang gửi cho nhóm nào (ui-groups.ts).
+      add(card, gsPairs('tg', b, d.chats))
       add(out, card)
     })
     add(out, h('form', { class: 'card row', 'data-form': 'tgAddBot' },
@@ -78,6 +80,7 @@ export const TG_JS = String.raw`
     add(out, h('h2', { text: 'Nhóm / kênh' }))
     add(out, h('p', { class: 'muted', text: 'Symbol gửi Telegram: mỗi nhóm/kênh chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định XAUUSD; gõ thêm cách nhau bằng dấu phẩy (ví dụ XAUUSD,USDJPY,EURUSD); để trống = mọi symbol. Sửa ở đây hay ở bản cài trên VPS đều được.' }))
     if (d.chats.length === 0) add(out, h('p', { class: 'muted', 'data-fx-key': 'empty-chats', text: 'Chưa có nhóm/kênh nào.' }))
+    add(out, gsTools('tg', d, d.chats))
     d.chats.forEach(function (c) {
       var card = h('div', { class: 'card gcard' + (c.bot && c.enabled ? '' : ' goff'), 'data-tg-chat': c.id },
         h('div', { class: 'row ghead' },
@@ -115,9 +118,13 @@ export const TG_JS = String.raw`
       if (S.tg.edit['t' + c.id]) add(card, tgTplEditor(d, c))
       // Ảnh chart vị thế kèm tin Entry (chart-capture, ui-chart.ts).
       add(card, chartBlock('tg', S.tg.server, c))
+      // Kiểu gửi ảnh chart + tự thả emoji (send-options 0.2.2 Beta, ui-send-opts.ts).
+      add(card, sendOptsBlock('tg', c))
       add(card, tgCheckView(c.check))
-      add(out, card)
+      // Thẻ thu gọn, phần thu gọn, Sao chép cài đặt (ui-groups.ts).
+      add(out, gsWrap('tg', d, c, card))
     })
+    add(out, gsNone('tg', d, d.chats))
     add(out, h('form', { class: 'card row', 'data-form': 'tgAddChat' },
       h('label', { text: 'Tên nhóm' }, h('input', { name: 'name', maxlength: 60, placeholder: 'Nhóm VIP XAUUSD', required: true })),
       h('label', { text: 'Chat ID' }, h('input', { name: 'chat_id', maxlength: 64, placeholder: '-100… hoặc @tên_kênh', required: true })),
@@ -154,15 +161,22 @@ export const TG_JS = String.raw`
   }
   function tgTplEditor(d, c) {
     var meta = d.fmt_meta
+    var OB = window.oceanBlocks
+    S.tg.tab = S.tg.tab || {}
     var box = h('div', { 'data-role': 'tgTpl' },
-      h('p', { class: 'muted', text: 'Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.' }),
-      h('div', { class: 'toks' }, h('span', { class: 'muted', text: 'Bấm để chèn vào mẫu đang sửa:' }), meta.placeholders.map(function (p) { return h('button', { type: 'button', class: 'tok', 'data-act': 'tgTok', 'data-v': '{' + p.key + '}', title: p.text, text: '{' + p.key + '}' }) })),
+      h('p', { class: 'muted', text: OB
+        ? 'Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Soạn bằng khối (không cần gõ thẻ HTML), bấm B/I/U để in đậm, nghiêng, gạch chân, "Chép" để giá bấm là chép trên Telegram. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.'
+        : 'Mỗi loại thông báo một mẫu riêng cho nhóm này. Chưa sửa = định dạng mặc định. Viết được tiếng Việt có dấu và biểu tượng; in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, mã <code>…</code>. Dòng mà mọi chỗ trống đều rỗng sẽ tự bỏ.' }),
+      OB ? tgGallery(d, c) : null,
+      OB ? null : h('div', { class: 'toks' }, h('span', { class: 'muted', text: 'Bấm để chèn vào mẫu đang sửa:' }), meta.placeholders.map(function (p) { return h('button', { type: 'button', class: 'tok', 'data-act': 'tgTok', 'data-v': '{' + p.key + '}', title: p.text, text: '{' + p.key + '}' }) })),
       h('details', null, h('summary', { class: 'muted', text: 'Các chỗ trống dùng được' }), h('ul', null, meta.placeholders.map(function (p) { return h('li', { class: 'muted', text: '{' + p.key + '}: ' + p.text }) }))))
     meta.kinds.forEach(function (k) {
       var own = c.tpl && typeof c.tpl[k.key] === 'string'
       var dk = c.id + '|' + k.key
       var drafts = S.tg.drafts || {}
       var text = drafts[dk] !== undefined ? drafts[dk] : own ? c.tpl[k.key] : k.default_template
+      var ta = h('textarea', { name: 'tpl', rows: 6, maxlength: meta.template_max, spellcheck: 'false', 'data-draft': dk, 'aria-label': 'Mẫu ' + k.label, style: 'width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace', text: text })
+      var ed = OB ? OB.editor(ta, { meta: meta, kind: k.key, platform: 'tg', brand: d.fmt ? d.fmt.brand : undefined, max: 4096, preview: function (t) { return api('POST', tgPath('/preview'), { kind: k.key, template: tgNfc(t) }) } }) : ta
       add(box, h('form', { 'data-form': 'tgTpl', 'data-id': c.id, 'data-kind': k.key, style: 'border-top:1px dashed var(--line);padding-top:6px;margin-top:6px' },
         h('div', { class: 'row' },
           h('b', { text: k.label }),
@@ -171,10 +185,35 @@ export const TG_JS = String.raw`
           h('button', { type: 'button', 'data-act': 'tgPreview', 'data-id': c.id, 'data-kind': k.key, text: 'Xem trước' }),
           h('button', { class: 'pri', type: 'submit', text: 'Lưu' }),
           h('button', { type: 'button', 'data-act': 'tgTplReset', 'data-id': c.id, 'data-kind': k.key, disabled: own ? null : true, text: 'Về mặc định' })),
-        h('textarea', { name: 'tpl', rows: 6, maxlength: meta.template_max, spellcheck: 'false', 'data-draft': dk, 'aria-label': 'Mẫu ' + k.label, style: 'width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace', text: text }),
+        ed,
         tgPrevView(d, dk)))
     })
+    if (OB) OB.tabs(box, { kinds: meta.kinds.map(function (k) { return { key: k.key, label: k.label, own: !!(c.tpl && typeof c.tpl[k.key] === 'string') } }), active: S.tg.tab[c.id], onChange: function (k) { S.tg.tab[c.id] = k } })
     return box
+  }
+  // 10 mẫu tin có sẵn (src/shared/msg-presets.ts, Beta): nạp vào loại đang mở (chưa lưu) hoặc lưu cho cả 6 loại của nhóm.
+  function tgGallery(d, c) {
+    return window.oceanBlocks.gallery({
+      meta: d.fmt_meta, platform: 'tg', brand: d.fmt ? d.fmt.brand : undefined, open: !c.tpl || Object.keys(c.tpl).length === 0,
+      current: function () { return (S.tg.tab && S.tg.tab[c.id]) || 'entry' },
+      onOne: function (k, t, name) {
+        S.tg.drafts = S.tg.drafts || {}
+        S.tg.drafts[c.id + '|' + k] = t
+        S.tg.tab[c.id] = k
+        render()
+        toast('Đã nạp mẫu "' + name + '". Sửa tiếp nếu cần rồi bấm Lưu.')
+      },
+      onAll: function (map, name) {
+        ask('Lưu mẫu "' + name + '" cho cả 6 loại thông báo của nhóm "' + c.name + '"? Mẫu riêng hiện có của nhóm sẽ được thay.', null, function () {
+          call('PATCH', tgPath('/chats/' + c.id), { tpl: map }).then(function (r) {
+            if (!r) return
+            if (S.tg.drafts) d.fmt_meta.kinds.forEach(function (k) { delete S.tg.drafts[c.id + '|' + k.key] })
+            toast('Đã lưu mẫu "' + name + '" cho cả 6 loại')
+            return tgReload()
+          })
+        }, { ok: 'Áp cả 6 loại' })
+      },
+    })
   }
   function tgFmtView(d) {
     var meta = d.fmt_meta

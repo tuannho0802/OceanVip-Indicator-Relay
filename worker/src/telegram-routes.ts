@@ -1,3 +1,4 @@
+import { routeSendOpts } from '../../src/shared/send-options'
 import { CHAT_RE, TOKEN_RE, type TgRoute, zaloTgRoutes } from '../../src/shared/telegram-push'
 import type { Env } from './handler'
 import { tgFormatOf, tgMigrateChat, tgRoutes } from './telegram'
@@ -27,6 +28,8 @@ export const defaultTgResolver: TgResolver = {
         ...(r.fmt ? { fmt: r.fmt } : {}),
         // Loại tin nhóm không nhận (msg-skip). Entry luôn gửi.
         ...(r.chat.skip && r.chat.skip.length > 0 ? { skip: r.chat.skip } : {}),
+        // Tùy chọn gửi (0.2.2 Beta): ảnh chart chung tin Entry, tự thả emoji.
+        ...routeSendOpts(r.chat.send_opts, 'tg'),
       })
     }
     // Nhóm Zalo (bảng chưa có / lỗi đọc thì bỏ qua, không chặn Telegram).

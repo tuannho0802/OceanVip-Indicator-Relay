@@ -83,7 +83,7 @@ export async function zlRoute(req: Request, env: Env, parts: string[], actor: Zl
       now: deps.now,
       server: { id: s.id, name: s.name || s.id },
       ...(await api.view(env, server, deps)),
-      fmt_meta: { kinds: meta.kinds, placeholders: meta.placeholders, template_max: meta.template_max },
+      fmt_meta: { kinds: meta.kinds, placeholders: meta.placeholders, template_max: meta.template_max, presets: meta.presets, sample_vars: meta.sample_vars },
       text_max: ZL_TEXT_MAX,
     })
   }

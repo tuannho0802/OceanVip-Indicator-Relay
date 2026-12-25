@@ -14,8 +14,11 @@ import {
   positionKeys,
   routeSend,
   symbolAllowed,
+  tgSendPhoto,
 } from '../shared/telegram-push'
 import { formatSignal } from '../shared/tg-format'
+import { CHART_WITH_ENTRY_WAIT_SEC, REACT_DELAY_MS, fitsTgCaption, pickReaction, reactAllowed, reactErrorText, tgReact } from '../shared/send-options'
+import { isZlKey, tgHtmlToZalo, zlChatOfKey, zlSendPhoto, ZL_TEXT_MAX } from '../shared/zalo'
 import type { Logger } from './log'
 
 /**
@@ -54,7 +57,18 @@ export type TelegramPushOptions = {
    * Tin Entry vừa tới nhóm (VPS gửi, hoặc Worker đã gửi thay): ảnh chart vị thế (chart-capture, src/server/chart/chart-service.ts)
    * lập lượt gửi ảnh trả lời tin đó. Gọi sau khi đã ghi SQLite; lỗi trong hàm này không ảnh hưởng đường đẩy.
    */
-  onEntrySent?: (x: { signalId: number; chat: string; grp: string; messageId: number | null; route: TgRoute | undefined; created: number }) => void
+  onEntrySent?: (x: { signalId: number; chat: string; grp: string; messageId: number | null; route: TgRoute | undefined; created: number; photo?: boolean }) => void
+  /**
+   * Ảnh chart để gửi CHUNG tin Entry (send-options 0.2.2, nhóm đặt `chartSendMode: 'with_entry'`): hỏi không chờ (ChartService.photoFor).
+   * Vắng = luôn gửi ảnh riêng.
+   */
+  entryPhoto?: (signalId: number, route: TgRoute) => { state: 'wait' } | { state: 'ready'; png: Uint8Array; tf: string } | { state: 'none'; reason: string }
+  /** Chờ ảnh tối đa (giây, tính từ lúc nhận tín hiệu). Mặc định CHART_WITH_ENTRY_WAIT_SEC (test rút ngắn). */
+  photoWaitSec?: number
+  /** Tự thả emoji: trễ (ms) trước khi thả; mặc định ngẫu nhiên REACT_DELAY_MS. Test đặt 0. */
+  reactDelayMs?: () => number
+  /** Chọn emoji (test cố định). */
+  reactPick?: (list: readonly string[]) => string | null
 }
 
 type OutRow = {
@@ -117,6 +131,8 @@ export class TelegramPush {
   private lastCleanup = 0
   /** Thống kê để hiển thị/ghi log. */
   sent = 0
+  /** Số lần thả emoji thành công (send-options 0.2.2). */
+  reacted = 0
   lastError = ''
 
   constructor(private readonly o: TelegramPushOptions) {
@@ -229,11 +245,11 @@ export class TelegramPush {
   }
 
   /** Báo phần ảnh chart: tin Entry của lượt này đã tới nhóm. */
-  private entryDone(r: OutRow, chat: string, messageId: number | null, route?: TgRoute): void {
+  private entryDone(r: OutRow, chat: string, messageId: number | null, route?: TgRoute, photo = false): void {
     if (r.kind !== 'entry' || !this.o.onEntrySent) return
     try {
       const rt = route ?? this.o.resolver.routes().find((x) => x.group === r.grp)
-      this.o.onEntrySent({ signalId: r.signal_id, chat, grp: r.grp, messageId, route: rt, created: r.created })
+      this.o.onEntrySent({ signalId: r.signal_id, chat, grp: r.grp, messageId, route: rt, created: r.created, ...(photo ? { photo: true } : {}) })
     } catch (e) {
       this.o.log.warn(`ảnh chart: ${String(e).slice(0, 120)}`)
     }
@@ -428,9 +444,18 @@ export class TelegramPush {
       return
     }
     const reply = route.reply && r.kind === 'update' ? replyTo : null
+    // Ảnh chart gửi CHUNG tin Entry (send-options 0.2.2 Beta): chờ ảnh (không chặn các nhóm khác), có thì gửi một tin ảnh.
+    const photo0 = this.photoForRow(r, route, text, now)
+    if (photo0 === 'wait') {
+      // Đang giữ chỗ ở Worker (nếu có): vòng sau giữ chỗ lại là gia hạn, nên Worker không gửi thay trong lúc chờ.
+      this.set(r, { next_at: now + 1, error: 'wait_chart' }, now)
+      return
+    }
+    let photo: Uint8Array | null = photo0
     // Phần quản lý có thể đã đổi chat_id (nút Kiểm tra thấy nhóm lên siêu nhóm): gửi vào chat hiện hành, báo Worker theo khóa cũ + moved_to.
     let chat = route.chat
-    let out: TgOutcome = await routeSend(this.f, route, chat, text, r.raw as string, parsed, reply)
+    const send = (c: string): Promise<TgOutcome> => (photo ? this.sendPhotoEntry(route, c, text, photo, r.signal_id) : routeSend(this.f, route, c, text, r.raw as string, parsed, reply))
+    let out: TgOutcome = await send(chat)
     if (out.kind === 'migrate') {
       const newChat = out.chat
       this.o.log.info(`telegram: nhóm ${r.chat} đã lên siêu nhóm ${newChat}, gửi lại vào chat mới`)
@@ -441,15 +466,22 @@ export class TelegramPush {
       }
       this.o.db.prepare('UPDATE OR IGNORE tg_messages SET chat = ? WHERE chat = ?').run(newChat, chat)
       chat = newChat
-      out = await routeSend(this.f, route, chat, text, r.raw as string, parsed, reply)
+      out = await send(chat)
+    }
+    if (photo && out.kind === 'fatal') {
+      // Telegram/Zalo từ chối tin ảnh (ảnh lỗi, nhóm cấm gửi ảnh...): tin Entry KHÔNG được mất, gửi chữ ngay; ảnh thử đi riêng như cũ.
+      this.o.log.warn(`ảnh chart: không gửi được tin ảnh Entry #${r.signal_id} vào ${chat} (${out.error}), gửi chữ thay`)
+      photo = null
+      out = await send(chat)
     }
     const moved = chat !== r.chat ? { moved_to: chat } : {}
     if (out.kind === 'ok') {
       this.sent++
       this.set(r, { state: 'sent', message_id: out.messageId, sent_chat: chat, error: null, report: toWorker ? JSON.stringify({ wid: r.wid, chat: r.chat, ok: true, message_id: out.messageId, ...moved }) : null }, now)
       this.remember(r, chat, out.messageId, now)
-      this.entryDone(r, chat, out.messageId, route)
-      this.o.log.info(`telegram: đã gửi tín hiệu #${r.signal_id} vào ${chat}${reply ? ` (trả lời tin ${reply})` : ''}`)
+      this.entryDone(r, chat, out.messageId, route, photo !== null)
+      this.o.log.info(`telegram: đã gửi tín hiệu #${r.signal_id} vào ${chat}${photo ? ' (ảnh chart chung tin Entry)' : ''}${reply ? ` (trả lời tin ${reply})` : ''}`)
+      this.react(route, chat, out.messageId, r.raw as string, parsed)
       if (toWorker) await this.report(w)
       return
     }
@@ -464,6 +496,55 @@ export class TelegramPush {
     const after = out.kind === 'retry' ? out.after : backoffSec(r.tries + 1)
     this.lastError = `telegram ${chat}: ${out.error}`
     this.set(r, { tries: r.tries + 1, next_at: now + after, error: out.error }, now)
+  }
+
+  /**
+   * Ảnh cho tin Entry của nhóm gửi ảnh chung tin Entry: null = gửi chữ như thường (nhóm gửi ảnh riêng, ảnh bị bỏ, quá giờ chờ, chú thích quá
+   * dài: khi đó ảnh, nếu có, vẫn đi riêng như cũ), 'wait' = chờ thêm, png = gửi một tin ảnh.
+   */
+  private photoForRow(r: OutRow, route: TgRoute, text: string, now: number): Uint8Array | 'wait' | null {
+    if (r.kind !== 'entry' || route.chart !== true || route.chartSendMode !== 'with_entry' || !this.o.entryPhoto) return null
+    const zl = route.channel === 'zl' || isZlKey(route.chat)
+    // Chú thích quá dài: gửi chữ, ảnh đi riêng (Telegram 1024 ký tự, Zalo 2000).
+    if (zl ? tgHtmlToZalo(text, ZL_TEXT_MAX + 1).text.length > ZL_TEXT_MAX : !fitsTgCaption(text)) {
+      this.o.log.warn(`ảnh chart: tin Entry #${r.signal_id} dài quá chú thích ảnh ${zl ? 'Zalo (2000' : 'Telegram (1024'} ký tự), gửi chữ rồi gửi ảnh riêng`)
+      return null
+    }
+    let p: ReturnType<NonNullable<TelegramPushOptions['entryPhoto']>>
+    try {
+      p = this.o.entryPhoto(r.signal_id, route)
+    } catch {
+      return null
+    }
+    if (p.state === 'ready') return p.png
+    if (p.state === 'wait' && now - r.created < (this.o.photoWaitSec ?? CHART_WITH_ENTRY_WAIT_SEC)) return 'wait'
+    if (p.state === 'wait') this.o.log.warn(`ảnh chart: chờ ảnh #${r.signal_id} quá ${this.o.photoWaitSec ?? CHART_WITH_ENTRY_WAIT_SEC} giây, gửi tin Entry không ảnh (ảnh đi riêng khi xong)`)
+    return null
+  }
+
+  /** Một tin ảnh, chữ Entry làm chú thích. Telegram giữ HTML; Zalo chú thích là chữ thường (Zalo không định dạng chú thích ảnh). */
+  private async sendPhotoEntry(route: TgRoute, chat: string, html: string, png: Uint8Array, signalId: number): Promise<TgOutcome> {
+    const file = `chart-${signalId}.png`
+    if (route.channel === 'zl' || isZlKey(chat)) {
+      const out = await zlSendPhoto(this.f, route.token, zlChatOfKey(chat), png, tgHtmlToZalo(html).text, { filename: file })
+      return out.kind === 'ok' ? { kind: 'ok', messageId: out.messageId, chat } : out
+    }
+    return tgSendPhoto(this.f, route.token, chat, png, html, { thread: route.thread, filename: file })
+  }
+
+  /** Tự thả emoji (send-options 0.2.2 Beta): một emoji ngẫu nhiên vào tin vừa gửi, sau vài giây. Lỗi chỉ ghi log, không ảnh hưởng tin. */
+  private react(route: TgRoute, chat: string, messageId: number, raw: string, parsed: ReturnType<typeof parseAlert>): void {
+    if (!route.react || route.react.length === 0 || route.channel === 'zl' || isZlKey(chat)) return
+    if (!reactAllowed(raw, parsed, route.fmt)) return
+    const emoji = (this.o.reactPick ?? ((l) => pickReaction(l)))(route.react)
+    if (!emoji) return
+    const delay = this.o.reactDelayMs?.() ?? REACT_DELAY_MS[0] + Math.floor(Math.random() * (REACT_DELAY_MS[1] - REACT_DELAY_MS[0]))
+    const go = async () => {
+      const r = await tgReact(this.f, route.token, chat, messageId, emoji)
+      if (r.ok) this.reacted++
+      else this.o.log.warn(`telegram: thả emoji vào tin ${messageId} ở ${chat}: ${reactErrorText(r.error)}`)
+    }
+    setTimeout(() => void go().catch(() => undefined), Math.max(0, delay)).unref?.()
   }
 
   /** Dọn mỗi giờ: lượt giao cũ hơn 7 ngày, bản đồ trả lời cũ hơn 30 ngày. */

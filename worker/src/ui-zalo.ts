@@ -115,6 +115,8 @@ export const ZL_JS = String.raw`
           h('button', { type: 'button', 'data-act': 'zlEdit', 'data-k': 'b' + b.id, text: 'Hủy' })))
       }
       add(card, zlCheckView(b.check))
+      // Bot này đang gửi cho nhóm nào (ui-groups.ts).
+      add(card, gsPairs('zl', b, d.groups))
       add(card, zlFoundView(d, b))
       add(out, card)
     })
@@ -123,12 +125,13 @@ export const ZL_JS = String.raw`
       h('label', { text: 'Token (Zalo Bot Manager gửi)' }, h('input', { name: 'token', type: 'password', autocomplete: 'new-password', placeholder: '1234567890:AbC…', required: true })),
       h('button', { class: 'pri', type: 'submit', text: 'Lưu bot' })))
 
-    add(out, h('h2', { text: 'Nhóm Zalo' }))
+    add(out, h('h2', { text: 'Nhóm Zalo', 'data-beta': true, title: 'Nhóm của Zalo Bot đang thử nghiệm (Beta) phía Zalo: Zalo có thể giới hạn số nhóm và số tin theo gói.' }))
     add(out, h('p', { class: 'muted', text: 'Symbol gửi Zalo: mỗi nhóm chỉ nhận tín hiệu của các symbol trong ô của nó. Mặc định XAUUSD; gõ thêm cách nhau bằng dấu phẩy; để trống = mọi symbol. Sửa ở đây hay ở bản cài trên VPS đều được.' }))
     if (d.groups.length === 0) add(out, h('p', { class: 'muted', text: 'Chưa có nhóm Zalo nào. Thêm bot vào nhóm, gõ @tên bot trong nhóm, rồi bấm “Lấy ID nhóm” ở thẻ bot.' }))
     var sw = function (g, k, label, title) {
       return h('label', { class: 'row', style: 'flex-direction:row', title: title || null }, h('input', { type: 'checkbox', class: 'sw', 'data-change': 'zlFlag', 'data-k': k, 'data-id': g.id, checked: g[k] ? true : null }), label)
     }
+    add(out, gsTools('zl', d, d.groups))
     d.groups.forEach(function (g) {
       var nTpl = Object.keys(g.tpl || {}).length
       var syms = Array.isArray(g.syms) ? g.syms : ['XAUUSD']
@@ -171,9 +174,13 @@ export const ZL_JS = String.raw`
       if (S.zl.edit['t' + g.id]) add(card, zlTplEditor(d, g))
       // Ảnh chart vị thế kèm tin Entry (chart-capture, ui-chart.ts).
       add(card, chartBlock('zl', S.zl.server, g))
+      // Kiểu gửi ảnh chart (send-options 0.2.2 Beta, ui-send-opts.ts). Zalo không có thả emoji.
+      add(card, sendOptsBlock('zl', g))
       add(card, zlCheckView(g.check))
-      add(out, card)
+      // Thẻ thu gọn, phần thu gọn, Sao chép cài đặt (ui-groups.ts).
+      add(out, gsWrap('zl', d, g, card))
     })
+    add(out, gsNone('zl', d, d.groups))
     var pre = S.zl.prefill || {}
     add(out, h('form', { class: 'card row', 'data-form': 'zlAddGroup', 'data-role': 'zlAddGroup' },
       h('label', { text: 'Tên nhóm' }, h('input', { name: 'name', maxlength: 60, placeholder: 'Nhóm VIP XAUUSD', required: true })),
@@ -204,13 +211,19 @@ export const ZL_JS = String.raw`
   }
   function zlTplEditor(d, g) {
     var meta = d.fmt_meta
+    var OB = window.oceanBlocks
+    S.zl.tab = S.zl.tab || {}
     var box = h('div', { 'data-role': 'zlTpl' },
-      h('p', { class: 'muted', text: 'Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Zalo hiện được in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, gạch ngang <s>…</s>; <code>…</code> hiện như chữ thường. Tối đa ' + (d.text_max || 2000) + ' ký tự một tin.' }),
-      h('div', { class: 'toks' }, h('span', { class: 'muted', text: 'Bấm để chèn vào mẫu đang sửa:' }), meta.placeholders.map(function (p) { return h('button', { type: 'button', class: 'tok', 'data-act': 'zlTok', 'data-v': '{' + p.key + '}', title: p.text, text: '{' + p.key + '}' }) })))
+      h('p', { class: 'muted', text: OB
+        ? 'Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Soạn bằng khối, không cần gõ thẻ HTML: Zalo hiện được in đậm (B), nghiêng (I), gạch chân (U), gạch ngang (S). Tối đa ' + (d.text_max || 2000) + ' ký tự một tin.'
+        : 'Mỗi loại thông báo một mẫu riêng cho nhóm Zalo này. Chưa sửa = định dạng mặc định (giống Telegram). Zalo hiện được in đậm <b>…</b>, nghiêng <i>…</i>, gạch chân <u>…</u>, gạch ngang <s>…</s>; <code>…</code> hiện như chữ thường. Tối đa ' + (d.text_max || 2000) + ' ký tự một tin.' }),
+      OB ? zlGallery(d, g) : h('div', { class: 'toks' }, h('span', { class: 'muted', text: 'Bấm để chèn vào mẫu đang sửa:' }), meta.placeholders.map(function (p) { return h('button', { type: 'button', class: 'tok', 'data-act': 'zlTok', 'data-v': '{' + p.key + '}', title: p.text, text: '{' + p.key + '}' }) })))
     meta.kinds.forEach(function (k) {
       var own = g.tpl && typeof g.tpl[k.key] === 'string'
       var dk = g.id + '|' + k.key
       var text = S.zl.drafts[dk] !== undefined ? S.zl.drafts[dk] : own ? g.tpl[k.key] : k.default_template
+      var ta = h('textarea', { name: 'tpl', rows: 6, maxlength: meta.template_max, spellcheck: 'false', 'data-zl-draft': dk, 'aria-label': 'Mẫu ' + k.label, style: 'width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace', text: text })
+      var ed = OB ? OB.editor(ta, { meta: meta, kind: k.key, platform: 'zl', max: d.text_max || 2000, preview: function (t) { return api('POST', zlPath('/preview'), { kind: k.key, template: zlNfc(t) }) } }) : ta
       add(box, h('form', { 'data-form': 'zlTpl', 'data-id': g.id, 'data-kind': k.key, style: 'border-top:1px dashed var(--line);padding-top:6px;margin-top:6px' },
         h('div', { class: 'row' },
           h('b', { text: k.label }),
@@ -219,10 +232,34 @@ export const ZL_JS = String.raw`
           h('button', { type: 'button', 'data-act': 'zlPreview', 'data-id': g.id, 'data-kind': k.key, text: 'Xem trước' }),
           h('button', { class: 'pri', type: 'submit', text: 'Lưu' }),
           h('button', { type: 'button', 'data-act': 'zlTplReset', 'data-id': g.id, 'data-kind': k.key, disabled: own ? null : true, text: 'Về mặc định' })),
-        h('textarea', { name: 'tpl', rows: 6, maxlength: meta.template_max, spellcheck: 'false', 'data-zl-draft': dk, 'aria-label': 'Mẫu ' + k.label, style: 'width:100%;box-sizing:border-box;font:13px/1.45 Consolas,"Cascadia Mono",ui-monospace,monospace', text: text }),
+        ed,
         zlPrevView(d, dk)))
     })
+    if (OB) OB.tabs(box, { kinds: meta.kinds.map(function (k) { return { key: k.key, label: k.label, own: !!(g.tpl && typeof g.tpl[k.key] === 'string') } }), active: S.zl.tab[g.id], onChange: function (k) { S.zl.tab[g.id] = k } })
     return box
+  }
+  // 10 mẫu tin có sẵn (src/shared/msg-presets.ts, Beta), cùng bộ với Telegram.
+  function zlGallery(d, g) {
+    return window.oceanBlocks.gallery({
+      meta: d.fmt_meta, platform: 'zl', open: !g.tpl || Object.keys(g.tpl).length === 0,
+      current: function () { return (S.zl.tab && S.zl.tab[g.id]) || 'entry' },
+      onOne: function (k, t, name) {
+        S.zl.drafts[g.id + '|' + k] = t
+        S.zl.tab[g.id] = k
+        render()
+        toast('Đã nạp mẫu "' + name + '". Sửa tiếp nếu cần rồi bấm Lưu.')
+      },
+      onAll: function (map, name) {
+        ask('Lưu mẫu "' + name + '" cho cả 6 loại thông báo của nhóm Zalo "' + g.name + '"? Mẫu riêng hiện có của nhóm sẽ được thay.', null, function () {
+          return call('PATCH', zlPath('/groups/' + g.id), { tpl: map }).then(function (r) {
+            if (!r) return
+            d.fmt_meta.kinds.forEach(function (k) { delete S.zl.drafts[g.id + '|' + k.key] })
+            toast('Đã lưu mẫu "' + name + '" cho cả 6 loại')
+            return zlReload()
+          })
+        }, { ok: 'Áp cả 6 loại' })
+      },
+    })
   }
   acts.zlPreview = function (t) {
     var f = t.closest('form')

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { type SendOpts, parseSendOptsInput, sanitizeSendOpts, sameSendOpts, sendOptsFields, sendOptsJson, sendOptsOfJson, sendOptsView } from '../shared/send-options'
 import { type ChartStyle, chartStyleJson, chartStyleOf, chartStyleOfJson, parseChartStyleInput, sameChartStyle } from '../shared/chart-style'
 import { parseSkipInput, sameSkip, skipJson, skipOfJson } from '../shared/msg-skip'
 import type { DatabaseSync } from 'node:sqlite'
@@ -89,10 +90,12 @@ type ChatRow = {
   skip_json: string | null
   /** Kiểu ảnh chart của nhóm (JSON, src/shared/chart-style.ts, bản 0.1.8). NULL = chưa từng đặt (mặc định). */
   chart_style_json: string | null
+  /** Tùy chọn gửi (JSON, src/shared/send-options.ts, bản 0.2.2). NULL = chưa từng đặt (mặc định). */
+  send_opts_json?: string | null
 }
 
 export type TgBotView = { id: string; name: string; token_hint: string; username: string | null; bot_user_id: number | null; chats: number; check: TgCheck | null; token_ok: boolean }
-export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates; syms: string[]; syms_default: boolean; follow: string; follow_default: boolean; skip: string[]; chart: boolean; chart_style: ChartStyle }
+export type TgChatView = { id: string; name: string; chat_id: string; bot: string | null; reply_prev: boolean; enabled: boolean; need_entry: boolean; chat_type: string | null; title: string | null; check: TgCheck | null; tpl: TgTemplates; syms: string[]; syms_default: boolean; follow: string; follow_default: boolean; skip: string[]; chart: boolean; chart_style: ChartStyle } & ReturnType<typeof sendOptsView>
 export type TgSyncView = { mode: 'worker' | 'local'; dirty: boolean; rev: number; at: number | null; error: string }
 export type TgResult = { ok: true; [k: string]: unknown } | { ok: false; status: number; error: string }
 
@@ -121,6 +124,8 @@ const SCHEMA: string[] = [
   `ALTER TABLE tg_chats ADD COLUMN skip_json TEXT;`,
   // 7 (chart-style, 0.1.8): kiểu ảnh chart theo nhóm (NULL = mặc định: nền tối, BUY/SELL, nến theo khung Entry).
   `ALTER TABLE tg_chats ADD COLUMN chart_style_json TEXT;`,
+  // 8 (send-options, 0.2.2 Beta): kiểu gửi ảnh chart (chung tin Entry / riêng) + tự thả emoji (JSON, NULL = mặc định).
+  `ALTER TABLE tg_chats ADD COLUMN send_opts_json TEXT;`,
 ]
 
 const SYNC_TIMEOUT_MS = 15_000
@@ -265,7 +270,7 @@ export class TgService {
         chats: chats.map((c) =>
           c.deleted
             ? { id: c.id, name: '', chat_id: '', bot: null, reply_prev: true, enabled: true, updated: c.updated, deleted: true as const }
-            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)), ...withSyms(parseSyms(c.syms_json)), ...withFollow(c.follow_url), ...withSkip(c.skip_json), chart: c.chart === 1, ...withChartStyle(c.chart_style_json) },
+            : { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, updated: c.updated, ...(c.need_entry === 0 ? { need_entry: false as const } : {}), ...withTpl(parseTpl(c.tpl_json)), ...withSyms(parseSyms(c.syms_json)), ...withFollow(c.follow_url), ...withSkip(c.skip_json), chart: c.chart === 1, ...withChartStyle(c.chart_style_json), ...sendOptsFields(sendOptsOfJson(c.send_opts_json)) },
         ),
         ...this.healthPart(),
         ...(this.fmtStored() ? { fmt: this.fmtStored() as TgFormat } : {}),
@@ -469,7 +474,7 @@ export class TgService {
   }
 
   private chatView(c: ChatRow): TgChatView {
-    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {}, syms: tgSymsOf(withSyms(parseSyms(c.syms_json))), syms_default: parseSyms(c.syms_json) === undefined, follow: followOf(withFollow(c.follow_url)), follow_default: withFollow(c.follow_url).follow === undefined, skip: withSkip(c.skip_json).skip ?? [], chart: c.chart === 1, chart_style: chartStyleOf(chartStyleOfJson(c.chart_style_json)) }
+    return { id: c.id, name: c.name, chat_id: c.chat_id, bot: c.bot, reply_prev: c.reply_prev === 1, enabled: c.enabled === 1, need_entry: c.need_entry !== 0, chat_type: c.chat_type, title: c.title, check: parseCheck(c.check_json), tpl: parseTpl(c.tpl_json) ?? {}, syms: tgSymsOf(withSyms(parseSyms(c.syms_json))), syms_default: parseSyms(c.syms_json) === undefined, follow: followOf(withFollow(c.follow_url)), follow_default: withFollow(c.follow_url).follow === undefined, skip: withSkip(c.skip_json).skip ?? [], chart: c.chart === 1, chart_style: chartStyleOf(chartStyleOfJson(c.chart_style_json)), ...sendOptsView(sendOptsOfJson(c.send_opts_json), 'tg') }
   }
 
   // ------------------------------------------------------------------ sửa
@@ -569,6 +574,8 @@ export class TgService {
     if (sk && !sk.ok) return { ok: false, status: 400, error: sk.error }
     const cs = 'chart_style' in b ? parseChartStyleInput(b.chart_style) : null
     if (cs && !cs.ok) return { ok: false, status: 400, error: cs.error }
+    const so = parseSendOptsInput(b, undefined, 'tg')
+    if (!so.ok) return { ok: false, status: 400, error: so.error }
     const id = newTgId('c')
     this.db
       .prepare("INSERT INTO tg_chats (id, name, chat_id, bot, reply_prev, enabled, need_entry, updated, tpl_json, syms_json, follow_url) VALUES (?,?,?,?,?,?,?,?,'{}',?,?)")
@@ -578,6 +585,8 @@ export class TgService {
     if (flag(b.chart) === true) this.db.prepare('UPDATE tg_chats SET chart = 1 WHERE id = ?').run(id)
     // Kiểu ảnh chart (chart-style): câu riêng.
     if (cs?.ok) this.db.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE id = ?').run(chartStyleJson(cs.value), id)
+    // Tùy chọn gửi (send-options, 0.2.2): câu riêng.
+    if (so.touched) this.setSendOpts(id, so.value)
     this.changed()
     return { ok: true, id }
   }
@@ -633,8 +642,13 @@ export class TgService {
     const cs = 'chart_style' in b ? parseChartStyleInput(b.chart_style, oldStyle) : null
     if (cs && !cs.ok) return { ok: false, status: 400, error: cs.error }
     const styleChanged = cs !== null && cs.ok && (oldStyle === undefined || !sameChartStyle(oldStyle, cs.value))
+    // Tùy chọn gửi (send-options, 0.2.2): câu UPDATE riêng bên dưới.
+    const oldSend = sendOptsOfJson(ex.send_opts_json)
+    const so = parseSendOptsInput(b, oldSend, 'tg')
+    if (!so.ok) return { ok: false, status: 400, error: so.error }
+    const sendChanged = so.touched && (oldSend === undefined || !sameSendOpts(oldSend, so.value))
     const same = follow === ex.follow_url && name === ex.name && chatId === ex.chat_id && bot === ex.bot && rp === (ex.reply_prev === 1) && en === (ex.enabled === 1) && ne === (ex.need_entry !== 0) && (!('tpl' in b) || (oldTpl !== undefined && sameTemplates(oldTpl, tp.value))) && sameTgSyms(oldSyms, syms)
-    if (same && !skipChanged && !chartChanged && !styleChanged) return { ok: true, id, changed: false }
+    if (same && !skipChanged && !chartChanged && !styleChanged && !sendChanged) return { ok: true, id, changed: false }
     const resetCheck = chatId !== ex.chat_id || bot !== ex.bot
     this.db
       .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, tpl_json = ?, syms_json = ?, follow_url = ?, updated = ?${resetCheck ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)
@@ -642,8 +656,14 @@ export class TgService {
     if (skipChanged && sk?.ok) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(sk.value), id)
     if (chartChanged) this.db.prepare('UPDATE tg_chats SET chart = ? WHERE id = ?').run(ch ? 1 : 0, id)
     if (styleChanged && cs?.ok) this.db.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE id = ?').run(chartStyleJson(cs.value), id)
+    if (sendChanged) this.setSendOpts(id, so.value)
     this.changed()
     return { ok: true, id, changed: true }
+  }
+
+  /** Ghi tùy chọn gửi của một nhóm (send-options, 0.2.2). */
+  private setSendOpts(id: string, o: SendOpts | undefined): void {
+    this.db.prepare('UPDATE tg_chats SET send_opts_json = ? WHERE id = ?').run(sendOptsJson(o), id)
   }
 
   deleteChat(id: string): TgResult {
@@ -703,7 +723,8 @@ export class TgService {
     if (!ex.bot) return { ok: false, status: 400, error: 'Nhóm này chưa gán bot. Chọn bot rồi bấm Kiểm tra.' }
     const bot = this.botRow(ex.bot)
     if (!bot) return { ok: false, status: 400, error: 'Bot của nhóm này không còn. Chọn bot khác.' }
-    const check = await checkTgChat(this.f, bot.token, ex.chat_id, this.now)
+    const so = sendOptsOfJson(ex.send_opts_json)
+    const check = await checkTgChat(this.f, bot.token, ex.chat_id, this.now, so?.auto_react_enabled ? { react: so.auto_react_emojis } : {})
     let migrated = false
     if (check.migrated_to && this.migrateChat(id, check.migrated_to)) migrated = true
     else if (check.migrated_to) check.items.push({ key: 'migrate_conflict', ok: null, text: `Chat ID mới ${check.migrated_to} đã có ở dòng khác nên chưa tự đổi. Xóa dòng trùng rồi kiểm tra lại.` })
@@ -853,6 +874,7 @@ export class TgService {
         if (c.skip !== undefined) this.db.prepare('UPDATE tg_chats SET skip_json = ? WHERE id = ?').run(skipJson(c.skip), c.id)
         if (c.chart === true) this.db.prepare('UPDATE tg_chats SET chart = 1 WHERE id = ?').run(c.id)
         if (c.chart_style !== undefined) this.db.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE id = ?').run(chartStyleJson(c.chart_style), c.id)
+        if (sanitizeSendOpts(c) !== undefined) this.setSendOpts(c.id, sanitizeSendOpts(c))
       } else {
         // Worker bản cũ không gửi `tpl`: giữ mẫu đang có trên VPS.
         if (c.tpl !== undefined) this.db.prepare('UPDATE tg_chats SET tpl_json = ? WHERE id = ?').run(JSON.stringify(c.tpl), c.id)
@@ -865,6 +887,8 @@ export class TgService {
         if (c.chart !== undefined) this.db.prepare('UPDATE tg_chats SET chart = ? WHERE id = ?').run(c.chart ? 1 : 0, c.id)
         // Worker bản cũ không gửi `chart_style`: giữ kiểu ảnh chart đang có trên VPS.
         if (c.chart_style !== undefined) this.db.prepare('UPDATE tg_chats SET chart_style_json = ? WHERE id = ?').run(chartStyleJson(c.chart_style), c.id)
+        // Worker bản cũ không gửi tùy chọn gửi (0.2.2): giữ phần đang có trên VPS.
+        if (sanitizeSendOpts(c) !== undefined) this.setSendOpts(c.id, sanitizeSendOpts(c))
         const reset = ex.chat_id !== c.chat_id || ex.bot !== c.bot || ex.deleted === 1
         this.db
           .prepare(`UPDATE tg_chats SET name = ?, chat_id = ?, bot = ?, reply_prev = ?, enabled = ?, need_entry = ?, updated = ?, deleted = 0${reset ? ', check_at = 0, check_json = NULL, chat_type = NULL, title = NULL' : ''} WHERE id = ?`)

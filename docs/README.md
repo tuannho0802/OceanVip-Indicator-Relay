@@ -21,6 +21,7 @@ Không có đăng nhập; giao diện công khai, chỉ đọc. Bảo mật nằ
 | [TELEGRAM-PUSH.md](TELEGRAM-PUSH.md) | Đẩy tín hiệu sang Telegram: VPS chính, Worker dự phòng, chống trùng, trả lời tin cũ |
 | [WORKFLOW-SPEC.md](WORKFLOW-SPEC.md) | Đặc tả luồng tín hiệu: các mốc thời gian, đúng-một-lần, lệch giờ, dọn dữ liệu, Telegram hai đường, nâng cấp schema |
 | [TELEGRAM-TEMPLATES.md](TELEGRAM-TEMPLATES.md) | Mẫu tin riêng từng nhóm theo loại thông báo (Entry, 30%, TP1–3, SL), từ khóa nhận diện, tin Entry làm mốc, tiếng Việt |
+| [MSG-EDITOR.md](MSG-EDITOR.md) | Trình soạn tin dạng khối (Beta, không cần gõ thẻ HTML), xem trước ngay, 10 mẫu tin có sẵn tiếng Việt/tiếng Anh |
 
 ## Tài liệu theo thư mục
 | Thư mục | Tài liệu |
