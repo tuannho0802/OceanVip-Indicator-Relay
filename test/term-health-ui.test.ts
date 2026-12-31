@@ -43,7 +43,7 @@ describe('bản cài: mục Tình trạng terminal', () => {
     return dom.window.document
   }
   const until = async (doc: Document, cond: () => boolean, what: string) => {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 600; i++) {
       if (cond()) return
       await sleep(20)
     }

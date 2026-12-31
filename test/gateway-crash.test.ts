@@ -4,6 +4,7 @@ import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Gateway, fetchErrorText, isBenignNetError } from '../src/gateway/gateway'
 import { tailLines } from '../src/server/diag-cli'
@@ -177,21 +178,52 @@ describe('phân loại lỗi và mô tả lỗi fetch', () => {
   })
 })
 
+/**
+ * Dừng tiến trình con và CHỜ nó thoát hẳn rồi mới dọn thư mục tạm. Windows không cho xóa thư mục khi còn tiến trình mở tệp trong đó
+ * (gateway.log) hoặc đang dùng nó làm thư mục làm việc: rmSync báo EBUSY (lỗi CI Windows của bản 0.2.4 ngày 2026-12-31, khi test còn
+ * chạy qua `tsx` CLI: kill() chỉ giết tiến trình tsx, tiến trình node con của nó vẫn sống giữ tệp log và cổng).
+ */
+async function stopChild(c: ChildProcess | null): Promise<void> {
+  if (!c || c.exitCode !== null || c.signalCode !== null) return
+  const gone = new Promise<void>((r) => c.once('exit', () => r()))
+  c.kill()
+  await Promise.race([gone, sleep(5000)])
+  if (c.exitCode === null && c.signalCode === null) {
+    c.kill('SIGKILL')
+    await Promise.race([gone, sleep(5000)])
+  }
+}
+
+/** Dọn thư mục tạm: thử lại vài lần (Windows nhả khóa tệp chậm), vẫn khóa thì bỏ qua (thư mục tạm, không phải kết quả test). */
+function cleanDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  } catch (e) {
+    if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
+  }
+}
+
 describe('tiến trình Gateway thật (src/gateway/main.ts)', () => {
   let child: ChildProcess | null = null
   let dir = ''
-  afterEach(() => {
-    child?.kill()
+  let cwd = ''
+  afterEach(async () => {
+    await stopChild(child)
     child = null
-    if (dir) rmSync(dir, { recursive: true, force: true })
+    for (const d of [dir, cwd]) if (d) cleanDir(d)
+    dir = ''
+    cwd = ''
   })
 
   it('EA cắt kết nối giữa chừng nhiều lần: tiến trình KHÔNG thoát (trước 0.2.4 thoát mã 1), log ghi lần chạy lại từ vòng giám sát', async () => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'ocean-gwcrash-'))
+    // Thư mục làm việc riêng (không phải thư mục log), để log và cwd không cùng khóa một thư mục.
+    cwd = mkdtempSync(path.join(os.tmpdir(), 'ocean-gwcwd-'))
     const port = await freePort()
-    const tsx = path.resolve('node_modules', 'tsx', 'dist', 'cli.mjs')
-    child = spawn(process.execPath, [tsx, path.resolve('src/gateway/main.ts')], {
-      cwd: dir,
+    // MỘT tiến trình node nạp tsx bằng --import (không qua `tsx` CLI, vốn chạy thêm một tiến trình node con mà kill() không giết trên Windows).
+    const loader = pathToFileURL(path.resolve('node_modules', 'tsx', 'dist', 'loader.mjs')).href
+    child = spawn(process.execPath, ['--import', loader, path.resolve('src/gateway/main.ts')], {
+      cwd,
       env: { ...process.env, OCEAN_SERVER_URL: 'http://127.0.0.1:1', OCEAN_EA_KEY: EA_KEY, OCEAN_GW_PORT: String(port), OCEAN_LOG_DIR: dir, OCEAN_GW_RUN: '3', OCEAN_GW_LAST_EXIT: '1', OCEAN_ENV_FILE: path.join(dir, 'none.env') },
       stdio: 'ignore',
     })

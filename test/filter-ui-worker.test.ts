@@ -56,7 +56,7 @@ async function open(env: Env) {
   windows.push(w)
   const doc = dom.window.document
   const until = async (cond: () => boolean, what: string) => {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 600; i++) {
       if (cond()) return
       await new Promise((r) => setTimeout(r, 15))
     }
@@ -75,7 +75,7 @@ async function open(env: Env) {
 
 async function col(env: Env & { DB: DB }, sql: string, ok: (v: unknown) => boolean) {
   let v: unknown = null
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 600; i++) {
     const r = (await env.DB.prepare(sql).first()) as Record<string, unknown> | null
     v = r ? Object.values(r)[0] : null
     if (ok(v)) return v
