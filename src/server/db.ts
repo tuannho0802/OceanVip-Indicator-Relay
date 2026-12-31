@@ -592,6 +592,24 @@ export class Store {
     return this.db.prepare('SELECT 1 AS x FROM terminals WHERE login = ? LIMIT 1').get(login) !== undefined
   }
 
+  /**
+   * 0.2.4 (terminal-health): xóa hẳn một terminal khỏi danh sách (người dùng bấm Xóa với terminal đã mất kết nối, hoặc tự gỡ terminal
+   * im lặng quá lâu). Lịch sử giao nhận của các tín hiệu cũ được giữ (vẫn hiện "terminal → kết quả" ở danh sách Tín hiệu). Cài đặt riêng của
+   * tài khoản (bật/tắt từ xa, input từ xa) cũng giữ, để EA nối lại thì chạy như cũ. EA nối lại thì terminal tự hiện lại như terminal mới
+   * (không phát lại tín hiệu cũ). Trả dòng đã xóa, hoặc null nếu không có terminal này.
+   */
+  deleteTerminal(tid: string): TerminalRow | null {
+    const ex = this.db.prepare('SELECT * FROM terminals WHERE tid = ?').get(tid) as TerminalRow | undefined
+    if (!ex) return null
+    this.db.prepare('DELETE FROM terminals WHERE tid = ?').run(tid)
+    return ex
+  }
+
+  /** Còn terminal nào dùng tài khoản này không. */
+  loginInUse(login: string): boolean {
+    return this.hasLogin(login)
+  }
+
   /** Danh sách tài khoản MT (mới thấy gần nhất trước) kèm công tắc hiện có, để báo lên Worker. `allowed` rỗng = không lọc. */
   accountReports(allowed: string[], localSymbols?: (login: string) => SymbolList | null, localTfs?: (login: string) => TfList | null): AccountReport[] {
     const rows = this.db

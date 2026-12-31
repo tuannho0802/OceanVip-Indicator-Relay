@@ -4,6 +4,7 @@ Tĩnh, không đăng nhập, không build: `index.html` + `app.css` + `app.js` +
 
 - Poll `/api/state` và `/api/info` mỗi 2 giây; hiện tín hiệu, R:R theo TP3, kết quả giao từng terminal, huy hiệu Worker.
 - **Cột Terminal MT5**: thứ tự cố định theo lần kết nối đầu tiên (`ORDER BY first_seen, tid`), terminal mất kết nối vẫn giữ chỗ (thẻ mờ, "mất Xm"). Mỗi lần poll chỉ dựng lại thẻ có dữ liệu đổi (khóa `key` từ `/api/state`), giữ vị trí cuộn ngang của bảng. Bảng lệnh đang mở và lệnh chờ mặc định **thu gọn** (dòng tóm tắt số lệnh · Buy/Sell · tổng lot · P/L); trạng thái mở/gọn và mục Setup nhớ theo từng terminal trong `localStorage` (`ocean.termui.v1`). Test: `test/ui-terminals.test.ts`.
+- **Tình trạng terminal** (0.2.4, `terms.js` + `terms.css`, `/api/terms`): mục **Terminal** ở trang Cài đặt (ngay dưới Trạng thái) có ô tổng đang nối / có lỗi / cần xem / mất kết nối, dòng Gateway, thẻ từng terminal (lỗi đang gặp, Cách sửa, Tự sửa) và nút **Xóa terminal** (chỉ bật khi EA đã mất kết nối ≥ 60 giây, hỏi xác nhận), ô số ngày tự gỡ terminal im lặng (mặc định 7). Trang chính: ô `x/y đang nối` cạnh tiêu đề Terminal MT5 (bấm vào tới bảng, chỉ trên VPS) và dòng trạng thái màu trên từng thẻ (`health` trong `/api/state`, không có số tài khoản).
 - Toàn bộ dữ liệu vào DOM qua `textContent` (không `innerHTML`) → body alert lạ không thể chèn HTML.
 - Không script nội tuyến để CSP `default-src 'self'` chặt.
 - Tự theo giao diện sáng/tối của hệ thống.

@@ -64,6 +64,51 @@
     $('gwUrl').textContent='http://127.0.0.1:'+v.gatewayPort;
     mt4Ports(v.gatewayPort);
     if(v.symbolMap||(v.tfs&&v.tfs.length)||v.symbolFilter||v.tfFilter||v.gatewayPort!==v.defaultGatewayPort||v.retentionDays!==v.defaultRetentionDays||ddCustom)$('adv').open=true;
+    // 0.2.4 (filter-ui): bộ chọn bấm-chọn (ui/pick.js) đọc lại các ô vừa nạp; tóm tắt bộ lọc hiện ngay trên dòng tiêu đề mục Nâng cao.
+    known=Array.isArray(v.knownAccounts)?v.knownAccounts:[];
+    $('fRet').setAttribute('data-pick-default',String(v.defaultRetentionDays));
+    $('fDdTol').setAttribute('data-pick-default',String(d0.tol));
+    $('fDdMin').setAttribute('data-pick-default',String(d0.min));
+    advSummary(v);
+    if(window.oceanPick)window.oceanPick.refresh(true);
+  }
+
+  // Tóm tắt bộ lọc đang áp dụng trên dòng tiêu đề mục Nâng cao (nhìn thấy cả khi mục đang gập).
+  function advSummary(v){
+    const n=t=>String(t||'').split(/\n/).filter(x=>x.trim()).length,P=[];
+    if(v.tfs&&v.tfs.length)P.push('khung chung '+v.tfs.join(','));
+    if(v.tfFilter)P.push('khung theo '+n(v.tfFilter)+' tài khoản');
+    if(v.symbolFilter)P.push('symbol theo '+n(v.symbolFilter)+' tài khoản');
+    if(v.symbolMap)P.push('đổi tên '+Object.keys(v.symbolMap).length+' symbol');
+    const s=$('advSum');if(!s)return;
+    s.textContent=P.length?'Đang lọc: '+P.join(' · '):'Chưa lọc: nhận mọi khung, mọi symbol';
+    s.classList.toggle('off',!P.length);
+  }
+
+  // Gợi ý cho bộ chọn: tài khoản đã thấy trên máy (đủ số, chỉ /api/setup trả cho người ngồi trên VPS), symbol có trong tín hiệu,
+  // tên symbol ở sàn (lệnh đang mở / lệnh chờ của EA). Gợi ý đổi (terminal mới, tín hiệu mới) thì bộ chọn vẽ lại khi không đang gõ.
+  let known=[],pickSig='';
+  const words=v=>String(v||'').split(/[\s,;:=|]+/).map(x=>x.trim()).filter(Boolean);
+  if(window.oceanPick){
+    window.oceanPick.source('accounts',()=>{
+      const out=known.map(a=>({v:String(a.login),note:(a.online?'đang online':'offline')+(a.server?' · '+a.server:'')}));
+      for(const x of words($('fAccounts').value))if(/^\d{3,12}$/.test(x))out.push({v:x,note:'trong mục 2'});
+      for(const x of words($('fSyms').value+' '+$('fTfsAcc').value))if(/^\d{3,12}$/.test(x))out.push({v:x,note:'đã đặt lọc'});
+      return out});
+    window.oceanPick.source('symbols',()=>{
+      const out=[];
+      if(live)for(const sg of live.signals||[])if(sg.symbol)out.push({v:sg.symbol,note:'có trong tín hiệu'});
+      for(const p of words($('fMap').value).filter((_x,i)=>i%2===0))out.push({v:p,note:'đã đổi tên'});
+      return out});
+    window.oceanPick.source('brokerSymbols',()=>{
+      const out=[];
+      if(live)for(const t of live.terminals||[])for(const x of (t.positions||[]).concat(t.orders||[]))if(x&&x.symbol)out.push({v:x.symbol,note:'ở sàn'+(t.login?' #'+t.login:'')});
+      return out});
+  }
+  function pickData(){
+    if(!window.oceanPick||!live)return;
+    const sig=(live.signals||[]).map(x=>x.symbol).join()+'|'+(live.terminals||[]).map(t=>t.login+(t.online?1:0)+(t.positions||[]).map(p=>p.symbol).join()).join();
+    if(sig===pickSig)return;pickSig=sig;window.oceanPick.refresh(true);
   }
 
   async function load(){
@@ -97,6 +142,13 @@
       else if(g.error)L.push(check('bad','Gateway chưa mở được cổng '+g.port+': '+g.error+'. Đổi sang cổng khác ở mục Nâng cao'+(g.listening?' (tạm giữ cổng '+g.listening+')':'')));
       else if(g.listening===g.port){$('gwUrl').textContent='http://127.0.0.1:'+g.port;mt4Ports(g.port);L.push(check('ok','Gateway đang nghe cổng '+g.port+' (địa chỉ cho MT5: http://127.0.0.1:'+g.port+')'))}
       else L.push(check('warn','Gateway đang chuyển sang cổng '+g.port+'…'));
+      // 0.2.4: Gateway từng tắt và được bật lại (vòng giám sát của Gateway, hoặc Server tự bật lại tác vụ).
+      const w=g.watch,ago=s=>s<90?s+' giây':s<5400?Math.round(s/60)+' phút':Math.round(s/3600)+' giờ';
+      if(w){
+        if(w.lastStartOk===false)L.push(check('bad','Server thử bật lại Gateway nhưng lỗi ('+ago(w.lastStartAgoSec||0)+' trước). Mở mục "Dùng MT4?" › Kiểm tra kết nối hoặc chạy bộ cài mới nhất.'));
+        else if(w.starts>0)L.push(check('warn','Gateway từng dừng hẳn: Server đã tự bật lại '+w.starts+' lần, gần nhất '+ago(w.lastStartAgoSec||0)+' trước.'));
+        if(w.run>1)L.push(check('warn','Gateway đã tự chạy lại '+(w.run-1)+' lần từ lúc tác vụ bắt đầu (lần trước thoát mã '+(w.lastExit??'?')+'). Lý do ở dòng ERROR trong gateway.log.'));
+      }
     }
     const on=live?live.terminals.filter(t=>t.online).length:0;
     L.push(on>0?check('ok',on+' terminal MT5 đang online'):check('warn','Chưa thấy EA nào: làm bước 3 trong MT5. Dùng MT4 mà Experts báo err=5200: mở mục "Dùng MT4?" ở bước 3'));
@@ -194,6 +246,7 @@
   window.onData=(i,d)=>{
     info=i;live=d;
     renderLogTools(i);
+    if(isSetup())pickData();
     $('setupBtn').hidden=!(i&&i.local);
     // Lần đầu mở sau khi cài: đưa thẳng tới trang Cài đặt để người dùng làm ngay.
     if(!autoOpened&&i&&i.local&&i.needsSetup&&location.hash===''){autoOpened=true;location.hash='#setup'}

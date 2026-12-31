@@ -8,6 +8,11 @@ Cầu nối giữa EA (text, MQL5 không cần JSON) và Server (JSON). Chỉ ng
 | `gateway.ts` (hỏi nhanh) | `handlePoll(body)` cho `/v1/poll`: trả `OK\nF|0` từ bộ nhớ nếu không có gì mới, không thì hỏi Server (ping nhẹ, `lite: true`) và trả `OK\nF|1` + dòng tín hiệu. `startWatch()`/`waitOnce()`: một yêu cầu chờ dài `/api/gw/wait` cho mọi terminal; Server cũ (404) thì dự phòng 1 lần/giây/terminal |
 | `main.ts` | Nạp `gateway.env`, log tệp; bật `startWatch()`; mỗi 5 giây: `syncConfig()` (hỏi Server cổng/khung giờ/symbol, báo cổng đang nghe) rồi `ensureListening()` (mở hoặc đổi cổng) |
 
+## Không tắt, tự chạy lại (0.2.4)
+- Một kết nối EA hỏng (EA hết timeout, IP Helper cắt cổng 80) chỉ hỏng yêu cầu đó: hàm xử lý bắt lỗi của `req`/`res`/`clientError`, không ghi vào socket đã đóng, đếm `aborted` trên `/v1/status`. `uncaughtException` chỉ thoát (mã 1) với lỗi lạ; lỗi kết nối (`isBenignNetError`) ghi log rồi chạy tiếp; `unhandledRejection` chỉ ghi log.
+- Tác vụ `Ocean Relay Gateway` chạy `run-gateway.cmd`: node thoát thì bật lại sau 5 giây, truyền `OCEAN_GW_RUN` (lần chạy) và `OCEAN_GW_LAST_EXIT` (mã thoát lần trước) để Gateway ghi log và báo trên `/v1/status`.
+- Server canh Gateway (`src/server/gw-watchdog.ts`): gọi thử `/v1/status` mỗi 30 giây, tác vụ dừng hẳn thì `Start-ScheduledTask`.
+
 ## Cổng cục bộ (đổi được, không cần cài lại)
 - Mặc định **47860** (không phải 47800, tránh đụng Gateway khác cùng VPS). `OCEAN_GW_PORT` trong `gateway.env` chỉ là cổng ban đầu.
 - Người dùng đổi cổng ở trang Cài đặt của Server; Gateway hỏi Server (`POST /api/gw/config`) và chuyển sang cổng mới: mở cổng mới trước, thành công mới đóng cổng cũ.

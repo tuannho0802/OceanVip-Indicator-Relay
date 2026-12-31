@@ -30,11 +30,14 @@ function Stop-ByCommandLine([string]$Name, [scriptblock]$Match) {
 }
 
 # Dừng Server/Gateway cũ cho tới khi chắc chắn không còn tiến trình nào giữ file trong $InstallDir.
-# `$Kind` = 'server.mjs' hoặc 'gateway.mjs'. Vòng lặp run-server.cmd (cmd.exe) phải tắt TRƯỚC node.exe, nếu không nó bật node lại sau 5 giây
+# `$Kind` = 'server.mjs' hoặc 'gateway.mjs'. Vòng lặp run-server.cmd / run-gateway.cmd (cmd.exe) phải tắt TRƯỚC node.exe, nếu không nó bật node lại sau 5 giây
 # và giữ khóa node.exe đúng lúc đang chép đè.
 function Stop-OceanProcesses([string]$InstallDir, [string]$Kind) {
   $dir = $InstallDir
-  Stop-ByCommandLine 'cmd.exe' { param($c) $c.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $c -like '*run-server.cmd*' }
+  # Gateway 0.2.4 cũng có vòng lặp riêng (run-gateway.cmd). Chọn đúng vòng theo `$Kind`: thư mục Server (...\OceanRelay) là tiền tố của thư mục
+  # Gateway (...\OceanRelayGateway) nên không được dựa vào riêng đường dẫn.
+  $loop = if ($Kind -eq 'gateway.mjs') { '*run-gateway.cmd*' } else { '*run-server.cmd*' }
+  Stop-ByCommandLine 'cmd.exe' { param($c) $c.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $c -like $loop }
   Stop-ByCommandLine 'node.exe' { param($c) $c.IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $c -like "*$Kind*" }
   if ($Kind -eq 'server.mjs') {
     # cloudflared của Server cũ mồ côi sau khi node bị tắt: dọn đúng tệp của OCEAN (Server mới cũng tự dọn khi khởi động).

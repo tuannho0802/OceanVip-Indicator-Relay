@@ -71,6 +71,8 @@ function ordersBlock(t,key){
   box.append(fold(key,'ord',sum,tb));return box}
 function termCard(t,now){
   const key=t.key||t.tid;const c=el('div','card term'+(t.online?'':' off'));c.dataset.key=key;const r=el('div','row');r.append(el('span','dot'+(t.online?' on':'')),el('b','',t.login?('#'+t.login):t.tid),el('span','tf',t.server||''),el('span','time',t.online?'online':'mất '+ago(now-t.last_seen)));c.append(r);
+  // 0.2.4: một dòng trạng thái có màu (Đang chạy tốt / Cần xem / Có lỗi / Mất kết nối); chi tiết và nút Xóa ở trang Cài đặt > Terminal.
+  if(t.health){const hl=el('div','term-hl '+t.health.state,t.health.text);c.append(hl)}
   if(t.remote===false){const rc=el('div','chips');rc.append(chip('Nhận tín hiệu (bật/tắt từ xa)',false));c.append(rc)}
   if(t.setup&&t.setup.DailyStop==='1'){const rc=el('div','chips');rc.append(el('span','chip off','ĐANG NGỪNG VÀO LỆNH: lỗ trong ngày đã chạm giới hạn (tự chạy lại khi sang ngày mới theo giờ sàn)'));c.append(rc)}
   if(t.remote_params){const rp=t.remote_params,rc=el('div','chips');rc.append(el('span','chip '+(rp.applied?'on':'off'),'Input do Worker đặt: '+rp.keys.length+' giá trị · '+(rp.applied?'EA đã áp':'chờ EA nhận')));c.append(rc);if(rp.keys.length)c.append(el('div','del','Đang ghi đè: '+rp.keys.join(', ')))}

@@ -36,6 +36,7 @@ export const PARITY_CSS = String.raw`
 .pf-log{margin:6px 0 0;padding-left:18px;font-size:12px}.pf-log li{margin:2px 0}.pf-log li.bad{color:var(--bad-t)}
 .vs-f{display:flex;flex-direction:column;gap:10px}.vs-f label input,.vs-f label textarea{width:100%;box-sizing:border-box}
 .vs-now{font-size:12px;color:var(--text2)}
+.vs-fld{display:flex;flex-direction:column;gap:3px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel2)}.vs-lb{font-size:13px;font-weight:600;color:var(--text)}
 .vs-ct{display:flex;flex-direction:column;gap:10px}.vs-ct .tbl-wrap{overflow-x:auto}.ct-tbl{border-collapse:collapse;width:100%;font-size:13px}.ct-tbl th,.ct-tbl td{border-bottom:1px solid var(--line2);padding:5px 8px;text-align:left;white-space:nowrap}.ct-tbl td.ok{color:#22c55e}.ct-tbl td.bad{color:#f87171}.ct-tbl td.warn{color:#f59e0b}
 .vs-only td:first-child{white-space:nowrap;font-weight:600}
 `
@@ -417,6 +418,8 @@ export const PARITY_JS = String.raw`
   function vsLoad() {
     return parServers().then(function () {
       if (!S.parServer) { S.vs = { d: null }; return }
+      // 0.2.4: danh sách tài khoản (tab Bật/tắt EA) để bộ chọn gợi ý tài khoản đã kết nối; lỗi thì bỏ qua, chỉ thiếu gợi ý.
+      if (!S.ea) loadEa().then(function () { if (window.oceanPick) window.oceanPick.refresh(true) }).catch(function () {})
       return api('GET', '/api/vset/' + S.parServer).then(function (d) { S.vs = { d: d, server: S.parServer } })
     })
   }
@@ -561,18 +564,20 @@ export const PARITY_JS = String.raw`
     var e = d.eff
     var now = function (t) { return e ? h('span', { class: 'vs-now', text: 'VPS đang dùng: ' + t }) : null }
     add(out, h('form', { class: 'card vs-f', 'data-form': 'vsSave' },
-      h('label', { text: 'Tài khoản MT5 được nhận tín hiệu' },
-        h('input', { name: 'accounts', value: (s.accounts || []).join(', '), maxlength: 800, spellcheck: 'false', placeholder: 'ví dụ: 900001, 900002 (trống = mọi tài khoản trên VPS)' }),
+      // 0.2.4 (filter-ui): ba ô đầu là bộ chọn bấm-chọn (ui/pick.js) đặt trong khối div (không phải label, để bấm chữ tiêu đề
+      // không bấm nhầm chip đầu tiên). Ô chữ gốc vẫn nằm trong form, giữ giá trị và cách gửi như cũ (so với defaultValue).
+      h('div', { class: 'vs-fld' }, h('div', { class: 'vs-lb', id: 'vsAccL', text: 'Tài khoản MT5 được nhận tín hiệu' }),
+        h('input', { name: 'accounts', 'aria-labelledby': 'vsAccL', value: (s.accounts || []).join(', '), maxlength: 800, spellcheck: 'false', 'data-pick': 'accounts', 'data-pick-label': 'Tài khoản MT5 được nhận tín hiệu', placeholder: 'ví dụ: 900001, 900002 (trống = mọi tài khoản trên VPS)' }),
         now(e && e.accounts.length ? e.accounts.join(', ') : 'mọi tài khoản')),
-      h('label', { text: 'Đổi tên symbol cho khớp sàn (TRADINGVIEW=SÀN)' },
-        h('input', { name: 'symbolMap', value: vsMapText(s.symbolMap), maxlength: 2000, spellcheck: 'false', placeholder: 'ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm (trống = giữ nguyên tên)' }),
+      h('div', { class: 'vs-fld' }, h('div', { class: 'vs-lb', id: 'vsMapL', text: 'Đổi tên symbol cho khớp sàn (TradingView → tên ở sàn)' }),
+        h('input', { name: 'symbolMap', 'aria-labelledby': 'vsMapL', value: vsMapText(s.symbolMap), maxlength: 2000, spellcheck: 'false', 'data-pick': 'symmap', placeholder: 'ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm (trống = giữ nguyên tên)' }),
         now(e && e.symbolMap && Object.keys(e.symbolMap).length ? vsMapText(e.symbolMap) : 'giữ nguyên tên')),
-      h('label', { text: 'Khung giờ chung cho cả VPS (lọc theo từng tài khoản: tab Bật/tắt EA > Tuỳ chỉnh input)' },
-        h('input', { name: 'tfs', value: s.tfs ? (s.tfs.length ? s.tfs.join(', ') : 'ALL') : '', maxlength: 200, spellcheck: 'false', placeholder: 'ví dụ M3, M15; trống hoặc ALL = mọi khung giờ' }),
+      h('div', { class: 'vs-fld' }, h('div', { class: 'vs-lb', id: 'vsTfsL', text: 'Khung giờ chung cho cả VPS (lọc theo từng tài khoản: tab Bật/tắt EA > Tuỳ chỉnh input)' }),
+        h('input', { name: 'tfs', 'aria-labelledby': 'vsTfsL', value: s.tfs ? (s.tfs.length ? s.tfs.join(', ') : 'ALL') : '', maxlength: 200, spellcheck: 'false', 'data-pick': 'tfs', 'data-pick-sep': ', ', 'data-pick-label': 'Khung giờ chung cho cả VPS', placeholder: 'ví dụ M3, M15; trống hoặc ALL = mọi khung giờ' }),
         // VPS 0.2.3+ báo [] khi chưa đặt; null chỉ còn ở VPS đời cũ (Gateway rơi về gateway.env).
         now(e ? (e.tfs === null ? 'mặc định của bộ cài (VPS bản cũ)' : e.tfs.length ? e.tfs.join(', ') : 'mọi khung giờ') : '')),
       h('label', { text: 'Tự xóa tín hiệu đã xong trên VPS sau (ngày, 0 = không tự xóa)' },
-        h('input', { name: 'retentionDays', class: 'num', value: s.retentionDays === null || s.retentionDays === undefined ? '' : String(s.retentionDays), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + d.default_retention }),
+        h('input', { name: 'retentionDays', class: 'num', value: s.retentionDays === null || s.retentionDays === undefined ? '' : String(s.retentionDays), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + d.default_retention, 'data-pick': 'presets', 'data-pick-opts': '1,3,7,30,0', 'data-pick-unit': 'ngày', 'data-pick-zero': 'Không tự xóa', 'data-pick-default': String(d.default_retention) }),
         now(e ? e.retentionDays + ' ngày' : '')),
       h('p', { class: 'muted', text: 'Lọc symbol theo từng tài khoản MT: đặt ở tab Bật/tắt EA (mỗi tài khoản một ô; Worker đặt cho tài khoản nào thì Worker thắng bản cài). Ngày tự xóa ở đây là của VPS; Worker tự xóa tín hiệu của mình theo ô ở tab Tín hiệu.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt VPS' }))))
@@ -584,10 +589,10 @@ export const PARITY_JS = String.raw`
     add(out, h('form', { class: 'card vs-f vs-dd', 'data-form': 'vsDedup' },
       h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', class: 'sw', name: 'dedupOn', 'data-v0': ddOn ? '1' : '0', checked: ddOn ? true : null }), 'Hủy tín hiệu vào lệnh đến sau khi trùng giá với tín hiệu đến trước'),
       h('label', { text: 'Entry lệch tối đa (theo giá, 0 = phải đúng bằng nhau)' },
-        h('input', { name: 'dedupTol', class: 'num', value: s.dedupTol === null || s.dedupTol === undefined ? '' : String(s.dedupTol), inputmode: 'decimal', maxlength: 16, spellcheck: 'false', placeholder: 'mặc định ' + dd.tol }),
+        h('input', { name: 'dedupTol', class: 'num', value: s.dedupTol === null || s.dedupTol === undefined ? '' : String(s.dedupTol), inputmode: 'decimal', maxlength: 16, spellcheck: 'false', placeholder: 'mặc định ' + dd.tol, 'data-pick': 'presets', 'data-pick-opts': '0,0.1,0.5,1', 'data-pick-default': String(dd.tol) }),
         e ? h('span', { class: 'vs-now', text: ed ? 'VPS đang dùng: ' + (ed.on ? 'bật, lệch tối đa ' + ed.tol + ', trong ' + ed.min + ' phút' : 'tắt') : 'VPS chưa báo (bản cài cũ hơn 0.2.3 không lọc trùng giá)' }) : null),
       h('label', { text: 'Xét trùng trong khoảng (phút)' },
-        h('input', { name: 'dedupMin', class: 'num', value: s.dedupMin === null || s.dedupMin === undefined ? '' : String(s.dedupMin), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + dd.min })),
+        h('input', { name: 'dedupMin', class: 'num', value: s.dedupMin === null || s.dedupMin === undefined ? '' : String(s.dedupMin), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + dd.min, 'data-pick': 'presets', 'data-pick-opts': '5,10,15,30,60', 'data-pick-unit': 'phút', 'data-pick-default': String(dd.min) })),
       h('p', { class: 'muted', text: 'Hai indicator (hoặc một indicator chạy ở hai khung) bắn tín hiệu cùng symbol, cùng hướng, Entry trùng nhau trong khoảng thời gian này: chỉ tín hiệu đến trước được giao cho EA và gửi Telegram/Zalo. Tín hiệu đến sau và các tin TP/SL của nó bị hủy, vẫn xem được ở danh sách tín hiệu trên VPS với nhãn TRÙNG. Ví dụ XAUUSD: lệch 0.5 = Entry cách nhau tối đa 0.5 giá vẫn coi là trùng.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu lọc trùng' }))))
     // Nến cho ảnh chart (bản 0.2.1): bảng terminal MT4/MT5 trên VPS (bật/tắt Lấy nến, vai trò) + nút Kiểm tra nến (VPS xin nến ngay, không gửi gì).

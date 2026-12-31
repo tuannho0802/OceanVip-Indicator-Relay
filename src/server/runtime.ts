@@ -15,6 +15,9 @@ export type RuntimeDeps = {
   applySwitches?: (items: SwitchItem[]) => boolean
   applyParams?: (items: ParamsItem[]) => boolean
   accounts?: () => AccountReport[]
+  /** 0.2.4: tài khoản đã gỡ hết terminal chờ báo Worker (xem WorkerSync.removed). */
+  removed?: () => string[]
+  onRemovedAck?: (logins: string[]) => void
   /** Phản hồi mỗi lần kéo bù (Telegram đọc `tg_rev`). */
   onPull?: (data: Record<string, unknown>) => void
   /** Lệch giờ đo khi kéo bù và số đo EA gửi kèm /api/ack (latency.ts). */
@@ -54,7 +57,7 @@ export class Runtime {
 
     let check: WorkerCheck | null = null
     if (cfg.workerUrl) {
-      const opts = { workerUrl: cfg.workerUrl, syncKey: cfg.syncKey, serverId: cfg.serverId, pollSec: cfg.pollSec, log: d.log, ingest: d.ingest, applySwitches: d.applySwitches, applyParams: d.applyParams, accounts: d.accounts, onPull: d.onPull, onSkew: d.onSkew, latReport: d.latReport, fetchFn: d.fetchFn }
+      const opts = { workerUrl: cfg.workerUrl, syncKey: cfg.syncKey, serverId: cfg.serverId, pollSec: cfg.pollSec, log: d.log, ingest: d.ingest, applySwitches: d.applySwitches, applyParams: d.applyParams, accounts: d.accounts, removed: d.removed, onRemovedAck: d.onRemovedAck, onPull: d.onPull, onSkew: d.onSkew, latReport: d.latReport, fetchFn: d.fetchFn }
       const sync = d.makeSync ? d.makeSync(opts) : new WorkerSync(opts)
       this.sync = sync
       if (cfg.publicUrl) sync.setPublicUrl(cfg.publicUrl)

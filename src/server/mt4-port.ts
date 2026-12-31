@@ -135,6 +135,22 @@ export type StepId = 'delete' | 'add' | 'restart_iphlp' | 'start_iphlp' | 'enabl
 
 export type Mt4Term = { tid: string; online: boolean; lastSeenAgoSec: number }
 
+export type GwStatusBody = { run: number | null; uptimeSec: number | null; lastExit: number | null; aborted: number | null; lastError: string }
+
+/** Đọc các trường 0.2.4 trong /v1/status của Gateway (Gateway cũ không có thì null). */
+export function parseGwStatus(body: string): GwStatusBody | null {
+  try {
+    const j = JSON.parse(body) as Record<string, unknown>
+    const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+    return { run: n(j.run), uptimeSec: n(j.uptimeSec), lastExit: n(j.lastExit), aborted: n(j.aborted), lastError: typeof j.lastError === 'string' ? j.lastError.slice(0, 200) : '' }
+  } catch {
+    return null
+  }
+}
+
+/** Server canh Gateway (gw-watchdog.ts, 0.2.4) nhìn thấy gì: hiện thêm một dòng trong Kiểm tra kết nối MT4. */
+export type GwWatchFacts = { active: boolean; starts: number; lastStart: { agoSec: number; ok: boolean; out: string } | null; taskState: string | null; downSec: number }
+
 export type Facts = {
   windows: boolean
   gwPort: number
@@ -148,6 +164,8 @@ export type Facts = {
   listeners80: Listener[] | null
   procs: ProcInfo[]
   mt4: Mt4Term[]
+  /** 0.2.4: Server canh Gateway (vắng = Server cũ / test). */
+  watch?: GwWatchFacts | null
 }
 
 export type CheckRow = { id: string; state: 'ok' | 'bad' | 'warn' | 'skip'; text: string }
@@ -202,8 +220,26 @@ export function diagnose(f: Facts): Verdict {
   }
   const gw = f.gwPort
   // 1) Gateway trả lời ở cổng riêng chưa?
-  if (f.direct?.gateway) checks.push({ id: 'gateway', state: 'ok', text: `Gateway trả lời ở http://127.0.0.1:${gw} (${f.direct.ms} ms)` })
+  if (f.direct?.gateway) {
+    // 0.2.4: Gateway tự báo chạy được bao lâu, lần chạy thứ mấy của vòng giám sát, số kết nối EA bỏ dở.
+    const b = parseGwStatus(f.direct.body)
+    const more = [
+      b?.uptimeSec != null ? `chạy được ${fmtAgo(b.uptimeSec)}` : '',
+      b?.run != null && b.run > 1 ? `đã tự chạy lại ${b.run - 1} lần (lần trước thoát mã ${b.lastExit ?? '?'})` : '',
+      b?.aborted ? `EA bỏ dở ${b.aborted} kết nối (Gateway bỏ qua, không tắt)` : '',
+    ].filter(Boolean)
+    checks.push({ id: 'gateway', state: b?.run != null && b.run > 1 ? 'warn' : 'ok', text: `Gateway trả lời ở http://127.0.0.1:${gw} (${f.direct.ms} ms)${more.length ? `: ${more.join(', ')}` : ''}` })
+  }
   else checks.push({ id: 'gateway', state: 'bad', text: `Gateway không trả lời ở http://127.0.0.1:${gw}${f.direct?.error ? `: ${f.direct.error}` : ''}${f.gwError ? ` (Gateway báo: ${f.gwError})` : ''}` })
+  if (f.watch?.active) {
+    const w = f.watch
+    const ls = w.lastStart
+    checks.push({
+      id: 'gwwatch',
+      state: ls && !ls.ok ? 'bad' : w.starts > 0 ? 'warn' : 'ok',
+      text: `Server canh Gateway mỗi 30 giây: ${w.starts ? `đã tự bật lại tác vụ ${w.starts} lần, gần nhất ${fmtAgo(ls?.agoSec ?? 0)} trước${ls && !ls.ok ? ` và bị lỗi (${ls.out || 'không rõ'})` : ''}` : 'chưa phải tự bật lại lần nào'}${w.taskState ? `; tác vụ ${GATEWAY_TASK}: ${w.taskState}` : ''}`,
+    })
+  }
   // 2) Dịch vụ IP Helper.
   const svc = f.svc
   if (!svc) checks.push({ id: 'svc', state: 'warn', text: 'Không đọc được dịch vụ IP Helper (iphlpsvc)' })
@@ -246,7 +282,7 @@ export function diagnose(f: Facts): Verdict {
   }
   if (!f.direct?.gateway) {
     if (f.gwError) return out('gateway_port_error', false, 'Gateway không mở được cổng của nó', `Gateway báo: ${f.gwError}. Đổi Cổng Gateway ở mục Nâng cao (cổng mới sẽ được dùng cho rule chuyển cổng).`, null, false, 'Đổi Cổng Gateway ở mục Nâng cao rồi bấm Kiểm tra lại.')
-    if (f.gwReportAgoSec === null || f.gwReportAgoSec > 30) return out('gateway_down', false, 'Gateway không chạy', 'Gateway là bộ nhận EA trên VPS (cả MT4 và MT5). Bấm Sửa để khởi động lại tác vụ "Ocean Relay Gateway".', ['start_gateway', 'wait'], true)
+    if (f.gwReportAgoSec === null || f.gwReportAgoSec > 30) return out('gateway_down', false, 'Gateway không chạy', `Gateway là bộ nhận EA trên VPS (cả MT4 và MT5), nên EA báo "Gateway loi" (err=5203) dù rule cổng 80 vẫn đúng. Bấm Sửa để khởi động lại tác vụ "${GATEWAY_TASK}".${f.watch?.active ? ' Server cũng tự bật lại tác vụ sau khoảng 1 phút.' : ''} Gateway tắt lại nhiều lần thì xem dòng ERROR trong C:\\ProgramData\\OceanRelayGateway\\logs\\gateway.log.`, ['start_gateway', 'wait'], true)
     return out('gateway_down', false, 'Gateway có báo về nhưng không gọi được cổng của nó', `Có thể tường lửa/phần mềm diệt virus chặn 127.0.0.1:${gw}. Bấm Debug, chép kết quả gửi người hỗ trợ.`, null, false, 'Kiểm tra phần mềm chặn kết nối nội bộ trên VPS.')
   }
   if (rule && !ruleOk) {
@@ -270,13 +306,13 @@ export function diagnose(f: Facts): Verdict {
   return out('unknown', false, 'Chưa xác định được lỗi', 'Không đọc đủ thông tin từ Windows. Bấm Debug, chép kết quả gửi người hỗ trợ.', null, false)
 }
 
-const fmtAgo = (s: number) => (s < 90 ? `${s} giây` : s < 5400 ? `${Math.round(s / 60)} phút` : s < 172800 ? `${Math.round(s / 3600)} giờ` : `${Math.round(s / 86400)} ngày`)
+export const fmtAgo = (s: number) => (s < 90 ? `${s} giây` : s < 5400 ? `${Math.round(s / 60)} phút` : s < 172800 ? `${Math.round(s / 3600)} giờ` : `${Math.round(s / 86400)} ngày`)
 
 // ---------- Lệnh cố định ----------
 
 const sysDir = () => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
-const PS = () => path.join(sysDir(), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-const psArgs = (script: string) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script]
+export const PS = () => path.join(sysDir(), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+export const psArgs = (script: string) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script]
 
 /** Script đọc dịch vụ IP Helper + tên chương trình/dịch vụ của các PID đang nghe cổng 80. PID là số do Server tự đọc từ netstat. */
 export function svcScript(pids: number[]): string {
@@ -404,6 +440,8 @@ export type Mt4PortOptions = {
   gwLink: () => { at: number; port: number; error: string }
   /** Terminal MT4 (EA báo `mt4` trong cap) mà Server biết. */
   mt4Terminals: () => Mt4Term[]
+  /** 0.2.4: Server canh Gateway (gw-watchdog.ts). */
+  gwWatch?: () => GwWatchFacts | null
   runner?: Runner
   probe?: Probe
   platform?: string
@@ -493,6 +531,7 @@ export class Mt4Port {
       listeners80: null,
       procs: [],
       mt4: this.o.mt4Terminals(),
+      watch: this.o.gwWatch?.() ?? null,
     }
     if (!this.windows) return { facts, raw }
     const pp = await this.cmd(READ_CMDS.portproxy(), raw)

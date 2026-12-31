@@ -382,6 +382,19 @@ export async function reportAccounts(env: Env, server: string, raw: unknown, now
       .bind(server, a.login, a.params_rev ?? 0, a.params_rev ?? 0, a.ea_rev ?? 0, JSON.stringify(a.setup ?? {}), a.vps_symbols ? JSON.stringify(a.vps_symbols) : null, a.vps_tfs ? JSON.stringify(a.vps_tfs) : null)
       .run()
   }
+  // 0.2.4 (terminal-health): người dùng xóa terminal đã mất kết nối và tài khoản không còn terminal nào trên VPS: gỡ khỏi tab Bật/tắt EA.
+  // Cài đặt riêng (account_params, quyền cấp) giữ lại để EA nối lại thì như cũ. Tài khoản vừa báo lại trong cùng lần gọi thì không gỡ.
+  const rm = (raw as { removed?: unknown } | null)?.removed
+  if (Array.isArray(rm)) {
+    const reported = new Set(list.map((a) => a.login))
+    const ok: string[] = []
+    for (const x of rm.slice(0, MAX_ACCOUNTS)) {
+      if (typeof x !== 'string' || !LOGIN_RE.test(x) || reported.has(x) || ok.includes(x)) continue
+      await env.DB.prepare('DELETE FROM accounts WHERE server = ? AND login = ?').bind(server, x).run()
+      ok.push(x)
+    }
+    return json(200, { ok: true, accepted: list.length, removed_ok: ok })
+  }
   return json(200, { ok: true, accepted: list.length })
 }
 

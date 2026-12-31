@@ -12,6 +12,8 @@
 <link rel="stylesheet" href="/chart.css">
 <link rel="stylesheet" href="/groups.css">
 <link rel="stylesheet" href="/blocks.css">
+<link rel="stylesheet" href="/terms.css">
+<link rel="stylesheet" href="/pick.css">
 </head>
 <body>
 <header>
@@ -48,12 +50,13 @@
     </div>
     <div id="signals"></div>
   </section>
-  <aside><h2>Terminal MT5</h2><div id="terms"></div></aside>
+  <aside><div class="aside-h"><h2>Terminal MT5</h2><a class="pill" id="termPill" hidden></a></div><div id="terms"></div></aside>
 </main>
 <main id="setupView" hidden>
   <div class="setup">
     <nav class="setup-nav" aria-label="Các mục cài đặt">
       <a href="#setup" data-goto="secStatus">Trạng thái</a>
+      <a href="#setup" data-goto="secTerms">Terminal</a>
       <a href="#setup" data-goto="secCode">Mã kết nối</a>
       <a href="#setup" data-goto="secAccounts">Tài khoản MT5</a>
       <a href="#setup" data-goto="adv">Nâng cao</a>
@@ -70,6 +73,20 @@
 
     <section class="card" id="secStatus"><h2>Trạng thái</h2><ul class="checks" id="checks"></ul></section>
 
+    <section class="card" id="secTerms" hidden>
+      <div class="row"><h2>Tình trạng terminal</h2><span class="sp"></span><button class="btn ghost sm" id="tmRefresh" type="button">Tải lại</button></div>
+      <p class="hint">Từng terminal (EA trong MT4/MT5) nối qua Gateway: đang nối hay mất kết nối từ bao giờ, EA bản nào, lỗi đang gặp, cách sửa và bản cài đang tự sửa gì. Terminal không dùng nữa: đợi nó mất kết nối rồi bấm <b>Xóa terminal</b> (đang nối thì không xóa được). Trang Worker có cùng bảng ở tab <b>Terminal</b>. Tự cập nhật mỗi 5 giây.</p>
+      <div id="tmBody"><p class="hint">Đang tải…</p></div>
+      <div class="tm-set">
+        <label class="inl" for="tmForget">Tự gỡ terminal im lặng quá</label>
+        <input id="tmForget" class="num" type="text" inputmode="numeric" autocomplete="off" placeholder="7">
+        <span class="inl">ngày (0 = không tự gỡ)</span>
+        <button class="btn ghost sm" id="tmSave" type="button">Lưu</button>
+      </div>
+      <p class="hint">Terminal mất kết nối quá số ngày này thì bản cài tự gỡ khỏi danh sách (khỏi thấy 3/4 mãi). EA nối lại thì terminal tự hiện lại, cài đặt riêng của tài khoản vẫn giữ.</p>
+      <div class="msg sm" id="tmMsg" role="status" aria-live="polite"></div>
+    </section>
+
     <section class="card" id="secCode">
       <h2>1 · Mã kết nối</h2>
       <p class="hint" id="codeCurrent"></p>
@@ -79,41 +96,61 @@
 
     <section class="card" id="secAccounts">
       <h2>2 · Tài khoản MT5 được nhận tín hiệu</h2>
-      <input id="fAccounts" type="text" autocomplete="off" spellcheck="false" placeholder="ví dụ: 900001, 900002">
-      <p class="hint">Cách nhau bằng dấu phẩy. Để trống = mọi tài khoản MT5 trên máy này.</p>
+      <input id="fAccounts" type="text" autocomplete="off" spellcheck="false" data-pick="accounts" data-pick-label="Tài khoản MT5 được nhận tín hiệu" placeholder="ví dụ: 900001, 900002">
+      <p class="hint">Bấm tài khoản đã kết nối để thêm, hoặc gõ số tài khoản. Chọn <b>Mọi tài khoản</b> = mọi tài khoản MT5 trên máy này.</p>
     </section>
 
-    <details class="card" id="adv">
-      <summary>Nâng cao (không bắt buộc)</summary>
-      <p class="hint">Tài khoản MT5 ở mục 2, ánh xạ symbol, khung giờ chung và số ngày tự xóa sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>); lọc symbol và lọc khung theo từng tài khoản sửa được ở Worker (tab <b>Bật/tắt EA</b> &gt; <b>Tuỳ chỉnh input</b>): hai bên tự cập nhật cho nhau. Cổng Gateway và mã kết nối chỉ sửa ở đây.</p>
-      <label for="fMap">Đổi tên symbol cho khớp sàn của bạn</label>
-      <input id="fMap" type="text" autocomplete="off" spellcheck="false" placeholder="ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm">
-      <p class="hint">Dạng TRADINGVIEW=SÀN, cách nhau bằng dấu phẩy. Để trống = giữ nguyên tên symbol.</p>
-      <label for="fTfs">Khung giờ chung cho cả VPS</label>
-      <input id="fTfs" type="text" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)">
-      <p class="hint">Cổng ngoài cùng cho mọi tài khoản trên máy này. Ví dụ M3,M15: khung khác bị bỏ cho mọi tài khoản. Để trống hoặc ALL = nhận mọi khung. Muốn mỗi tài khoản một kiểu thì để trống ô này và dùng ô theo từng tài khoản ngay dưới.</p>
-      <label for="fSyms">Chỉ nhận tín hiệu của các symbol (theo từng tài khoản)</label>
-      <textarea id="fSyms" rows="3" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi symbol)&#10;ví dụ:&#10;900001: XAUUSD, USDJPY&#10;*: XAUUSD"></textarea>
-      <p class="hint">Mỗi dòng một tài khoản: <code>SỐ_TÀI_KHOẢN: XAUUSD, USDJPY</code>. Tín hiệu symbol khác (ví dụ EURUSD) bị bỏ qua và ghi <b>skipped_symbol</b>. Dòng <code>*: ...</code> áp cho mọi tài khoản không có dòng riêng; <code>ALL</code> = nhận mọi symbol. Gõ tên TradingView (XAUUSD) hay tên ở sàn sau khi đổi tên (GOLD) đều được, không phân biệt hoa/thường. Để trống = nhận mọi symbol. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
-      <p class="hint" id="symsRemote" hidden></p>
-      <label for="fTfsAcc">Chỉ nhận tín hiệu ở các khung (theo từng tài khoản)</label>
-      <textarea id="fTfsAcc" rows="3" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)&#10;ví dụ:&#10;900001: M3&#10;900002: ALL&#10;*: M3, M15"></textarea>
-      <p class="hint">Mỗi dòng một tài khoản: <code>SỐ_TÀI_KHOẢN: M3</code> hoặc <code>SỐ_TÀI_KHOẢN: M3, M15, H1</code>. Tín hiệu khung khác bị bỏ qua và ghi <b>skipped_tf</b> (không giao lại, kể cả bù lệnh). Dòng <code>*: ...</code> áp cho mọi tài khoản không có dòng riêng; <code>ALL</code> = nhận mọi khung. Ghi M3 hay 3 (kiểu TradingView) đều được. Để trống = mọi tài khoản nhận mọi khung. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
-      <p class="hint" id="tfsRemote" hidden></p>
-      <label for="fRet">Tự xóa tín hiệu đã xong sau (ngày)</label>
-      <input id="fRet" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 7">
-      <p class="hint">Mỗi ngày một lần (lúc 03:00 giờ VPS) Server xóa tín hiệu cũ hơn số ngày này, giống Worker. Ghi 0 để không tự xóa. Tín hiệu còn hạn giao cho EA không bao giờ bị xóa. Muốn xóa ngay: dùng nút ở danh sách Tín hiệu (chỉ hiện khi mở từ chính VPS). Để trống = mặc định.</p>
-      <label class="sw-row" for="fDdOn"><input id="fDdOn" type="checkbox" checked> Lọc tín hiệu trùng giá giữa các indicator</label>
-      <div class="dd-row">
-        <span><label for="fDdTol">Entry lệch tối đa (giá)</label>
-        <input id="fDdTol" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="mặc định 0"></span>
-        <span><label for="fDdMin">Xét trong (phút)</label>
-        <input id="fDdMin" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 15"></span>
+    <details class="card adv" id="adv">
+      <summary><span class="adv-t">Nâng cao: lọc tín hiệu theo tài khoản, khung, symbol</span><span class="adv-sum" id="advSum">không bắt buộc</span></summary>
+      <p class="hint adv-lead">Bấm chọn là xong, không cần gõ cú pháp. Vẫn gõ được: ô gõ gợi ý ngay khi bạn gõ, hoặc bấm <b>Gõ dạng chữ</b> để dán kiểu cũ. Bấm <b>Lưu và kiểm tra kết nối</b> ở cuối mục để áp dụng. Các ô này sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>; lọc theo tài khoản ở tab <b>Bật/tắt EA</b> &gt; <b>Tuỳ chỉnh input</b>), hai bên tự cập nhật cho nhau. Cổng Gateway và mã kết nối chỉ sửa ở đây.</p>
+
+      <div class="adv-blk" id="advAcc">
+        <h3>Lọc theo từng tài khoản</h3>
+        <p class="hint">Chọn tài khoản rồi bấm khung / symbol nó được nhận. Tín hiệu khác bị bỏ qua (ghi <b>skipped_tf</b> / <b>skipped_symbol</b>). Tài khoản không có thẻ riêng theo thẻ <b>Mọi tài khoản còn lại</b>; không có thẻ nào = nhận tất cả. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
+        <label for="fTfsAcc">Khung giờ mỗi tài khoản được nhận</label>
+        <textarea id="fTfsAcc" rows="3" autocomplete="off" spellcheck="false" data-pick="acc-tfs" data-pick-label="Khung giờ theo từng tài khoản" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)&#10;ví dụ:&#10;900001: M3&#10;900002: ALL&#10;*: M3, M15"></textarea>
+        <p class="hint" id="tfsRemote" hidden></p>
+        <label for="fSyms">Symbol mỗi tài khoản được nhận</label>
+        <textarea id="fSyms" rows="3" autocomplete="off" spellcheck="false" data-pick="acc-syms" data-pick-label="Symbol theo từng tài khoản" placeholder="mặc định: ALL (mọi symbol)&#10;ví dụ:&#10;900001: XAUUSD, USDJPY&#10;*: XAUUSD"></textarea>
+        <p class="hint" id="symsRemote" hidden></p>
+        <p class="hint">Gõ tên TradingView (XAUUSD) hay tên ở sàn sau khi đổi tên (GOLD) đều được. Khung ghi M3 hay 3 (kiểu TradingView) đều được.</p>
       </div>
-      <p class="hint">Hai indicator (hoặc một indicator ở hai khung) bắn tín hiệu cùng symbol, cùng hướng, Entry trùng nhau trong khoảng thời gian này: chỉ tín hiệu <b>đến trước</b> được giao cho EA và gửi Telegram/Zalo. Tín hiệu đến sau và các tin TP/SL của nó bị hủy, vẫn hiện ở danh sách Tín hiệu với nhãn <b>TRÙNG</b>. Lệch 0 = Entry phải đúng bằng nhau; ví dụ XAUUSD lệch 0.5 = cách nhau tối đa 0.5 giá vẫn coi là trùng. Sửa được cả ở trang Worker (tab Cài đặt VPS).</p>
-      <label for="fPort">Cổng Gateway (cổng EA trong MT5 kết nối tới)</label>
-      <input id="fPort" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 47860">
-      <p class="hint">Chỉ đổi khi cổng bị trùng với chương trình khác trên VPS (ví dụ Gateway khác đang dùng 47800). Từ 1024 đến 65535, không trùng cổng của Server. Để trống = mặc định. Gateway tự chuyển sang cổng mới trong vài giây, sau đó làm lại bước 3 trong MT5 với địa chỉ mới.</p>
+
+      <div class="adv-blk">
+        <h3>Khung giờ chung cho cả VPS</h3>
+        <label for="fTfs" class="sr">Khung giờ chung cho cả VPS</label>
+        <input id="fTfs" type="text" autocomplete="off" spellcheck="false" data-pick="tfs" data-pick-label="Khung giờ chung cho cả VPS" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)">
+        <p class="hint">Cổng ngoài cùng cho mọi tài khoản trên máy này: chọn M3 và M15 thì khung khác bị bỏ cho mọi tài khoản. Muốn mỗi tài khoản một kiểu thì để <b>Tất cả khung</b> ở đây và chọn ở thẻ theo tài khoản bên trên.</p>
+      </div>
+
+      <div class="adv-blk">
+        <h3>Đổi tên symbol cho khớp sàn của bạn</h3>
+        <label for="fMap" class="sr">Đổi tên symbol cho khớp sàn của bạn</label>
+        <input id="fMap" type="text" autocomplete="off" spellcheck="false" data-pick="symmap" placeholder="ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm">
+        <p class="hint">Bên trái là tên TradingView gửi, bên phải là tên symbol ở sàn của bạn (ví dụ XAUUSD → GOLD). Không có cặp nào = giữ nguyên tên.</p>
+      </div>
+
+      <div class="adv-blk">
+        <h3>Lọc tín hiệu trùng giá giữa các indicator</h3>
+        <label class="sw-row" for="fDdOn"><input id="fDdOn" type="checkbox" checked> Bật lọc trùng giá</label>
+        <div class="dd-row">
+          <span><label for="fDdTol">Entry lệch tối đa (giá)</label>
+          <input id="fDdTol" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-pick="presets" data-pick-opts="0,0.1,0.5,1" data-pick-default="0" placeholder="mặc định 0"></span>
+          <span><label for="fDdMin">Xét trong (phút)</label>
+          <input id="fDdMin" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" data-pick="presets" data-pick-opts="5,10,15,30,60" data-pick-unit="phút" data-pick-default="15" placeholder="mặc định 15"></span>
+        </div>
+        <p class="hint">Hai indicator (hoặc một indicator ở hai khung) bắn cùng symbol, cùng hướng, Entry trùng nhau trong khoảng thời gian này: chỉ tín hiệu <b>đến trước</b> được giao cho EA và gửi Telegram/Zalo. Tín hiệu đến sau và các tin TP/SL của nó bị hủy, vẫn hiện ở danh sách Tín hiệu với nhãn <b>TRÙNG</b>. Lệch 0 = Entry phải đúng bằng nhau; ví dụ XAUUSD lệch 0.5 = cách nhau tối đa 0.5 giá vẫn coi là trùng.</p>
+      </div>
+
+      <div class="adv-blk">
+        <h3>Khác</h3>
+        <label for="fRet">Tự xóa tín hiệu đã xong sau (ngày)</label>
+        <input id="fRet" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" data-pick="presets" data-pick-opts="1,3,7,30,0" data-pick-unit="ngày" data-pick-zero="Không tự xóa" data-pick-default="7" placeholder="mặc định 7">
+        <p class="hint">Mỗi ngày một lần (lúc 03:00 giờ VPS) Server xóa tín hiệu cũ hơn số ngày này, giống Worker. 0 = không tự xóa. Tín hiệu còn hạn giao cho EA không bao giờ bị xóa. Muốn xóa ngay: dùng nút ở danh sách Tín hiệu (chỉ hiện khi mở từ chính VPS).</p>
+        <label for="fPort">Cổng Gateway (cổng EA trong MT5 kết nối tới)</label>
+        <input id="fPort" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 47860">
+        <p class="hint">Chỉ đổi khi cổng bị trùng với chương trình khác trên VPS (ví dụ Gateway khác đang dùng 47800). Từ 1024 đến 65535, không trùng cổng của Server. Để trống = mặc định. Gateway tự chuyển sang cổng mới trong vài giây, sau đó làm lại bước 3 trong MT5 với địa chỉ mới.</p>
+      </div>
     </details>
 
     <div class="actions">
@@ -311,6 +348,7 @@
 </main>
 <script src="/fx.js"></script>
 <script src="/app.js"></script>
+<script src="/pick.js"></script>
 <script src="/setup.js"></script>
 <script src="/chart.js"></script>
 <script src="/send-opts.js"></script>
@@ -324,5 +362,6 @@
 <script src="/update.js"></script>
 <script src="/diag.js"></script>
 <script src="/mt4port.js"></script>
+<script src="/terms.js"></script>
 </body>
 </html>

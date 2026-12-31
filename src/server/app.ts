@@ -15,6 +15,7 @@ import { type PurgeSpec, type SignalRow, Store } from './db'
 import { type LogControl, type LogRing, type Logger, nullLogger } from './log'
 import { buildDiag, diagFileName } from './diag'
 import { Mt4Port, type Probe as Mt4Probe, type Runner as Mt4Runner } from './mt4-port'
+import { GwWatchdog } from './gw-watchdog'
 import { LatencyBook } from './latency'
 import { FailLimiter } from './ratelimit'
 import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
@@ -29,6 +30,7 @@ import type { IngestResult, WorkerItem } from './worker-sync'
 import { ChartBars } from './chart/bars'
 import { ChartService } from './chart/chart-service'
 import { localTgResolver } from './telegram-routes'
+import { TermHealth } from './term-health'
 
 const MAX_BODY = 16 * 1024
 const ONLINE_SEC = 20
@@ -145,6 +147,8 @@ export type AppDeps = {
   diag?: { ring?: LogRing; control?: LogControl; live?: Record<string, () => unknown> }
   /** Chỉ để test: chẩn đoán/tự sửa chuyển cổng 80 cho MT4 (mt4-port.ts) với lệnh Windows, lượt gọi thử và hệ điều hành giả. */
   mt4Port?: { runner?: Mt4Runner; probe?: Mt4Probe; platform?: string; sleep?: (ms: number) => Promise<void>; intervalMs?: number }
+  /** Chỉ để test: Server canh Gateway (gw-watchdog.ts) với lệnh Windows, lượt gọi thử và hệ điều hành giả. */
+  gwWatch?: { runner?: Mt4Runner; probe?: Mt4Probe; platform?: string; intervalMs?: number }
 }
 
 export type App = {
@@ -174,6 +178,10 @@ export type App = {
   chartBars: ChartBars
   /** Chẩn đoán + tự sửa chuyển cổng 80 cho MT4 (bản 0.2.3): main.ts gọi mt4Port.start() để bật nhịp tự kiểm. */
   mt4Port: Mt4Port
+  /** 0.2.4: Server canh Gateway, tự bật lại tác vụ "Ocean Relay Gateway" khi nó dừng hẳn. main.ts gọi gwWatch.start(). */
+  gwWatch: GwWatchdog
+  /** 0.2.4: bảng tình trạng terminal, xóa terminal đã mất kết nối, tự gỡ terminal im lặng lâu (term-health.ts). main.ts gọi terms.start(). */
+  terms: TermHealth
   close: () => void
 }
 
@@ -288,8 +296,19 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   const termCaps = new Map<string, { bars: boolean; platform: 'MT4' | 'MT5' | '' }>()
   const msNow = deps.msClock ?? (() => Date.now())
   const latency = new LatencyBook(store.db, msNow, log)
+  // 0.2.4: Server canh Gateway (gọi thử /v1/status mỗi 30 giây, tác vụ dừng hẳn thì tự Start-ScheduledTask). Cổng gọi thử: cổng Gateway
+  // đang nghe thật (Gateway báo trong 30 giây gần đây), không thì cổng cấu hình.
+  const gwWatch = new GwWatchdog({
+    log,
+    clock: () => Math.floor(clock()),
+    startedAt,
+    gwPort: () => (gwLink.at > 0 && Math.floor(clock()) - gwLink.at <= 30 && gwLink.port > 0 ? gwLink.port : cfg.gatewayPort),
+    gwLink: () => gwLink,
+    ...(deps.gwWatch ?? {}),
+  })
   // Chuyển cổng 80 cho MT4 (mt4-port.ts): kiểm/sửa rule netsh + IP Helper bằng bộ lệnh cố định, nút trên trang Cài đặt và nhịp tự sửa.
   const mt4Port = new Mt4Port({
+    gwWatch: () => gwWatch.view(),
     meta: store,
     log,
     clock: () => Math.floor(clock()),
@@ -303,6 +322,37 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         .map((x) => ({ tid: maskTid(x.tid), online: t - x.last_seen <= ONLINE_SEC, lastSeenAgoSec: Math.max(0, t - x.last_seen) }))
     },
     ...(deps.mt4Port ?? {}),
+  })
+  // 0.2.4 (terminal-health): bảng tình trạng từng terminal + nút Xóa terminal đã mất kết nối (bản cài và trang Worker) + tự xử lý việc hay gặp.
+  const terms = new TermHealth({
+    store,
+    log,
+    clock: () => Math.floor(clock()),
+    caps: () => termCaps,
+    flags: eaFlags,
+    gwLink: () => gwLink,
+    mt4: () => {
+      const v = mt4Port.view()
+      if (!v.windows) return null
+      return {
+        inUse: v.mt4InUse, autoFix: v.autoFix, autoPaused: v.autoPaused,
+        quick: v.lastQuick ? { ok: v.lastQuick.ok, agoSec: v.lastQuick.agoSec, error: v.lastQuick.error } : null,
+        lastFix: v.lastFix ? { agoSec: v.lastFix.agoSec, fixed: v.lastFix.fixed, source: v.lastFix.source } : null,
+        verdict: v.last ? { ok: v.last.verdict.ok, code: v.last.verdict.code, title: v.last.verdict.title, agoSec: v.last.agoSec } : null,
+      }
+    },
+    mt4Nudge: () => mt4Port.tick(),
+    // Bộ canh Gateway (gateway-crash): bảng hiện số lần đã tự bật lại Gateway.
+    gwWatch: () => {
+      const w = gwWatch.view()
+      return w.active ? { starts: w.starts, lastStartAgoSec: w.lastStart?.agoSec ?? null, lastStartOk: w.lastStart?.ok ?? null, downSec: w.downSec, run: w.gateway?.run ?? null, lastExit: w.gateway?.lastExit ?? null } : null
+    },
+    syncKey: () => cfg.syncKey,
+    onRemoved: () => deps.onParamsChanged?.(),
+    onDeleted: (tid) => {
+      termCaps.delete(tid)
+      eaFlags.delete(tid)
+    },
   })
 
   /** Một đường duy nhất để một body alert thành một dòng tín hiệu, dù đến từ webhook trực tiếp hay từ Worker. */
@@ -748,7 +798,19 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       const latSum = latency.summary()
       const termLat = new Map(latSum.terms.map((x) => [x.tid, x]))
       // Thứ tự cố định (xem store.terminals); key = khóa ổn định để giao diện giữ thẻ, trạng thái mở/gọn và vị trí cuộn.
+      // 0.2.4: trạng thái ngắn của từng terminal (Đang chạy tốt / Cần xem / Có lỗi / Mất kết nối) cho thẻ ở trang chính. Chỉ chữ chung, không
+      // có số tài khoản; chi tiết + nút Xóa ở trang Cài đặt (chỉ từ chính VPS) và trang Worker.
+      const health = new Map(
+        (() => {
+          try {
+            return terms.board().rows.map((r) => [r.key, { state: r.state, text: r.title, drops: r.drops24h }] as const)
+          } catch {
+            return []
+          }
+        })(),
+      )
       const terminals = store.terminals().map((t) => ({
+        health: health.get(`t${t.rid}`) ?? null,
         // Độ trễ 24 giờ của riêng terminal này (trung vị/p95, ms): Server giao → EA nhận, và → EA báo vào lệnh.
         lat: (() => {
           const x = termLat.get(t.tid)
@@ -804,7 +866,12 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     // với header lạ nên trang web khác không gọi lén được) và là JSON.
     if (p === '/api/setup' && deps.setup) {
       if (!isLocalAdmin(req)) return json(res, 403, { error: 'local_only' })
-      if (req.method === 'GET') return json(res, 200, deps.setup.view())
+      // 0.2.4 (filter-ui): kèm danh sách tài khoản MT đã thấy trên máy (đầy đủ số, chỉ người ngồi trên VPS thấy) để bộ chọn
+      // ở mục Nâng cao gợi ý bấm chọn tài khoản thay vì gõ tay.
+      if (req.method === 'GET') {
+        const knownAccounts = store.terminals().filter((t) => !!t.login).map((t) => ({ login: t.login as string, server: t.server, online: now - t.last_seen <= ONLINE_SEC }))
+        return json(res, 200, { ...deps.setup.view(), knownAccounts })
+      }
       if (req.method === 'POST') {
         if (req.headers['x-ocean-setup'] !== '1' || !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 400, { error: 'bad_request' })
         let body: unknown
@@ -838,6 +905,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     if (await chart.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
     // Chuyển cổng 80 cho MT4: kiểm tra, Debug, sửa, bật/tắt tự sửa (chỉ từ chính VPS). Xem mt4-port.ts.
     if (await mt4Port.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
+    // 0.2.4: bảng tình trạng terminal + xóa terminal đã mất kết nối (bản cài: chỉ từ chính VPS; trang Worker: ký HMAC). Xem term-health.ts.
+    if (await terms.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
 
     // Xóa bớt log tín hiệu đã xong: chỉ từ chính VPS (cùng điều kiện trang Cài đặt), POST + x-ocean-setup + JSON.
     // Body: {mode:'older', days:1..3650} (xóa cũ hơn N ngày) hoặc {mode:'all'} (xóa mọi tín hiệu đã xong). Tín hiệu còn hạn giao cho EA luôn được giữ.
@@ -901,6 +970,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           ea_flags: () => Object.fromEntries([...eaFlags].map(([k, v]) => [maskTid(k), v])),
           clock: () => latency.clock(),
           mt4_port: () => mt4Port.diag(),
+          gateway_watchdog: () => gwWatch.view(),
           latency: () => {
             const l = latency.summary()
             return { ...l, terms: l.terms.map((t) => ({ ...t, tid: maskTid(t.tid) })) }
@@ -928,7 +998,14 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         local,
         // Tình trạng cổng Gateway: chỉ cho người ngồi trên VPS (người xem từ xa không cần biết cổng cục bộ).
         gateway: local
-          ? { port: cfg.gatewayPortSet || gwLink.at === 0 || gwLink.port === 0 ? cfg.gatewayPort : gwLink.port, listening: gwLink.at > 0 ? gwLink.port : null, error: gwLink.error, lastSeenAgoSec: gwLink.at > 0 ? now - gwLink.at : null }
+          ? (() => {
+              // 0.2.4: Server tự bật lại Gateway bao nhiêu lần, Gateway tự chạy lại (vòng giám sát) lần thứ mấy, EA bỏ dở bao nhiêu kết nối.
+              const w = gwWatch.view()
+              return {
+                port: cfg.gatewayPortSet || gwLink.at === 0 || gwLink.port === 0 ? cfg.gatewayPort : gwLink.port, listening: gwLink.at > 0 ? gwLink.port : null, error: gwLink.error, lastSeenAgoSec: gwLink.at > 0 ? now - gwLink.at : null,
+                watch: w.active ? { starts: w.starts, lastStartAgoSec: w.lastStart?.agoSec ?? null, lastStartOk: w.lastStart?.ok ?? null, downSec: w.downSec, run: w.gateway?.run ?? null, lastExit: w.gateway?.lastExit ?? null, aborted: w.gateway?.aborted ?? null } : null,
+              }
+            })()
           : null,
         // Dọn log: chỉ người ngồi trên VPS mới thấy số liệu và nút xóa.
         retention: isLocalAdmin(req)
@@ -983,7 +1060,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     })
   })
   return {
-    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency, chart, chartBars, mt4Port,
-    close: () => { telegram.stop(); profit.stop(); chart.stop(); mt4Port.stop(); gwVersion.close(); server.close(); store.db.close() },
+    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency, chart, chartBars, mt4Port, gwWatch, terms,
+    close: () => { telegram.stop(); profit.stop(); chart.stop(); mt4Port.stop(); gwWatch.stop(); terms.stop(); gwVersion.close(); server.close(); store.db.close() },
   }
 }

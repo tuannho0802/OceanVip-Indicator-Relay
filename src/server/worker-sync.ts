@@ -23,6 +23,9 @@ export type WorkerSyncOptions = {
     applyParams?: (items: ParamsItem[]) => boolean
     /** Danh sách tài khoản MT + công tắc đang áp dụng để báo lên Worker. Không có = không báo. */
     accounts?: () => AccountReport[]
+    /** 0.2.4: tài khoản đã gỡ hết terminal (người dùng xóa terminal) chờ Worker gỡ khỏi tab Bật/tắt EA; Worker xác nhận bằng `removed_ok`. */
+    removed?: () => string[]
+    onRemovedAck?: (logins: string[]) => void
     /** Mỗi lần kéo bù thành công: đưa phản hồi của Worker cho phần khác (Telegram đọc `tg_rev`). */
     onPull?: (data: Record<string, unknown>) => void
     /** Ước lượng lệch giờ (giờ VPS − giờ Worker, ms) đo ở mỗi lần kéo bù. */
@@ -148,7 +151,9 @@ export class WorkerSync {
     async reportAccounts(force = false): Promise<void> {
         if (!this.o.accounts) return
         const list = this.o.accounts()
-        const body = JSON.stringify({ accounts: list })
+        const removed = this.o.removed?.() ?? []
+        // Chỉ thêm `removed` khi có (thân báo bình thường giữ nguyên như bản cũ, Worker đời cũ bỏ qua trường lạ).
+        const body = JSON.stringify(removed.length > 0 ? { accounts: list, removed } : { accounts: list })
         if (!force && body === this.reportedAccounts) return
         try {
             const res = await this.f(`${this.o.workerUrl}/api/accounts`, {
@@ -157,7 +162,11 @@ export class WorkerSync {
                 body,
                 signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
             })
-            await res.body?.cancel()
+            if (removed.length > 0 && res.ok) {
+                const j = (await res.json().catch(() => null)) as { removed_ok?: unknown } | null
+                const ok = Array.isArray(j?.removed_ok) ? (j.removed_ok as unknown[]).filter((x): x is string => typeof x === 'string') : []
+                if (ok.length > 0) this.o.onRemovedAck?.(ok)
+            } else await res.body?.cancel()
             if (!res.ok) throw new Error(`HTTP ${res.status}`)
             this.reportedAccounts = body
         } catch (e) {

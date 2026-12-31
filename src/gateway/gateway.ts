@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { type Logger, nullLogger } from '../server/log'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT, isGwPort } from '../shared/defaults'
 import { safeEqual, signSignal } from '../shared/hmac'
@@ -186,6 +186,29 @@ export function validBarsReq(v: unknown): { id: number; symbol: string; tf: stri
 const clean = (s: string) => s.replace(/[|\n\r;,]/g, ' ').trim().slice(0, 40)
 const fmt = (n: number | null) => (n === null ? '' : String(n))
 
+/**
+ * Lỗi mạng "bình thường" của một kết nối EA (0.2.4): EA (MT4/MT5 WebRequest) hết thời gian chờ và đóng kết nối giữa chừng,
+ * IP Helper (chuyển cổng 80 cho MT4) cắt kết nối, ghi trả lời vào socket đã đóng. Chỉ hỏng MỘT yêu cầu, không được làm tắt Gateway.
+ * Trước 0.2.4: EA đóng kết nối lúc Gateway đang đọc thân yêu cầu thì vòng `for await (req)` ném `Error: aborted`, lời hứa của hàm xử lý
+ * bị từ chối mà không ai bắt, Node đổi thành uncaughtException và main.ts gọi process.exit(1): Gateway tắt hẳn, EA báo err=5203.
+ */
+const BENIGN_NET_CODES = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END', 'HPE_INVALID_EOF_STATE'])
+export function isBenignNetError(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false
+  const x = e as { code?: unknown; message?: unknown }
+  if (typeof x.code === 'string' && BENIGN_NET_CODES.has(x.code)) return true
+  return typeof x.message === 'string' && /^(aborted|socket hang up|read ECONNRESET|write EPIPE|Premature close)$/i.test(x.message)
+}
+
+/** Mô tả lỗi fetch kèm nguyên nhân thật (`fetch failed` của Node không nói gì): ví dụ `fetch failed (ECONNREFUSED)`. */
+export function fetchErrorText(e: unknown): string {
+  const err = e as { message?: unknown; cause?: { code?: unknown; message?: unknown } }
+  const msg = String(err?.message ?? e)
+  const c = err?.cause
+  const why = c ? (typeof c.code === 'string' ? c.code : typeof c.message === 'string' ? c.message : '') : ''
+  return why && !msg.includes(why) ? `${msg} (${why.slice(0, 80)})` : msg
+}
+
 export class Gateway {
   /** Ack chưa gửi được lên Server (mất mạng) hoặc tự sinh do lọc khung giờ. */
   private pendingAcks = new Map<string, Ack[]>()
@@ -222,6 +245,18 @@ export class Gateway {
   private pendingBars = new Map<string, { bars: GwBars; at: number }>()
   /** Đếm để hiện trên /v1/status: ping nhẹ trả từ bộ nhớ và ping nhẹ phải hỏi Server. */
   pollStats = { cached: 0, forwarded: 0 }
+  /**
+   * 0.2.4: kết nối EA bị đóng giữa chừng (bỏ qua, Gateway chạy tiếp) và lỗi khác trong hàm xử lý (trả 500, chạy tiếp).
+   * Hiện trên /v1/status để mục Chẩn đoán thấy EA hay bỏ dở (thường do Server trả chậm hơn timeout WebRequest của EA).
+   */
+  netStats = { aborted: 0, handlerErrors: 0, lastAbortAt: 0 }
+  /** Lúc tiến trình Gateway bắt đầu (giây) và lần chạy thứ mấy trong vòng giám sát run-gateway.cmd (1 = lần đầu). */
+  startedAt = Math.floor(Date.now() / 1000)
+  run = Math.max(1, Number(process.env.OCEAN_GW_RUN ?? '1') || 1)
+  /** Mã thoát lần chạy trước (vòng giám sát truyền vào), null = lần đầu / không biết. */
+  lastExit: number | null = /^-?\d{1,10}$/.test(process.env.OCEAN_GW_LAST_EXIT ?? '') ? Number(process.env.OCEAN_GW_LAST_EXIT) : null
+  /** Ghi log "ping lỗi" thưa lại: Server tắt thì EA hỏi 4 lần/giây, không ghi 4 dòng/giây. */
+  private pingErrLog = { msg: '', at: 0, dup: 0 }
   private watching = false
   private watchAbort: AbortController | null = null
 
@@ -389,8 +424,8 @@ export class Gateway {
         signal: AbortSignal.timeout(this.cfg.timeoutMs),
       })
     } catch (e) {
-      this.lastError = `server: ${(e as Error).message}`
-      this.log.warn(`ping lỗi: ${this.lastError}`)
+      this.lastError = `server: ${fetchErrorText(e)}`
+      this.warnPingError(this.lastError)
       this.keepAcks(tid, acks)
       this.keepBars(tid, bars)
       return { status: 502, lines: ['ERR server_unreachable'] }
@@ -469,6 +504,18 @@ export class Gateway {
     this.served.set(tid, { v: delivered > 0 || barsLines > 0 ? (prev?.v ?? null) : vBefore, at: startMs, seen: startMs })
     this.pruneServed(startMs)
     return { status: 200, lines }
+  }
+
+  /** Cùng một lỗi trong 10 giây: gộp, ghi một dòng kèm số lần lặp ở lần ghi kế tiếp. */
+  private warnPingError(msg: string): void {
+    const now = this.msClock()
+    const p = this.pingErrLog
+    if (msg === p.msg && now - p.at < 10_000) {
+      p.dup++
+      return
+    }
+    this.log.warn(`ping lỗi: ${msg}${p.dup > 0 ? ` (lỗi trước lặp thêm ${p.dup} lần)` : ''}`)
+    this.pingErrLog = { msg, at: now, dup: 0 }
   }
 
   private pruneServed(nowMs: number): void {
@@ -657,38 +704,78 @@ export class Gateway {
   }
 
   private createHttp(): Server {
-    return createServer(async (req: IncomingMessage, res) => {
-      const reply = (status: number, text: string, type = 'text/plain') => {
-        res.writeHead(status, { 'content-type': `${type}; charset=utf-8` })
-        res.end(text)
-      }
-      // Cổng cục bộ chỉ dành cho EA: trình duyệt (có Origin) hoặc Host lạ (DNS rebinding) bị từ chối.
-      const host = String(req.headers.host ?? '')
-      if (req.headers.origin !== undefined || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) return reply(403, 'ERR forbidden')
-      if (req.method === 'GET' && req.url === '/v1/status') {
-        return reply(
-          200,
-          JSON.stringify({
-            ok: true, port: this.listeningPort, lastServerOk: this.lastServerOk, lastError: this.lastError,
-            fast: { mode: this.waitMode, version: this.version, cached: this.pollStats.cached, forwarded: this.pollStats.forwarded },
-          }),
-          'application/json',
-        )
-      }
-      if (req.method === 'POST' && (req.url === '/v1/ping' || req.url === '/v1/poll')) {
-        const chunks: Buffer[] = []
-        let size = 0
-        for await (const c of req) {
-          size += (c as Buffer).length
-          // 256 KB: ping có `bars=` (tới 1000 nến, ~55 KB) cộng vị thế/lịch sử lệnh vẫn lọt.
-          if (size > 256 * 1024) return reply(413, 'ERR too_large')
-          chunks.push(c as Buffer)
+    const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
+      // EA đóng kết nối giữa chừng: req/res phát 'error'. Không có người nghe thì Node ném lỗi ra ngoài và tắt cả tiến trình.
+      req.on('error', (e) => this.noteNetError(e))
+      res.on('error', (e) => this.noteNetError(e))
+      this.handle(req, res).catch((e: unknown) => {
+        if (isBenignNetError(e) || req.destroyed || res.destroyed) return this.noteNetError(e)
+        this.netStats.handlerErrors++
+        this.log.error(`xử lý yêu cầu ${req.method} ${String(req.url).slice(0, 40)} lỗi: ${String((e as Error)?.stack ?? e).slice(0, 300)}`)
+        try {
+          if (!res.headersSent && !res.destroyed) {
+            res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+            res.end('ERR internal')
+          } else res.destroy()
+        } catch {
+          /* socket đã đóng */
         }
-        const text = Buffer.concat(chunks).toString('utf8')
-        const r = req.url === '/v1/poll' ? await this.handlePoll(text) : await this.handlePing(text)
-        return reply(r.status, r.text)
-      }
-      reply(404, 'not found')
+      })
     })
+    // Yêu cầu HTTP sai dạng / socket lỗi trước khi thành yêu cầu: đóng socket đó, không ảnh hưởng EA khác.
+    srv.on('clientError', (e, socket) => {
+      this.noteNetError(e)
+      if (!socket.destroyed) socket.destroy()
+    })
+    return srv
+  }
+
+  /** Kết nối EA hỏng giữa chừng: đếm, ghi log thưa (tối đa 1 dòng/phút), Gateway chạy tiếp. */
+  private noteNetError(e: unknown): void {
+    this.netStats.aborted++
+    const now = this.msClock()
+    if (now - this.netStats.lastAbortAt >= 60_000) {
+      this.log.warn(`EA đóng kết nối giữa chừng (${String((e as Error)?.message ?? e).slice(0, 80)}); bỏ qua yêu cầu đó, Gateway chạy tiếp. Tổng từ lúc chạy: ${this.netStats.aborted}`)
+      this.netStats.lastAbortAt = now
+    }
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const reply = (status: number, text: string, type = 'text/plain') => {
+      // EA đã bỏ đi (hết timeout) trong lúc Gateway hỏi Server: không còn ai để trả lời.
+      if (res.destroyed || res.writableEnded) return
+      res.writeHead(status, { 'content-type': `${type}; charset=utf-8` })
+      res.end(text)
+    }
+    // Cổng cục bộ chỉ dành cho EA: trình duyệt (có Origin) hoặc Host lạ (DNS rebinding) bị từ chối.
+    const host = String(req.headers.host ?? '')
+    if (req.headers.origin !== undefined || !/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host)) return reply(403, 'ERR forbidden')
+    if (req.method === 'GET' && req.url === '/v1/status') {
+      return reply(
+        200,
+        JSON.stringify({
+          ok: true, port: this.listeningPort, lastServerOk: this.lastServerOk, lastError: this.lastError,
+          fast: { mode: this.waitMode, version: this.version, cached: this.pollStats.cached, forwarded: this.pollStats.forwarded },
+          // 0.2.4: chạy được bao lâu, lần chạy thứ mấy của vòng giám sát, mã thoát lần trước, số kết nối EA bỏ dở.
+          pid: process.pid, startedAt: this.startedAt, uptimeSec: Math.max(0, this.clock() - this.startedAt), run: this.run, lastExit: this.lastExit,
+          aborted: this.netStats.aborted, handlerErrors: this.netStats.handlerErrors,
+        }),
+        'application/json',
+      )
+    }
+    if (req.method === 'POST' && (req.url === '/v1/ping' || req.url === '/v1/poll')) {
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const c of req) {
+        size += (c as Buffer).length
+        // 256 KB: ping có `bars=` (tới 1000 nến, ~55 KB) cộng vị thế/lịch sử lệnh vẫn lọt.
+        if (size > 256 * 1024) return reply(413, 'ERR too_large')
+        chunks.push(c as Buffer)
+      }
+      const text = Buffer.concat(chunks).toString('utf8')
+      const r = req.url === '/v1/poll' ? await this.handlePoll(text) : await this.handlePing(text)
+      return reply(r.status, r.text)
+    }
+    reply(404, 'not found')
   }
 }

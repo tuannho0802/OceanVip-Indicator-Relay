@@ -120,11 +120,14 @@ describe('Worker: ô lọc khung theo tài khoản', () => {
     const f = () => a.form('eaTfsSave')
     await a.until(() => !!f(), 'ô lọc khung')
     const box = () => f().elements.namedItem('tfs') as HTMLInputElement
-    const chip = (v: string) => f().querySelector(`button[data-act="eaTfPick"][data-v="${v}"]`) as HTMLButtonElement
+    // 0.2.4: chip của bộ chọn bấm-chọn (ui/pick.js) thay cho chip eaTfPick cũ; ô chữ gốc vẫn giữ giá trị gửi đi.
+    const chip = (v: string) => f().querySelector(`.pk button.pk-chip[data-v="${v}"]`) as HTMLButtonElement
+    await a.until(() => !!f() && !!chip('M3'), 'bộ chọn khung')
     expect(box().value).toBe('')
     expect(box().placeholder).toMatch(/ALL/)
     expect(f().textContent).toMatch(/Đang áp dụng: mọi khung \(mặc định\)/)
-    expect([...f().querySelectorAll('button[data-act="eaTfPick"]')].map((b) => b.getAttribute('data-v'))).toEqual(['ALL', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'])
+    expect([...f().querySelectorAll('.pk button.pk-chip')].map((b) => b.getAttribute('data-v'))).toEqual(['', 'ALL', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN1'])
+    expect(chip('').classList.contains('on')).toBe(true) // ô trống = theo bản cài VPS
     chip('M3').click()
     chip('M15').click()
     expect(box().value).toBe('M3,M15')
@@ -137,7 +140,7 @@ describe('Worker: ô lọc khung theo tài khoản', () => {
     f().dispatchEvent(new W.Event('submit', { bubbles: true, cancelable: true }))
     expect(await tfsInD1(env, (v) => v !== null)).toBe('["M3","M15"]')
     await a.until(() => (a.doc.body.textContent ?? '').includes('Khung: M3,M15'), 'nhãn khung')
-    await a.until(() => !!f() && box().value === 'M3,M15' && chip('M3').classList.contains('on'), 'ô hiện lại giá trị đã lưu')
+    await a.until(() => !!f() && box().value === 'M3,M15' && !!chip('M3') && chip('M3').classList.contains('on'), 'ô hiện lại giá trị đã lưu')
     chip('ALL').click()
     expect(box().value).toBe('ALL')
     expect(chip('ALL').classList.contains('on')).toBe(true)

@@ -130,7 +130,7 @@ const app = createApp(cfg, {
   },
   setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols(), remoteTfs: () => app.store.allRemoteTfs() }),
 })
-runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d),
+runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, removed: () => app.terms.removedLogins(), onRemovedAck: (l) => app.terms.removedAck(l), onPull: (d) => app.telegram.onPull(d),
   // Lệch giờ đo ở mỗi lần kéo bù + số đo EA gửi kèm /api/ack (không tốn request Worker riêng).
   onSkew: (ms) => app.latency.noteSkew(ms, 'pull'), latReport: () => app.latency.takeReport() })
 // Đẩy Telegram: nhóm/bot lấy từ phần quản lý (`app.telegram`); Worker là nơi giữ chỗ để VPS và Worker không cùng gửi một tin.
@@ -164,6 +164,10 @@ health.start()
 app.profit.start()
 // Chuyển cổng 80 cho MT4: tự kiểm mỗi 2 phút (chỉ khi máy dùng MT4 và bật Tự sửa), tự sửa rule chết / IP Helper dừng.
 app.mt4Port.start()
+// 0.2.4: Server canh Gateway (mọi máy Windows có tác vụ Gateway, cả khi chỉ dùng MT5): Gateway dừng hẳn thì tự bật lại tác vụ.
+app.gwWatch.start()
+// 0.2.4: bảng tình trạng terminal: đếm số lần rớt, terminal MT4 vừa rớt thì kiểm ngay cổng 80, tự gỡ terminal im lặng quá N ngày.
+app.terms.start()
 lastSignalAt = () => {
   const r = app.store.recentSignals(1)[0]?.received_at ?? 0
   const t = Math.max(r, lastIngestSec)
@@ -191,6 +195,7 @@ const shutdown = () => {
   tgPush?.stop()
   app.chart.stop()
   health?.stop()
+  app.gwWatch.stop()
   runtime?.stop()
   app.close()
   process.exit(0)

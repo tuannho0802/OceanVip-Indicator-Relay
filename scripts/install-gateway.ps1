@@ -59,9 +59,29 @@ OCEAN_SYMBOL_MAP=$SymbolMap
 "@ | Set-Content -Encoding ASCII $envFile
 icacls $envFile /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)' | Out-Null
 
+# Vòng giám sát (0.2.4), giống run-server.cmd của Server: node.exe thoát vì bất cứ lý do gì thì bật lại sau 5 giây (cấu hình sai, mã 2: chờ 60 giây).
+# Trước 0.2.4 tác vụ chạy thẳng node.exe: Gateway thoát mã 1 thì Task Scheduler coi tác vụ "đã chạy xong" (Ready), KHÔNG chạy lại
+# (RestartCount chỉ áp khi tác vụ không khởi động được), nên EA báo Gateway lỗi err=5203 cho tới khi có người bấm chạy tay.
+# OCEAN_GW_RUN = lần chạy thứ mấy, OCEAN_GW_LAST_EXIT = mã thoát lần trước: Gateway ghi vào log và báo trên /v1/status.
+@'
+@echo off
+rem Trinh giam sat: chay OCEAN Relay Gateway, neu thoat (loi, cap nhat) thi bat lai sau 5 giay.
+set "NODE_SKIP_PLATFORM_CHECK=1"
+cd /d "%~dp0"
+set "OCEAN_GW_RUN=0"
+set "OCEAN_GW_LAST_EXIT="
+:loop
+set /a OCEAN_GW_RUN+=1
+"%~dp0node.exe" --disable-warning=ExperimentalWarning "%~dp0gateway.mjs"
+set "OCEAN_GW_LAST_EXIT=%ERRORLEVEL%"
+if "%OCEAN_GW_LAST_EXIT%"=="2" ping -n 56 127.0.0.1 >nul
+ping -n 6 127.0.0.1 >nul
+goto loop
+'@ | Set-Content -Encoding ASCII "$InstallDir\run-gateway.cmd"
+
 $name = 'Ocean Relay Gateway'
 Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
-$action = New-ScheduledTaskAction -Execute "$InstallDir\node.exe" -Argument 'gateway.mjs' -WorkingDirectory $InstallDir
+$action = New-ScheduledTaskAction -Execute "$InstallDir\run-gateway.cmd" -WorkingDirectory $InstallDir
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $name -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Settings $settings -Force | Out-Null

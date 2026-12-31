@@ -125,8 +125,11 @@ export function createLogger(level: LogLevel, dir: string | null, base = 'server
         if (!dir) return
         try {
             if (size >= maxBytes && Date.now() >= rotateBlockedUntil) rotate()
-            appendFileSync(name(0), `${line}\n`)
-            size += Buffer.byteLength(line) + 1
+            // 0.2.4: tệp mới bắt đầu bằng BOM UTF-8 để `Get-Content` của PowerShell 5 đọc đúng tiếng Việt (không có BOM thì PowerShell 5
+            // đọc theo bảng mã ANSI và hiện "lá»—i" thay cho "lỗi"). Tệp cũ không có BOM: đọc bằng `Get-Content -Encoding UTF8`.
+            const head = size === 0 ? '\uFEFF' : ''
+            appendFileSync(name(0), `${head}${line}\n`)
+            size += Buffer.byteLength(head) + Buffer.byteLength(line) + 1
         } catch {
             /* bỏ qua */
         }

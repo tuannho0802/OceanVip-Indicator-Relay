@@ -13,6 +13,7 @@ export function tailLines(file: string, n: number): string[] {
     const buf = readFileSync(file)
     const text = buf.subarray(Math.max(0, buf.length - 256 * 1024)).toString('utf8')
     return text
+      .replace(/^\uFEFF/, '')
       .replace(/\r\n?/g, '\n')
       .split('\n')
       .filter((l) => l.trim() !== '')
