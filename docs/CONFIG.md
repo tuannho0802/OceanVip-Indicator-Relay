@@ -10,10 +10,12 @@ Người dùng cuối không phải sửa tệp env: trang **Cài đặt** (http
 | `connectCode` | `OCEAN_CONNECT_CODE` (thắng cả `OCEAN_WORKER_URL`/`OCEAN_SYNC_KEY`/`OCEAN_SERVER_ID`) | `""` = chủ động ngắt Worker |
 | `accounts` | `OCEAN_ACCOUNTS` | `[]` = mọi tài khoản |
 | `symbolMap` | `OCEAN_SYMBOL_MAP` của Gateway | Server gửi xuống Gateway qua mỗi ping nên Gateway áp dụng ngay; thiếu = dùng `gateway.env` |
-| `tfs` | `OCEAN_TFS` của Gateway | `[]` = mọi khung giờ; thiếu = dùng `gateway.env` |
+| `tfs` | `OCEAN_TFS` của Gateway | Khung chung cho cả VPS. `[]` hoặc thiếu = mọi khung giờ (từ 0.2.3; bản trước thiếu = dùng `gateway.env`) |
 | `symbolFilter` | (chỉ trên giao diện) | Lọc symbol theo tài khoản MT: `{ "900001": ["XAUUSD","USDJPY"], "*": ["XAUUSD"] }`; `[]` = ALL; thiếu = nhận mọi symbol. Worker đặt cho tài khoản nào thì Worker thắng. Xem mục Lọc symbol trong `docs/PROTOCOL.md` |
+| `tfFilter` | (chỉ trên giao diện) | 0.2.3: lọc khung theo tài khoản MT: `{ "900001": ["M3"], "*": ["M3","M15"] }`; `[]` = ALL; thiếu = nhận mọi khung. Worker đặt cho tài khoản nào thì Worker thắng. Xem mục Lọc khung trong `docs/PROTOCOL.md` |
 | `gatewayPort` | `OCEAN_GW_PORT` | Cổng Gateway cho EA |
 | `retentionDays` | `OCEAN_RETENTION_DAYS` | Số ngày giữ tín hiệu đã xong (0 = không tự xóa) |
+| `dedupOn`, `dedupTol`, `dedupMin` | (chỉ trên giao diện, Worker sửa được) | Lọc tín hiệu trùng giá giữa các indicator: bật (mặc định `true`), Entry lệch tối đa (giá, mặc định `0`), thời gian xét (phút, mặc định `15`). Xem [SIGNAL-DEDUP.md](SIGNAL-DEDUP.md) |
 
 API (`GET/POST /api/setup`) **chỉ nhận yêu cầu từ chính VPS**: kết nối loopback, không qua Cloudflare Tunnel (`cf-connecting-ip`/`x-forwarded-for`), `Host` là `127.0.0.1`/`localhost`, `Origin` (nếu có) là chính trang đó, và POST phải kèm header `x-ocean-setup: 1` + JSON. Dữ liệu sai bị từ chối trước khi ghi tệp, nên cài đặt hỏng không làm Server hỏng; `settings.json` không áp dụng được lúc khởi động thì bị bỏ qua (Server chạy theo `server.env`).
 

@@ -153,7 +153,8 @@ describe('Zalo song song Telegram: VPS chính, Worker dự phòng', () => {
     expect(tgSent).toHaveLength(1)
     expect(zsends()).toHaveLength(0)
     routes = [troute(), zroute({ symbols: [] })]
-    await step(EUR.replace('| M3 |', '| M5 |'))
+    // Giá Entry khác tín hiệu trước (cùng giá trong 15 phút là trùng giá, bị hủy: sig-dedup 0.2.3).
+    await step(EUR.replace('| M3 |', '| M5 |').replace('Entry: 1.10000', 'Entry: 1.10100'))
     expect(zsends()).toHaveLength(1)
   })
 
@@ -188,7 +189,7 @@ describe('Zalo song song Telegram: VPS chính, Worker dự phòng', () => {
 
     routes = [troute(), zroute({ group: 'zg_bbbbbbbbbbbb', chat: `zl:${ZGROUP2}` })]
     zplan[ZGROUP2] = [zfail(422, 'bot is not a member')]
-    await step(BUY.replace('| M3 |', '| M15 |'))
+    await step(BUY.replace('| M3 |', '| M15 |').replace('Entry: 4094.540', 'Entry: 4095.000'))
     now += 400
     await push.tick()
     expect(await cronTelegram(env, resolver, toVps, now)).toBe(0)

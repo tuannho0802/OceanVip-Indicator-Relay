@@ -106,6 +106,11 @@ const app = createApp(cfg, {
     lastIngestSec = Math.floor(Date.now() / 1000)
     tgPush?.enqueue(id)
   },
+  // Tín hiệu bị hủy vì trùng giá (0.2.3): báo Worker để đường dự phòng không gửi Telegram/Zalo.
+  onDup: (id) => {
+    lastIngestSec = Math.floor(Date.now() / 1000)
+    tgPush?.markDup(id)
+  },
   tunnelUrl: () => runtime?.tunnel?.url() ?? null,
   tunnelStatus: () => runtime?.tunnel?.status() ?? null,
   workerStatus: () => ({ lastPollOk: runtime?.sync?.lastPollOk ?? 0, lastError: runtime?.sync?.lastError ?? '', pulled: runtime?.sync?.pulled ?? 0 }),
@@ -123,7 +128,7 @@ const app = createApp(cfg, {
       health: () => health?.status() ?? null,
     },
   },
-  setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols() }),
+  setup: new SetupController({ cfg, env: process.env, log, apply: () => (runtime ? runtime.apply() : Promise.resolve(null)), remoteSymbols: () => app.store.allRemoteSymbols(), remoteTfs: () => app.store.allRemoteTfs() }),
 })
 runtime = new Runtime(cfg, { log, ingest: app.ingestFromWorker, applySwitches: app.applySwitches, applyParams: app.applyParams, accounts: app.accountReports, onPull: (d) => app.telegram.onPull(d),
   // Lệch giờ đo ở mỗi lần kéo bù + số đo EA gửi kèm /api/ack (không tốn request Worker riêng).
@@ -157,6 +162,8 @@ app.telegram.healthStatus = () => health?.status() ?? null
 health.start()
 // Ảnh tổng kết lợi nhuận (định kỳ + chạm mốc) gửi vào các nhóm người dùng chọn.
 app.profit.start()
+// Chuyển cổng 80 cho MT4: tự kiểm mỗi 2 phút (chỉ khi máy dùng MT4 và bật Tự sửa), tự sửa rule chết / IP Helper dừng.
+app.mt4Port.start()
 lastSignalAt = () => {
   const r = app.store.recentSignals(1)[0]?.received_at ?? 0
   const t = Math.max(r, lastIngestSec)

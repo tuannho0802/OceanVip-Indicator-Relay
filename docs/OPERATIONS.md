@@ -24,6 +24,15 @@
 | Tín hiệu chỉ tới sau vài chục giây | Worker chưa biết địa chỉ VPS (Quick Tunnel mới) → đi đường kéo bù | Bình thường (Quick Tunnel mới báo địa chỉ xong là kéo bù ngay); chỉ giảm `OCEAN_POLL_SEC` nếu thật cần, mỗi lần giảm là tốn thêm request Worker |
 
 ## MT4 (cổng 80)
+**Từ 0.2.3: tự kiểm và tự sửa.** Trang Cài đặt (`#setup`, bước 3, mục **Dùng MT4?**) có nút **Kiểm tra kết nối MT4**, **Sửa ngay** và **Debug**, cùng công tắc **Tự sửa khi đường cổng 80 hỏng** (mặc định bật). Code: `src/server/mt4-port.ts`, route `/api/mt4port` (chỉ từ chính VPS).
+- Kiểm tra gọi thử `http://127.0.0.1/v1/status` (đúng đường MT4 dùng) và `http://127.0.0.1:<cổng Gateway>/v1/status`, đọc `netsh interface portproxy show v4tov4`, `netstat -ano -p TCP` (chỉ dòng cổng 80/Gateway) và dịch vụ IP Helper (`Win32_Service iphlpsvc`, cùng tên chương trình/dịch vụ của PID giữ cổng 80). Đọc được Windows mọi ngôn ngữ (không dựa vào chữ "LISTENING").
+- Phân biệt: Gateway tắt (`gateway_down` → `Start-ScheduledTask 'Ocean Relay Gateway'`), Gateway không mở được cổng (`gateway_port_error` → đổi cổng ở Nâng cao), IP Helper dừng/Disabled (`svc_stopped`/`svc_disabled` → `sc.exe config iphlpsvc start= auto`, `Start-Service iphlpsvc`), chưa có rule (`rule_missing` → add), rule trỏ cổng cũ (`rule_wrong_target` → delete + add), cổng 80 bị chương trình khác giữ (`port_busy`, nêu tên, ví dụ PID 4 = HTTP.sys/IIS; KHÔNG tự sửa), rule có mà không thông (`rule_dead` → delete, `Restart-Service iphlpsvc -Force`, add, restart lần nữa: đúng cách đã sửa tay ngày 2026-12-31 trên Windows Server 2012 R2).
+- Sửa ngay: Server chẩn đoán lại rồi chạy đúng kế hoạch của lỗi vừa thấy; giao diện không gửi lệnh nào. Mỗi bước và đầu ra ghi vào `server.log` (`MT4 cổng 80: ...`). Xong kiểm lại và báo thông/chưa.
+- Tự sửa: chỉ khi máy dùng MT4 (đã thấy terminal MT4 hoặc từng có rule cổng 80). Cứ 2 phút gọi thử cổng 80 (không chạy lệnh Windows nào khi thông); hỏng thì chẩn đoán, tự sửa các lỗi chắc chắn của đường chuyển cổng, tối đa 15 phút một lần, hỏng 3 lần liền thì ngừng tới khi bấm Kiểm tra/Sửa. Rule mất mà 7 ngày không thấy MT4 thì chỉ báo, không tự thêm lại (có thể bạn tự gỡ).
+- Debug: hiện đầu ra thô của mọi lệnh để chép. Gói chẩn đoán (`/api/diag`) có thêm phần `live.mt4_port`.
+- Việc vẫn phải làm tay trong MT4: Allow WebRequest `http://127.0.0.1` và `InpGateway=http://127.0.0.1`.
+
+Làm bằng tay (bản cũ, hoặc khi muốn tự chạy lệnh):
 MT4 báo `err=5200` (địa chỉ URL không hợp lệ) khi `InpGateway` có cổng. Cho Windows chuyển cổng 80 sang cổng Gateway rồi dùng địa chỉ không cổng trong MT4. Làm trên VPS, PowerShell hoặc CMD chạy bằng Administrator (đổi `47860` nếu Gateway dùng cổng khác):
 ```
 netstat -ano | findstr "127.0.0.1:80 "

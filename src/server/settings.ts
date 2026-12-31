@@ -3,6 +3,7 @@ import path from 'node:path'
 import { decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT, isGwPort } from '../shared/defaults'
 import { type SymbolFilterMap, parseSymbolFilterMap } from '../shared/symbols'
+import { type TfFilterMap, parseTfFilterMap } from '../shared/tfs'
 import { normalizeVpsSettings } from '../shared/vps-settings'
 import { writeFileAtomic } from './fsx'
 
@@ -18,13 +19,18 @@ export type Settings = {
   accounts?: string[]
   /** Ánh xạ symbol TradingView → symbol sàn (Gateway áp dụng ngay, không cần chạy lại). */
   symbolMap?: Record<string, string>
-  /** Khung giờ được phép; [] = mọi khung giờ. */
+  /** Khung giờ được phép cho CẢ VPS (Gateway lọc); [] hoặc vắng = mọi khung giờ (từ 0.2.3). */
   tfs?: string[]
   /**
    * Lọc symbol theo tài khoản MT: { login | '*': danh sách } ([] = ALL). Vắng = nhận mọi symbol.
    * Worker đặt cho tài khoản nào thì Worker thắng (xem src/shared/symbols.ts).
    */
   symbolFilter?: SymbolFilterMap
+  /**
+   * 0.2.3: lọc khung thời gian theo tài khoản MT: { login | '*': danh sách } ([] = ALL). Vắng = nhận mọi khung.
+   * Worker đặt cho tài khoản nào thì Worker thắng (xem src/shared/tfs.ts).
+   */
+  tfFilter?: TfFilterMap
   /** Cổng cục bộ của Gateway (EA nối tới). Gateway tự đổi theo trong vài giây; EA/MT5 thì người dùng sửa theo (trang Cài đặt hướng dẫn). */
   gatewayPort?: number
   /** Tự xóa tín hiệu đã xong cũ hơn số ngày này; 0 = không tự xóa. */
@@ -35,9 +41,13 @@ export type Settings = {
   chartCheck?: string[]
   /** 0.2.1: tài khoản không lấy nến cho ảnh chart. */
   chartOff?: string[]
+  /** 0.2.3: lọc tín hiệu trùng giá giữa các indicator (src/shared/sig-dedup.ts). Vắng = mặc định (bật, lệch 0, 15 phút). */
+  dedupOn?: boolean
+  dedupTol?: number
+  dedupMin?: number
 }
 
-export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'gatewayPort', 'retentionDays', 'chartMain', 'chartCheck', 'chartOff'] as const
+export const SETTING_KEYS = ['connectCode', 'accounts', 'symbolMap', 'tfs', 'symbolFilter', 'tfFilter', 'gatewayPort', 'retentionDays', 'chartMain', 'chartCheck', 'chartOff', 'dedupOn', 'dedupTol', 'dedupMin'] as const
 
 export const settingsPath = (dataDir: string): string => path.join(dataDir, 'settings.json')
 
@@ -99,6 +109,16 @@ export function normalizeSettings(input: unknown): Normalized {
       if (!r.ok) return { ok: false, error: r.error }
       if (Object.keys(r.value).length === 0) remove.push('symbolFilter')
       else value.symbolFilter = r.value
+    }
+  }
+  if ('tfFilter' in input) {
+    const v = input.tfFilter
+    if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('tfFilter')
+    else {
+      const r = parseTfFilterMap(v)
+      if (!r.ok) return { ok: false, error: r.error }
+      if (Object.keys(r.value).length === 0) remove.push('tfFilter')
+      else value.tfFilter = r.value
     }
   }
   if ('gatewayPort' in input) {

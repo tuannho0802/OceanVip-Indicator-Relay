@@ -3,7 +3,9 @@ import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { type ParamValues, type ParamsItem, parseValuesJson, pickSetup } from '../shared/params'
 import { LOGIN_RE, MAX_ACCOUNTS, type AccountReport, type SwitchItem } from '../shared/switch'
 import { type SymbolList, parseSymbolsJson } from '../shared/symbols'
+import { type TfList, parseTfsJson } from '../shared/tfs'
 import type { Parsed } from '../shared/parse'
+import { type DedupCfg, dupNote, dupOfNote, findDup } from '../shared/sig-dedup'
 
 // Vite (Vitest) bỏ tiền tố `node:` của sqlite nên nạp qua require.
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
@@ -95,6 +97,8 @@ export type ParamsRow = {
   updated: number
   /** JSON bộ lọc symbol Worker đặt (`[]` = ALL); NULL = Worker chưa đặt (dùng bộ lọc của bản cài). */
   symbols: string | null
+  /** 0.2.3: JSON bộ lọc khung thời gian Worker đặt (`[]` = ALL); NULL = Worker chưa đặt (dùng bộ lọc của bản cài). */
+  tfs: string | null
 }
 
 /** Yêu cầu xóa tín hiệu: cũ hơn N ngày, hoặc tất cả tín hiệu đã xong. */
@@ -168,6 +172,8 @@ export const MIGRATIONS: string[] = [
      PRIMARY KEY (login, ticket)
    );
    CREATE INDEX deals_close ON deals (login, close_time);`,
+  // 8 (0.2.3): bộ lọc khung thời gian theo tài khoản MT do Worker đặt (đi cùng bộ input từ xa, cùng rev); NULL = Worker chưa đặt
+  `ALTER TABLE params ADD COLUMN tfs TEXT;`,
 ]
 
 /** Phiên bản schema hiện tại = số migration. Test dùng hằng này để khỏi phải sửa tay mỗi lần thêm migration. */
@@ -213,7 +219,12 @@ export class Store {
     return r.m
   }
 
-  /** Trả về id mới, hoặc null nếu trùng một tín hiệu cùng khóa trong cửa sổ `dedupeSec`. */
+  /**
+   * Trả về id mới, hoặc `duplicateOf` nếu trùng một tín hiệu cùng khóa trong cửa sổ `dedupeSec` (TradingView gửi lại, không lưu).
+   * `dedup` (0.2.3): tín hiệu vào lệnh trùng giá với một tín hiệu đã giữ (indicator khác / khung khác) vẫn được LƯU để xem lại, nhưng với
+   * kind = 'dup' (không giao EA, không Telegram/Zalo, không ảnh chart) và trả kèm `dupOf` = số tín hiệu được giữ. Tin cập nhật của tín hiệu
+   * đã hủy cũng thành 'dup'.
+   */
   insertSignal(
     p: Parsed,
     raw: string,
@@ -221,7 +232,8 @@ export class Store {
     now: number,
     dedupeSec: number,
     ext?: { wid: number; receivedAt: number },
-  ): { id: number } | { duplicateOf: number } {
+    dedup?: DedupCfg,
+  ): { id: number; dupOf?: number } | { duplicateOf: number } {
     if (ext) {
       const same = this.db.prepare('SELECT id FROM signals WHERE wid = ?').get(ext.wid) as { id: number } | undefined
       if (same) return { duplicateOf: same.id }
@@ -235,6 +247,7 @@ export class Store {
         .get(dedupe, ref - dedupeSec, ref + dedupeSec) as { id: number } | undefined
       if (dup) return { duplicateOf: dup.id }
     }
+    const cancel = dedup?.on ? this.dupVerdict(p, ext ? ext.receivedAt : now, dedup) : null
     const q = p.kind === 'entry' ? p : null
     const u = p.kind === 'update' ? p : null
     const r = this.db
@@ -245,7 +258,7 @@ export class Store {
       .run(
         ext ? ext.receivedAt : now,
         dedupe ?? '',
-        p.kind,
+        cancel ? 'dup' : p.kind,
         q?.side ?? u?.side ?? null,
         q?.symbol ?? u?.symbol ?? null,
         q?.tf ?? u?.tf ?? null,
@@ -257,11 +270,57 @@ export class Store {
         u?.tp ?? null,
         u?.status ?? null,
         raw.slice(0, 2000),
-        p.kind === 'unknown' ? p.reason : null,
+        cancel ? cancel.note : p.kind === 'unknown' ? p.reason : null,
         ext?.wid ?? null,
         ext ? 'worker' : 'hook',
       )
-    return { id: Number(r.lastInsertRowid) }
+    return cancel ? { id: Number(r.lastInsertRowid), dupOf: cancel.of } : { id: Number(r.lastInsertRowid) }
+  }
+
+  /**
+   * Lọc trùng giá (src/shared/sig-dedup.ts). Vào lệnh: so với các tín hiệu vào lệnh ĐÃ GIỮ (kind = 'entry') cùng symbol + hướng, nhận trong
+   * ±`min` phút quanh giờ nhận của tín hiệu này (giờ Worker khi đến từ Worker; hai phía để tín hiệu kéo bù muộn mà đến trước theo giờ cũng
+   * không thành lệnh thứ hai khi lệnh kia đã giao). Cập nhật: theo tín hiệu vào lệnh gần nhất cùng symbol/khung/hướng (và Entry nếu có);
+   * tín hiệu đó đã bị hủy vì trùng thì tin cập nhật cũng hủy.
+   */
+  private dupVerdict(p: Parsed, at: number, cfg: DedupCfg): { of: number; note: string } | null {
+    if (p.kind === 'entry') {
+      const win = cfg.min * 60
+      const slack = cfg.tol + 1e-9 * Math.max(1, Math.abs(p.entry))
+      const rows = this.db
+        .prepare(
+          `SELECT id, received_at AS at, symbol, side, entry, tf FROM signals
+           WHERE kind = 'entry' AND symbol = ? AND side = ? AND received_at >= ? AND received_at <= ? AND entry >= ? AND entry <= ?
+           ORDER BY received_at ASC, id ASC LIMIT 50`,
+        )
+        .all(p.symbol, p.side, at - win, at + win, p.entry - slack, p.entry + slack) as { id: number; at: number; symbol: string; side: string; entry: number; tf: string | null }[]
+      const hit = findDup({ at, symbol: p.symbol, side: p.side, entry: p.entry }, rows, cfg)
+      return hit ? { of: hit.id, note: dupNote(hit.id, 'entry', { dEntry: p.entry - hit.entry, dSec: at - hit.at, tf: hit.tf }) } : null
+    }
+    if (p.kind !== 'update' || p.side === null) return null
+    // Tin cập nhật đến muộn (TP3 có khi vài giờ sau): tìm vào lệnh của nó trong 7 ngày.
+    const since = at - 7 * 86400
+    if (p.entry !== null) {
+      const slack = 1e-9 * Math.max(1, Math.abs(p.entry))
+      const row = this.db
+        .prepare(
+          `SELECT id, kind, note FROM signals WHERE kind IN ('entry','dup') AND tp1 IS NOT NULL AND symbol = ? AND tf = ? AND side = ?
+           AND entry >= ? AND entry <= ? AND received_at >= ? ORDER BY id DESC LIMIT 1`,
+        )
+        .get(p.symbol, p.tf, p.side, p.entry - slack, p.entry + slack, since) as { id: number; kind: string; note: string | null } | undefined
+      if (!row || row.kind !== 'dup') return null
+      const of = dupOfNote(row.note) ?? row.id
+      return { of, note: dupNote(of, 'update') }
+    }
+    // Tin cập nhật không có Entry: chỉ hủy khi cùng symbol/khung/hướng KHÔNG có tín hiệu vào lệnh nào được giữ mà có tín hiệu đã hủy.
+    const kept = this.db.prepare("SELECT 1 AS x FROM signals WHERE kind = 'entry' AND symbol = ? AND tf = ? AND side = ? AND received_at >= ? LIMIT 1").get(p.symbol, p.tf, p.side, since)
+    if (kept) return null
+    const dropped = this.db
+      .prepare("SELECT id, note FROM signals WHERE kind = 'dup' AND tp1 IS NOT NULL AND symbol = ? AND tf = ? AND side = ? AND received_at >= ? ORDER BY id DESC LIMIT 1")
+      .get(p.symbol, p.tf, p.side, since) as { id: number; note: string | null } | undefined
+    if (!dropped) return null
+    const of = dupOfNote(dropped.note) ?? dropped.id
+    return { of, note: dupNote(of, 'update') }
   }
 
   recentSignals(limit: number): SignalRow[] {
@@ -455,10 +514,15 @@ export class Store {
     if (ex && it.rev <= ex.rev) return false
     this.db
       .prepare(
-        `INSERT INTO params (login, rev, vals, ea_rev, updated, symbols) VALUES (?,?,?,0,?,?)
-         ON CONFLICT(login) DO UPDATE SET rev = excluded.rev, vals = excluded.vals, updated = excluded.updated, symbols = excluded.symbols`,
+        `INSERT INTO params (login, rev, vals, ea_rev, updated, symbols, tfs) VALUES (?,?,?,0,?,?,?)
+         ON CONFLICT(login) DO UPDATE SET rev = excluded.rev, vals = excluded.vals, updated = excluded.updated, symbols = excluded.symbols, tfs = excluded.tfs`,
       )
-      .run(it.login, it.rev, JSON.stringify(it.values), now, it.symbols === null || it.symbols === undefined ? null : JSON.stringify(it.symbols))
+      .run(
+        it.login, it.rev, JSON.stringify(it.values), now,
+        it.symbols === null || it.symbols === undefined ? null : JSON.stringify(it.symbols),
+        // Worker đời cũ không gửi `tfs`: coi như Worker không đặt (VPS theo bộ lọc khung của bản cài).
+        it.tfs === null || it.tfs === undefined ? null : JSON.stringify(it.tfs),
+      )
     return true
   }
 
@@ -472,6 +536,21 @@ export class Store {
     const out: Record<string, SymbolList> = {}
     for (const r of this.db.prepare('SELECT login, symbols FROM params WHERE symbols IS NOT NULL ORDER BY login LIMIT 200').all() as { login: string; symbols: string }[]) {
       const l = parseSymbolsJson(r.symbols)
+      if (l) out[r.login] = l
+    }
+    return out
+  }
+
+  /** Bộ lọc khung thời gian Worker đặt cho tài khoản này (`[]` = ALL); null = Worker chưa đặt. */
+  remoteTfs(login: string | null | undefined): TfList | null {
+    return parseTfsJson(this.getParams(login)?.tfs)
+  }
+
+  /** Mọi bộ lọc khung Worker đang đặt (để trang Cài đặt trên VPS hiện "tài khoản này do Worker đặt"). */
+  allRemoteTfs(): Record<string, TfList> {
+    const out: Record<string, TfList> = {}
+    for (const r of this.db.prepare('SELECT login, tfs FROM params WHERE tfs IS NOT NULL ORDER BY login LIMIT 200').all() as { login: string; tfs: string }[]) {
+      const l = parseTfsJson(r.tfs)
       if (l) out[r.login] = l
     }
     return out
@@ -514,7 +593,7 @@ export class Store {
   }
 
   /** Danh sách tài khoản MT (mới thấy gần nhất trước) kèm công tắc hiện có, để báo lên Worker. `allowed` rỗng = không lọc. */
-  accountReports(allowed: string[], localSymbols?: (login: string) => SymbolList | null): AccountReport[] {
+  accountReports(allowed: string[], localSymbols?: (login: string) => SymbolList | null, localTfs?: (login: string) => TfList | null): AccountReport[] {
     const rows = this.db
       .prepare('SELECT login, MAX(server) AS broker FROM terminals WHERE login IS NOT NULL GROUP BY login ORDER BY MAX(last_seen) DESC')
       .all() as { login: string; broker: string | null }[]
@@ -530,6 +609,8 @@ export class Store {
       if (Object.keys(setup).length > 0) rep.setup = setup
       const ls = localSymbols?.(r.login)
       if (ls) rep.vps_symbols = ls
+      const lt = localTfs?.(r.login)
+      if (lt) rep.vps_tfs = lt
       out.push(rep)
     }
     return out

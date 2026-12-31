@@ -237,7 +237,7 @@ describe('trang Cài đặt: API, bảo mật và áp dụng ngay', () => {
     expect(cfg.workerUrl).toBe('')
   })
 
-  it('symbol map + khung giờ đặt trên giao diện được Gateway nhận qua ping, null thì quay về gateway.env', async () => {
+  it('symbol map + khung giờ đặt trên giao diện được Gateway nhận qua ping; symbol map null thì quay về gateway.env, khung null = mọi khung (0.2.3)', async () => {
     const gw = new Gateway({ port: 0, serverUrl: base, key: EA_KEY, tfs: ['M15'], symbolMap: { XAUUSD: 'ENV_GOLD' }, timeoutMs: 1500 }, fetch, () => now)
     const ea = 'login=900001\nserver=Demo\nbal=1\neq=1\nver=0.1.0\nacks='
     await raw(base, 'POST', '/api/setup', J, JSON.stringify({ symbolMap: 'XAUUSD=GOLD', tfs: 'M3' }))
@@ -251,7 +251,8 @@ describe('trang Cài đặt: API, bảo mật và áp dụng ngay', () => {
     expect((await gw.handlePing(ea)).text).toMatch(/^OK\nS\|1\|sell\|GOLD\|M3\|/)
     await raw(base, 'POST', '/api/setup', J, JSON.stringify({ symbolMap: null, tfs: null }))
     await gw.handlePing(ea)
-    expect(gw.tfs).toEqual(['M15'])
+    // 0.2.3: ô khung chung để trống = mọi khung, KHÔNG rơi về OCEAN_TFS của gateway.env (bộ cài cũ ghi sẵn M3,M5,M15,H1 làm mất tín hiệu M1/M30/H4...).
+    expect(gw.tfs).toEqual([])
     expect(gw.symbolMap).toEqual({ XAUUSD: 'ENV_GOLD' })
   })
 

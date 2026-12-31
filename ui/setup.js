@@ -38,20 +38,32 @@
     $('fCode').value='';
     $('fAccounts').value=(v.accounts||[]).join(', ');
     $('fMap').value=v.symbolMap?Object.entries(v.symbolMap).map(([a,b])=>a+'='+b).join(', '):'';
-    $('fTfs').value=v.tfs?(v.tfs.length?v.tfs.join(','):'ALL'):'';
+    $('fTfs').value=v.tfs&&v.tfs.length?v.tfs.join(','):'';
     $('fSyms').value=v.symbolFilter||'';
     const rs=Object.entries(v.remoteSymbols||{});
     $('symsRemote').hidden=rs.length===0;
     $('symsRemote').textContent=rs.length?'Worker đang đặt (thắng ô trên): '+rs.map(([a,b])=>a+': '+b).join(' · '):'';
+    $('fTfsAcc').value=v.tfFilter||'';
+    const rt=Object.entries(v.remoteTfs||{});
+    $('tfsRemote').hidden=rt.length===0;
+    $('tfsRemote').textContent=rt.length?'Worker đang đặt (thắng ô trên): '+rt.map(([a,b])=>a+': '+b).join(' · '):'';
     // Cổng Gateway: để trống = mặc định. Địa chỉ cần thêm vào Allow WebRequest của MT5 luôn theo cổng đang dùng.
     gwPort=v.gatewayPort;
     $('fPort').value=v.gatewayPort===v.defaultGatewayPort?'':String(v.gatewayPort);
     $('fPort').placeholder='mặc định '+v.defaultGatewayPort;
     $('fRet').value=v.retentionDays===v.defaultRetentionDays?'':String(v.retentionDays);
     $('fRet').placeholder='mặc định '+v.defaultRetentionDays;
+    // Lọc trùng giá (0.2.3): ô trống = mặc định của bộ cài.
+    const dd=v.dedup||{on:true,tol:0,min:15},d0=v.defaultDedup||{on:true,tol:0,min:15};
+    $('fDdOn').checked=dd.on!==false;
+    $('fDdTol').value=dd.tol===d0.tol?'':String(dd.tol);
+    $('fDdTol').placeholder='mặc định '+d0.tol;
+    $('fDdMin').value=dd.min===d0.min?'':String(dd.min);
+    $('fDdMin').placeholder='mặc định '+d0.min;
+    const ddCustom=dd.on!==d0.on||dd.tol!==d0.tol||dd.min!==d0.min;
     $('gwUrl').textContent='http://127.0.0.1:'+v.gatewayPort;
     mt4Ports(v.gatewayPort);
-    if(v.symbolMap||v.tfs||v.symbolFilter||v.gatewayPort!==v.defaultGatewayPort||v.retentionDays!==v.defaultRetentionDays)$('adv').open=true;
+    if(v.symbolMap||(v.tfs&&v.tfs.length)||v.symbolFilter||v.tfFilter||v.gatewayPort!==v.defaultGatewayPort||v.retentionDays!==v.defaultRetentionDays||ddCustom)$('adv').open=true;
   }
 
   async function load(){
@@ -88,8 +100,13 @@
     }
     const on=live?live.terminals.filter(t=>t.online).length:0;
     L.push(on>0?check('ok',on+' terminal MT5 đang online'):check('warn','Chưa thấy EA nào: làm bước 3 trong MT5. Dùng MT4 mà Experts báo err=5200: mở mục "Dùng MT4?" ở bước 3'));
+    // Chuyển cổng 80 cho MT4 (mt4port.js): chỉ có dòng khi máy dùng MT4 hoặc đã bấm Kiểm tra.
+    const m4=window.oceanMt4&&window.oceanMt4.line();
+    if(m4)L.push(check(m4[0],m4[1]));
     L.forEach(x=>x.classList.add('fx-msg'));swapFx($('checks'),()=>$('checks').replaceChildren(...L));
   }
+
+  window.oceanSetupRefresh=()=>{if(isSetup())renderChecks()};
 
   async function post(body){
     if(saving)return;
@@ -116,8 +133,12 @@
     b.symbolMap=$('fMap').value.trim()===''?null:$('fMap').value;
     b.tfs=$('fTfs').value.trim()===''?null:$('fTfs').value;
     b.symbolFilter=$('fSyms').value.trim()===''?null:$('fSyms').value;
+    b.tfFilter=$('fTfsAcc').value.trim()===''?null:$('fTfsAcc').value;
     b.gatewayPort=$('fPort').value.trim()===''?null:$('fPort').value.trim();
     b.retentionDays=$('fRet').value.trim()===''?null:$('fRet').value.trim();
+    b.dedupOn=$('fDdOn').checked?null:false;
+    b.dedupTol=$('fDdTol').value.trim()===''?null:$('fDdTol').value.trim();
+    b.dedupMin=$('fDdMin').value.trim()===''?null:$('fDdMin').value.trim();
     const p=post(b);if(window.oceanFx)window.oceanFx.busy($('btnSave'),p);
   });
   $('btnDisc').addEventListener('click',()=>{

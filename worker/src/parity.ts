@@ -2,6 +2,7 @@ import { signBody } from '../../src/shared/hmac'
 import { CARD_THEMES, type CardKind, DEFAULT_CAPTION, buildCardSvg, demoDeals, summarize } from '../../src/shared/profit-card'
 import { PROFIT_EVERY, PROFIT_TEXTS, type ProfitCfg, applyProfitEdit, cardLabel, groupOpt, pfCfgOf, restampPf } from '../../src/shared/profit-cfg'
 import { DEFAULT_FOLLOW_URL, followOf, sanitizeFollow, tgSymsOf } from '../../src/shared/telegram'
+import { DEDUP_DEFAULT } from '../../src/shared/sig-dedup'
 import { DEFAULT_RETENTION_DAYS, VS_KEYS, type VsPart, normalizeVsEdit, restampVs, vsFlat } from '../../src/shared/vps-settings'
 import { serverKey, serverOrigin } from './deliver'
 import type { Ctx, Env } from './handler'
@@ -253,11 +254,12 @@ async function vsView(env: Env, server: string): Promise<Record<string, unknown>
     eff: part?.eff ?? null,
     known: part !== undefined,
     default_retention: part?.eff?.defaultRetentionDays ?? DEFAULT_RETENTION_DAYS,
+    default_dedup: DEDUP_DEFAULT,
     sync: { vps_synced: (st?.fetched_rev ?? 0) >= (st?.rev ?? 0) },
   }
 }
 
-/** /api/vset/:server: GET / PATCH {accounts?, symbolMap?, tfs?, retentionDays?, updHours?, updAuto?} (chuỗi như ô nhập trên VPS; '' hoặc null = về mặc định). */
+/** /api/vset/:server: GET / PATCH {accounts?, symbolMap?, tfs?, retentionDays?, updHours?, updAuto?, dedupOn?, dedupTol?, dedupMin?} (chuỗi như ô nhập trên VPS; '' hoặc null = về mặc định). */
 export async function vsRoute(req: Request, env: Env, parts: string[], actor: Actor, readBody: () => Promise<Record<string, unknown> | null>, deps: Deps): Promise<Response> {
   const m = req.method
   const { now } = deps

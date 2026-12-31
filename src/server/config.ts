@@ -3,7 +3,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SERVER_ID_RE, decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT } from '../shared/defaults'
+import { type DedupCfg, dedupOf } from '../shared/sig-dedup'
 import type { SymbolFilterMap } from '../shared/symbols'
+import type { TfFilterMap } from '../shared/tfs'
 import type { LogLevel } from './log'
 import { DEFAULT_RETENTION_DAYS, DEFAULT_RETENTION_HOUR, MAX_RETENTION_DAYS } from './retention'
 import { type Settings, overlayEnv, settingsPath } from './settings'
@@ -48,7 +50,12 @@ export type ServerConfig = {
   symbolMap: Record<string, string> | null
   /** Lọc symbol theo tài khoản MT đặt trên trang Cài đặt (null = nhận mọi symbol); Worker đặt thì Worker thắng. */
   symbolFilter?: SymbolFilterMap | null
-  /** Khung giờ đặt trên giao diện ([] = tất cả); null = để Gateway dùng cấu hình của nó. */
+  /** 0.2.3: lọc khung thời gian theo tài khoản MT đặt trên trang Cài đặt (null = nhận mọi khung); Worker đặt thì Worker thắng. */
+  tfFilter?: TfFilterMap | null
+  /**
+   * Khung giờ chung cho cả VPS đặt trên giao diện ([] = tất cả); null = chưa đặt. Từ 0.2.3 chưa đặt = mọi khung: Server gửi [] xuống
+   * Gateway (xem gwTfs trong app.ts) thay vì để Gateway rơi về OCEAN_TFS=M3,M5,M15,H1 cũ trong gateway.env.
+   */
   tfs: string[] | null
   /** Cổng cục bộ Gateway phải nghe (EA nối tới): trang Cài đặt thắng OCEAN_GW_PORT, mặc định 47860. Gateway hỏi Server và tự đổi theo. */
   gatewayPort: number
@@ -64,6 +71,8 @@ export type ServerConfig = {
   chartCheck: string[]
   /** 0.2.1: tài khoản không lấy nến cho ảnh chart (không gửi yêu cầu nến tới terminal đó). */
   chartOff: string[]
+  /** 0.2.3: lọc tín hiệu trùng giá giữa các indicator (trang Cài đặt / Worker; vắng = mặc định bật, lệch 0, 15 phút). */
+  dedup: DedupCfg
 }
 
 export class ConfigError extends Error { }
@@ -160,6 +169,7 @@ export function loadConfig(baseEnv: NodeJS.ProcessEnv = process.env, settings: S
     settingsFile: settingsPath(dataDir),
     symbolMap: settings.symbolMap ?? null,
     symbolFilter: settings.symbolFilter ?? null,
+    tfFilter: settings.tfFilter ?? null,
     tfs: settings.tfs ?? null,
     gatewayPort,
     gatewayPortSet: (env.OCEAN_GW_PORT ?? '').trim() !== '',
@@ -168,6 +178,7 @@ export function loadConfig(baseEnv: NodeJS.ProcessEnv = process.env, settings: S
     chartMain: settings.chartMain ?? (/^\d{3,12}$/.test((env.OCEAN_CHART_MAIN ?? '').trim()) ? (env.OCEAN_CHART_MAIN ?? '').trim() : ''),
     chartOff: settings.chartOff ?? [...new Set((env.OCEAN_CHART_OFF ?? '').split(/[,\s;]+/).filter((x) => /^\d{3,12}$/.test(x)))].slice(0, 50),
     chartCheck: settings.chartCheck ?? [...new Set((env.OCEAN_CHART_CHECK ?? '').split(/[,\s;]+/).filter((x) => /^\d{3,12}$/.test(x)))].slice(0, 2),
+    dedup: dedupOf(settings),
   }
 }
 

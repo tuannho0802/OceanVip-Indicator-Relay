@@ -17,6 +17,7 @@ import {
   tgSendPhoto,
 } from '../shared/telegram-push'
 import { formatSignal } from '../shared/tg-format'
+import { TG_DUP } from '../shared/sig-dedup'
 import { CHART_WITH_ENTRY_WAIT_SEC, REACT_DELAY_MS, fitsTgCaption, pickReaction, reactAllowed, reactErrorText, tgReact } from '../shared/send-options'
 import { isZlKey, tgHtmlToZalo, zlChatOfKey, zlSendPhoto, ZL_TEXT_MAX } from '../shared/zalo'
 import type { Logger } from './log'
@@ -184,6 +185,43 @@ export class TelegramPush {
            VALUES (?,?,?,?,?,?,?,'pending',0,0,?,?)`,
         )
         .run(s.id, r.chat, r.group, s.wid, s.kind, keys?.pkey ?? null, keys?.pbase ?? null, s.received_at, now)
+      n++
+    }
+    if (n > 0 && this.o.autoKick !== false) this.kick()
+    return n
+  }
+
+  /**
+   * 0.2.3: tín hiệu vừa bị hủy vì trùng giá (signals.kind = 'dup', src/shared/sig-dedup.ts). VPS không gửi nó; nếu tín hiệu đến từ Worker thì
+   * ghi một lượt `skipped` (lý do dup_signal) cho mỗi chat lẽ ra nhận và báo Worker (/api/tgpush/done), để đường dự phòng của Worker cũng
+   * không gửi sau thời gian ân hạn. Trả về số chat đã báo.
+   */
+  markDup(signalId: number): number {
+    const s = this.o.db.prepare('SELECT id, kind, symbol, raw, wid, received_at FROM signals WHERE id = ?').get(signalId) as
+      | { id: number; kind: string; symbol: string | null; raw: string; wid: number | null; received_at: number }
+      | undefined
+    if (!s || s.kind !== 'dup' || s.wid === null) return 0
+    let routes: TgRoute[] = []
+    try {
+      routes = this.o.resolver.routes()
+    } catch {
+      return 0
+    }
+    const parsed = parseAlert(s.raw)
+    if (parsed.kind === 'unknown') return 0
+    const keys = positionKeys(parsed)
+    const now = this.now
+    const seen = new Set<string>()
+    let n = 0
+    for (const r of routes) {
+      if (seen.has(r.chat) || !symbolAllowed(r, s.symbol)) continue
+      seen.add(r.chat)
+      this.o.db
+        .prepare(
+          `INSERT OR IGNORE INTO tg_outbox (signal_id, chat, grp, wid, kind, pkey, pbase, state, error, report, tries, next_at, created, updated)
+           VALUES (?,?,?,?,?,?,?,'skipped',?,?,0,0,?,?)`,
+        )
+        .run(s.id, r.chat, r.group, s.wid, parsed.kind, keys?.pkey ?? null, keys?.pbase ?? null, TG_DUP, JSON.stringify({ wid: s.wid, chat: r.chat, ok: false, error: TG_DUP }), s.received_at, now)
       n++
     }
     if (n > 0 && this.o.autoKick !== false) this.kick()
@@ -383,7 +421,8 @@ export class TelegramPush {
           }
           if (c.state === 'failed' || c.state === 'skipped') {
             // Worker đã quyết: bỏ vì chưa có mốc Entry, hoặc vì nhóm tắt loại tin này (msg-skip, Worker xét lúc nhận alert).
-            this.set(r, { state: c.state, error: c.reason === TG_NO_ENTRY || c.reason === TG_SKIP_KIND ? c.reason : 'worker' }, now)
+            this.set(r, { state: c.state, error: c.reason === TG_NO_ENTRY || c.reason === TG_SKIP_KIND || c.reason === TG_DUP ? c.reason : 'worker' }, now)
+            if (c.reason === TG_DUP) this.o.log.info(`telegram: bỏ tín hiệu #${r.signal_id} ở ${r.chat}: Worker đã hủy vì trùng giá với tín hiệu đến trước`)
             if (c.reason === TG_NO_ENTRY) this.o.log.info(`telegram: bỏ tin cập nhật #${r.signal_id} ở ${r.chat}: nhóm chưa có tin Entry của lệnh này làm mốc`)
             continue
           }

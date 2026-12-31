@@ -281,7 +281,8 @@ describe('VPS ⇄ Worker: ảnh tổng kết + cài đặt chung sửa được 
     await sync()
     const g2 = (await send('GET', `/api/vset/${VPS}`)).json
     expect(g2.settings).toMatchObject({ accounts: ['900001', '900002'], tfs: null, retentionDays: 14 })
-    expect(g2.eff).toMatchObject({ accounts: ['900001', '900002'], tfs: null })
+    // 0.2.3: chưa đặt khung chung = mọi khung (VPS báo [] thay vì null = "theo gateway.env").
+    expect(g2.eff).toMatchObject({ accounts: ['900001', '900002'], tfs: [] })
 
     // Sai thì Worker báo đúng câu của VPS và không lưu.
     const bad = await send('PATCH', `/api/vset/${VPS}`, { tfs: 'M7' })
@@ -343,6 +344,15 @@ describe('VPS ⇄ Worker: ảnh tổng kết + cài đặt chung sửa được 
       await until(() => (doc.querySelector('form[data-form="vsSave"] input[name="tfs"]') as HTMLInputElement | null)?.defaultValue === 'M3, H1', 'đã lưu khung giờ')
       await sync()
       expect(readSettings(path.join(dir, 'settings.json')).tfs).toEqual(['M3', 'H1'])
+      // Lọc tín hiệu trùng giá (0.2.3): VPS báo giá trị đang dùng; sửa ở Worker thì VPS nhận khi đồng bộ.
+      await until(() => (doc.querySelector('form[data-form="vsDedup"]')?.textContent ?? '').includes('VPS đang dùng: bật, lệch tối đa 0, trong 15 phút'), 'lọc trùng VPS đang dùng')
+      const dTol = doc.querySelector('form[data-form="vsDedup"] input[name="dedupTol"]') as HTMLInputElement
+      dTol.value = '0.5'
+      ;(doc.querySelector('form[data-form="vsDedup"] input[name="dedupOn"]') as HTMLInputElement).checked = false
+      ;(doc.querySelector('form[data-form="vsDedup"]') as HTMLFormElement).dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }))
+      await until(() => (doc.querySelector('form[data-form="vsDedup"] input[name="dedupTol"]') as HTMLInputElement | null)?.defaultValue === '0.5', 'đã lưu lọc trùng')
+      await sync()
+      expect(readSettings(path.join(dir, 'settings.json'))).toMatchObject({ dedupOn: false, dedupTol: 0.5 })
       expect(doc.body.textContent).toContain('Chỉ sửa được trên chính VPS')
       expect(tgCalls).toBe(0)
     } finally {

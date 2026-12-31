@@ -79,6 +79,11 @@ describe('gateway + EA', () => {
     expect((await gw.handlePing(ea())).text).toBe('OK')
   })
   it('lọc khung giờ + ánh xạ symbol; tín hiệu bị lọc hiện ở bảng ack', async () => {
+    // Khung chung đặt trên trang Cài đặt (0.2.3: chưa đặt = mọi khung, gateway.env không còn quyết định khi Server trả lời).
+    app.close()
+    app = createApp(baseCfg({ tfs: ['M15'] }), { clock: () => now })
+    await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r))
+    base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     const gw = mkGateway({ tfs: ['M15'], symbolMap: { XAUUSD: 'GOLD' } })
     await gw.handlePing(ea())
     await hook(SELL) // M3 → bị lọc

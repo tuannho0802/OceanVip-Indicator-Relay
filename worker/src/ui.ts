@@ -48,7 +48,8 @@ label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mute
 #toast.bad{background:var(--bad);color:#fff}
 table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:13px}th{color:var(--muted);font-weight:500}
 .pp{margin-top:8px;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:12px}
-.pp-note{font-size:12px;color:var(--muted);line-height:1.5}.pp-warn{font-size:12px;color:var(--warn-t);margin-top:4px}
+.pp-note{font-size:12px;color:var(--muted);line-height:1.5}
+.tfp{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.tfp button{padding:3px 11px;border-radius:999px;font:12px ui-monospace,monospace}.tfp button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}.pp-warn{font-size:12px;color:var(--warn-t);margin-top:4px}
 .pg{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:var(--panel)}
 .pg>summary{cursor:pointer;padding:10px 12px;font-weight:600;color:var(--accent);list-style:none;display:flex;gap:8px;align-items:center;user-select:none}
 .pg>summary::-webkit-details-marker{display:none}
@@ -562,11 +563,12 @@ const CLIENT_JS = String.raw`
       a.applied ? null : h('span', { class: 'badge warn', text: 'Đang chờ VPS áp dụng' }),
       eaParamsBadge(a.params),
       eaSymbolsBadge(a.symbols),
+      eaTfsBadge(a.tfs),
       a.daily_stop ? h('span', { class: 'badge bad', title: 'Lỗ trong ngày đã chạm giới hạn: EA ngừng vào lệnh mới tới hết ngày (giờ sàn)', text: 'NGỪNG: LỖ NGÀY' }) : null,
       h('span', { class: 'grow' }),
       h('button', { 'data-act': 'eaParams', 'data-server': s.id, 'data-login': a.login, text: open ? 'Đóng input' : 'Tuỳ chỉnh input' }),
       h('button', { class: a.enabled ? 'dng' : 'pri', 'data-act': 'eaToggle', 'data-server': s.id, 'data-login': a.login, 'data-v': a.enabled ? '0' : '1', disabled: s.locked ? true : null, text: a.enabled ? 'Tắt' : 'Bật' }))
-    return h('div', null, row, open ? eaSymbolsBox(s, S.pp.d) : null, open ? eaParamsPanel(s, S.pp.d) : null)
+    return h('div', null, row, open ? eaSymbolsBox(s, S.pp.d) : null, open ? eaTfsBox(s, S.pp.d) : null, open ? eaParamsPanel(s, S.pp.d) : null)
   }
   /** Lọc symbol của tài khoản: chỉ hiện khi đang lọc (ALL thì không cần nhắc). */
   function eaSymbolsBadge(y) {
@@ -584,6 +586,36 @@ const CLIENT_JS = String.raw`
         y.worker !== null ? h('button', { type: 'button', 'data-act': 'eaSymbolsClear', disabled: s.locked ? true : null, text: 'Bỏ đặt (theo VPS)' }) : null),
       h('div', { class: 'pp-note', text: 'Ví dụ XAUUSD,USDJPY: chỉ 2 symbol này được giao cho EA, symbol khác (EURUSD...) bị bỏ qua và ghi skipped_symbol. ALL = nhận mọi symbol. Không phân biệt hoa/thường; gõ tên TradingView hay tên ở sàn (sau khi đổi tên) đều được. Để trống và Lưu = bỏ đặt trên Worker, VPS dùng bộ lọc của bản cài.' }),
       h('div', { class: 'muted', style: 'margin-top:4px', text: 'Đang áp dụng: ' + y.effective + (y.source === 'worker' ? ' (đặt trên Worker)' : y.source === 'vps' ? ' (đặt trong bản cài trên VPS)' : ' (mặc định)') + (y.vps !== null && y.source === 'worker' ? ' · bản cài trên VPS đặt ' + y.vps + ' nhưng Worker thắng' : '') }))
+  }
+  /** Lọc khung thời gian của tài khoản (0.2.3): chỉ hiện khi đang lọc (ALL = nhận mọi khung, mặc định). */
+  function eaTfsBadge(y) {
+    if (!y || y.effective === 'ALL') return null
+    return h('span', { class: 'badge', title: y.source === 'worker' ? 'Đặt trên Worker' : 'Đặt trong bản cài trên VPS', text: 'Khung: ' + y.effective + (y.source === 'vps' ? ' (VPS)' : '') })
+  }
+  var TF_PICKS = ['ALL', 'M1', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+  /** Danh sách khung đang gõ trong ô (viết hoa, bỏ trùng); [] = ALL hoặc trống. */
+  function tfTokens(v) {
+    var out = []
+    String(v || '').toUpperCase().split(/[,;\s]+/).forEach(function (x) { if (x && x !== 'ALL' && x !== '*' && out.indexOf(x) < 0) out.push(x) })
+    return out
+  }
+  /** Ô lọc khung nhận tín hiệu của một tài khoản: bấm chip để chọn nhanh, hoặc gõ. Worker đặt thì thắng bản cài trên VPS; để trống = theo bản cài. */
+  function eaTfsBox(s, d) {
+    var y = d.tfs || { worker: null, vps: null, effective: 'ALL', source: 'all' }
+    var cur = y.worker === null ? '' : y.worker
+    var on = tfTokens(cur)
+    return h('form', { class: 'pp', 'data-form': 'eaTfsSave', 'data-server': s.id, 'data-login': d.login },
+      h('label', { class: 'lb', for: 'pp_tfs', text: 'Chỉ nhận tín hiệu ở các khung thời gian' }),
+      h('div', { class: 'tfp', 'data-role': 'tfPicks' }, TF_PICKS.map(function (t) {
+        var act = t === 'ALL' ? cur.trim().toUpperCase() === 'ALL' : on.indexOf(t) >= 0
+        return h('button', { type: 'button', class: act ? 'on' : null, 'data-act': 'eaTfPick', 'data-v': t, 'aria-pressed': act ? 'true' : 'false', disabled: s.locked ? true : null, text: t === 'ALL' ? 'ALL (mọi khung)' : t })
+      })),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        h('input', { id: 'pp_tfs', name: 'tfs', class: 'mono', autocomplete: 'off', spellcheck: 'false', style: 'flex:1 1 220px', value: cur, placeholder: y.vps !== null ? 'theo bản cài trên VPS: ' + y.vps : 'ALL (mọi khung có trong tín hiệu)' }),
+        h('button', { class: 'pri', type: 'submit', disabled: s.locked ? true : null, text: 'Lưu' }),
+        y.worker !== null ? h('button', { type: 'button', 'data-act': 'eaTfsClear', disabled: s.locked ? true : null, text: 'Bỏ đặt (theo VPS)' }) : null),
+      h('div', { class: 'pp-note', text: 'Ví dụ M3: tài khoản này chỉ nhận tín hiệu khung M3, khung khác (M15, H1...) bị bỏ qua và ghi skipped_tf. M3,M15 = nhận hai khung. ALL = nhận mọi khung indicator gửi (mặc định). Ghi M3 hay 3 (kiểu TradingView) đều được. Áp cho cả tín hiệu vào lệnh lẫn cập nhật SL/TP, không cần đổi EA. Để trống và Lưu = bỏ đặt trên Worker, VPS dùng bộ lọc của bản cài.' }),
+      h('div', { class: 'muted', style: 'margin-top:4px', text: 'Đang áp dụng: ' + (y.effective === 'ALL' ? 'mọi khung' : y.effective) + (y.source === 'worker' ? ' (đặt trên Worker)' : y.source === 'vps' ? ' (đặt trong bản cài trên VPS)' : ' (mặc định)') + (y.vps !== null && y.source === 'worker' ? ' · bản cài trên VPS đặt ' + y.vps + ' nhưng Worker thắng' : '') }))
   }
   /** Form tuỳ chỉnh input EA của một tài khoản: nhóm gập được, mỗi input một dòng (nhãn trái, ô nhập phải). Chỉ ô bạn đã chạm vào mới được gửi đi. */
   function eaParamsPanel(s, d) {
@@ -1016,8 +1048,44 @@ const CLIENT_JS = String.raw`
       api('GET', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params').then(function (d) { if (S.pp) { S.pp.d = d; loadEa().then(render).catch(fail) } }).catch(fail)
     })
   }
+  /** Gửi bộ lọc khung của tài khoản đang mở (null = bỏ đặt trên Worker). VPS áp ngay khi nhận, không cần EA. */
+  function sendTfs(tfs) {
+    if (!S.pp) return
+    var pp = S.pp
+    call('PUT', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params', { tfs: tfs }).then(function (r) {
+      if (!r) return
+      if (!r.changed) toast('Bộ lọc khung không đổi')
+      else if (r.vps_applied) toast('Đã lưu. VPS đã nhận, đang lọc khung theo: ' + (r.tfs && r.tfs.effective === 'ALL' ? 'mọi khung' : (r.tfs ? r.tfs.effective : '')))
+      else toast('Đã lưu. VPS chưa nhận ngay (' + (r.push_error || 'chưa rõ lý do') + '): sẽ tự áp dụng khi VPS liên lạc lại với Worker.', true)
+      api('GET', '/api/ea/' + pp.server + '/accounts/' + pp.login + '/params').then(function (d) { if (S.pp) { S.pp.d = d; loadEa().then(render).catch(fail) } }).catch(fail)
+    })
+  }
   var acts = {
     eaSymbolsClear: function () { sendSymbols(null) },
+    eaTfsClear: function () { sendTfs(null) },
+    /** Chip chọn nhanh khung: bật/tắt một khung trong ô (chưa gửi, bấm Lưu mới gửi). ALL thay cả ô. */
+    eaTfPick: function (t) {
+      var f = t.closest ? t.closest('form') : null
+      var inp = f ? f.querySelector('input[name="tfs"]') : null
+      if (!inp) return
+      var v = t.getAttribute('data-v')
+      var cur = tfTokens(inp.value)
+      if (v === 'ALL') cur = inp.value.trim().toUpperCase() === 'ALL' ? [] : null
+      else {
+        var i = cur.indexOf(v)
+        if (i >= 0) cur.splice(i, 1)
+        else cur.push(v)
+      }
+      inp.value = cur === null ? 'ALL' : cur.join(',')
+      var on = tfTokens(inp.value)
+      var all = inp.value.trim().toUpperCase() === 'ALL'
+      Array.prototype.forEach.call(f.querySelectorAll('[data-act="eaTfPick"]'), function (b) {
+        var x = b.getAttribute('data-v')
+        var act = x === 'ALL' ? all : on.indexOf(x) >= 0
+        b.classList.toggle('on', act)
+        b.setAttribute('aria-pressed', act ? 'true' : 'false')
+      })
+    },
     tab: function (t) {
       S.tab = t.getAttribute('data-v')
       S.secret = null
@@ -1171,6 +1239,10 @@ const CLIENT_JS = String.raw`
     }
   }
   var forms = {
+    eaTfsSave: function (f) {
+      var v = (f.querySelector('input[name="tfs"]') || { value: '' }).value.trim()
+      sendTfs(v === '' ? null : v)
+    },
     eaSymbolsSave: function (f) {
       var v = (f.querySelector('input[name="symbols"]') || { value: '' }).value.trim()
       sendSymbols(v === '' ? null : v)

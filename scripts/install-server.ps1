@@ -2,12 +2,12 @@
 # Cài MỘT LẦN cho người dùng cuối: Server + Gateway + EA. Không cần nhập gì lúc cài: xong mở trang Cài đặt trong trình duyệt
 # (http://127.0.0.1:<cổng>/#setup) dán mã kết nối do chủ Worker gửi; sau này vào lại đó để đổi, không cần cài lại.
 # -ConnectCode / -Accounts chỉ để cài tự động (không bắt buộc).
-# Dùng: .\install-server.ps1 [-ConnectCode ocean1.xxxx] [-Accounts 900001,900002] [-Port 8090] [-InstallDir ...] [-NoGateway] [-SymbolMap XAUUSD=XAUUSDm] [-Tfs M3,M5,M15,H1] [-GatewayPort 47860]
+# Dùng: .\install-server.ps1 [-ConnectCode ocean1.xxxx] [-Accounts 900001,900002] [-Port 8090] [-InstallDir ...] [-NoGateway] [-SymbolMap XAUUSD=XAUUSDm] [-Tfs M3,M15 (trống = mọi khung)] [-GatewayPort 47860]
 # -GatewayPort: cổng cục bộ cho EA (mặc định 47860, không phải 47800 để khỏi đụng Gateway khác cùng VPS). Đổi sau này ở trang Cài đặt.
 param(
   [string]$InstallDir = "$env:ProgramFiles\OceanRelay", [int]$Port = 8090,
   [string]$ConnectCode = '', [string]$Accounts = '', [string]$WebhookKey = '',
-  [switch]$NoGateway, [string]$SymbolMap = '', [string]$Tfs = 'M3,M5,M15,H1', [int]$GatewayPort = 0
+  [switch]$NoGateway, [string]$SymbolMap = '', [string]$Tfs = '', [int]$GatewayPort = 0
 )
 $ErrorActionPreference = 'Stop'
 # Kiểm quyền theo SID (S-1-5-18 = SYSTEM, S-1-5-32-544 = nhóm Administrators đã nâng quyền), không theo tên tài khoản: đúng cả khi admin

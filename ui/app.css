@@ -34,7 +34,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted
 @media(max-width:520px){.card{padding:12px;border-radius:12px}}
 .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .badge{padding:2px 9px;border-radius:7px;font-weight:700;font-size:12px;color:#04141c;letter-spacing:.02em}
-.badge.buy{background:var(--buy);color:#fff}.badge.sell{background:var(--sell);color:#fff}.badge.upd{background:var(--warn);color:#fff}.badge.unk{background:var(--muted);color:#fff}
+.badge.buy{background:var(--buy);color:#fff}.badge.sell{background:var(--sell);color:#fff}.badge.upd{background:var(--warn);color:#fff}.badge.unk{background:var(--muted);color:#fff}.badge.dup{background:var(--muted);color:#fff;text-decoration:line-through}.sig.dup{opacity:.62}
 .sym{font-weight:700;font-size:16px}.tf{color:var(--muted)}.time{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
 .lv{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:10px}
 .lv div{background:var(--soft);border:1px solid transparent;border-radius:9px;padding:6px 8px;min-width:0}
@@ -107,6 +107,7 @@ main#setupView{display:block;padding-top:14px}
 .setup input:focus-visible,.btn:focus-visible,summary:focus-visible,.setup-nav a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .setup label{display:block;margin:12px 0 6px;font-weight:600}
 .setup input[type=checkbox],.setup input[type=radio]{accent-color:var(--accent);width:16px;height:16px;margin:0}
+.setup label.sw-row{display:flex;align-items:center;gap:8px;margin-top:16px}.setup .dd-row{display:flex;gap:12px;flex-wrap:wrap}.setup .dd-row>span{flex:1 1 160px;min-width:0}
 .hint{color:var(--muted);font-size:12px;margin:6px 0 0}
 details.card>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
 details.card>summary::-webkit-details-marker,details.fold>summary::-webkit-details-marker,.setup-det>summary::-webkit-details-marker,.tg-ph>summary::-webkit-details-marker,details.mt4>summary::-webkit-details-marker{display:none}
@@ -167,3 +168,13 @@ details.fold>summary.fold-sum:focus-visible{outline:2px solid var(--accent);outl
 .card.sig{border-left:3px solid var(--line2);transition:border-color .2s,box-shadow .2s,transform .2s var(--ease)}
 .card.sig-buy{border-left-color:var(--buy)}.card.sig-sell{border-left-color:var(--sell)}
 @media(hover:hover){.card.sig:hover,.card.term:hover{box-shadow:0 2px 4px rgba(0,0,0,.08),0 12px 28px rgba(0,0,0,.12)}}
+/* Chuyển cổng 80 cho MT4 (mt4port.js, bản 0.2.3) */
+.mt4-auto{margin:10px 0 14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.mt4-verdict{margin:4px 0 8px;font-weight:600}.mt4-verdict:empty{display:none}
+.mt4-verdict.ok{color:var(--buy)}.mt4-verdict.bad{color:var(--sell)}.mt4-verdict.warn{color:var(--warn)}
+.mt4-verdict small{display:block;font-weight:400;color:var(--muted);margin-top:2px}
+.mt4-auto .actions{margin-top:8px;flex-wrap:wrap}
+.mt4-auto-sw{display:inline-flex;margin-top:10px}
+.mt4-todo{margin-top:10px;font-size:13px}.mt4-todo .steps{margin:6px 0 0}
+details.mt4-raw{margin-top:10px}details.mt4-raw>summary{cursor:pointer;font-size:12px;color:var(--muted)}
+.checks li.skip{color:var(--muted)}.checks li.skip::before{content:"–";color:var(--muted)}

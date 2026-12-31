@@ -3,6 +3,7 @@ import { PARAM_KEYS, REMOTE_PARAMS, parseValuesJson, sanitizePatch } from '../..
 import { DAILY_STOP_KEY } from '../../src/shared/risk'
 import { LOGIN_RE, MAX_ACCOUNTS, sanitizeAccountReports } from '../../src/shared/switch'
 import { type SymbolList, formatSymbolList, parseSymbolList, parseSymbolsJson } from '../../src/shared/symbols'
+import { type TfList, formatTfList, parseTfList, parseTfsJson } from '../../src/shared/tfs'
 import { pushParams, pushSwitch } from './deliver'
 import type { Env } from './handler'
 import { json } from './http'
@@ -65,11 +66,11 @@ async function overview(env: Env, actor: Actor, now: number): Promise<Response> 
     users = (await env.DB.prepare("SELECT id, username FROM users WHERE role = 'user' ORDER BY username").all<{ id: number; username: string }>()).results
   }
 
-  type PRow = { server: string; login: string; rev: number; applied_rev: number; ea_rev: number; vals: string; symbols: string | null; vps_symbols: string | null; dstop: number }
+  type PRow = { server: string; login: string; rev: number; applied_rev: number; ea_rev: number; vals: string; symbols: string | null; vps_symbols: string | null; tfs: string | null; vps_tfs: string | null; dstop: number }
   const prm = new Map<string, PRow>()
   // dstop: EA báo đang ngừng vào lệnh vì lỗ trong ngày (cờ DailyStop trong setup, xem src/shared/risk.ts). instr thay cho json_extract cho nhẹ.
   const DS = `'%"${DAILY_STOP_KEY}":"1"%'`
-  for (const r of (await env.DB.prepare(`SELECT server, login, rev, applied_rev, ea_rev, vals, symbols, vps_symbols, (setup LIKE ${DS}) AS dstop FROM account_params WHERE rev > 0 OR symbols IS NOT NULL OR vps_symbols IS NOT NULL OR setup LIKE ${DS} LIMIT 2000`).all<PRow>()).results) prm.set(`${r.server}/${r.login}`, r)
+  for (const r of (await env.DB.prepare(`SELECT server, login, rev, applied_rev, ea_rev, vals, symbols, vps_symbols, tfs, vps_tfs, (setup LIKE ${DS}) AS dstop FROM account_params WHERE rev > 0 OR symbols IS NOT NULL OR vps_symbols IS NOT NULL OR tfs IS NOT NULL OR vps_tfs IS NOT NULL OR setup LIKE ${DS} LIMIT 2000`).all<PRow>()).results) prm.set(`${r.server}/${r.login}`, r)
 
   const out = servers.map((s) => {
     const mine = s.owner === actor.id
@@ -90,6 +91,8 @@ async function overview(env: Env, actor: Actor, now: number): Promise<Response> 
             params: pr && pr.rev > 0 ? { overrides: Object.keys(parseValuesJson(pr.vals)).length, vps_applied: pr.applied_rev >= pr.rev, ea_applied: pr.ea_rev >= pr.rev } : null,
             // Lọc symbol đang có hiệu lực: Worker đặt thì theo Worker, không thì theo bản cài trên VPS, không ai đặt = ALL.
             symbols: symbolsView(pr?.symbols, pr?.vps_symbols),
+            // 0.2.3: lọc khung thời gian đang có hiệu lực, cùng thứ tự ưu tiên (Worker > bản cài > ALL).
+            tfs: tfsView(pr?.tfs, pr?.vps_tfs),
             daily_stop: pr?.dstop === 1,
           }
         }),
@@ -135,7 +138,7 @@ async function setSwitch(env: Env, actor: Actor, serverId: string, login: string
   return json(200, { ok: true, login, enabled: enabled === 1, rev, applied, push_error: pushError })
 }
 
-type ParamsRow = { vals: string; rev: number; applied_rev: number; ea_rev: number; setup: string; changed: number; symbols: string | null; vps_symbols: string | null }
+type ParamsRow = { vals: string; rev: number; applied_rev: number; ea_rev: number; setup: string; changed: number; symbols: string | null; vps_symbols: string | null; tfs: string | null; vps_tfs: string | null }
 
 /** Lọc symbol cho giao diện: bản Worker đặt (null = chưa đặt), bản cài trên VPS báo (null = không đặt), và bản đang có hiệu lực. */
 function symbolsView(worker: string | null | undefined, vps: string | null | undefined): { worker: string | null; vps: string | null; effective: string; source: 'worker' | 'vps' | 'all' } {
@@ -143,6 +146,13 @@ function symbolsView(worker: string | null | undefined, vps: string | null | und
   const v = parseSymbolsJson(vps)
   const eff: SymbolList = w ?? v ?? []
   return { worker: w ? formatSymbolList(w) : null, vps: v ? formatSymbolList(v) : null, effective: formatSymbolList(eff), source: w ? 'worker' : v ? 'vps' : 'all' }
+}
+/** Lọc khung thời gian cho giao diện (0.2.3), cùng dạng với symbolsView. */
+function tfsView(worker: string | null | undefined, vps: string | null | undefined): { worker: string | null; vps: string | null; effective: string; source: 'worker' | 'vps' | 'all' } {
+  const w = parseTfsJson(worker)
+  const v = parseTfsJson(vps)
+  const eff: TfList = w ?? v ?? []
+  return { worker: w ? formatTfList(w) : null, vps: v ? formatTfList(v) : null, effective: formatTfList(eff), source: w ? 'worker' : v ? 'vps' : 'all' }
 }
 type SrvRow = { id: string; owner: number | null; locked: number; owner_locked: number | null }
 
@@ -160,6 +170,7 @@ const paramsBody = (r: ParamsRow | null, now: number) => ({
   ea_applied: (r?.ea_rev ?? 0) >= (r?.rev ?? 0),
   changed_ago: !r || r.changed === 0 ? null : Math.max(0, now - r.changed),
   symbols: symbolsView(r?.symbols, r?.vps_symbols),
+  tfs: tfsView(r?.tfs, r?.vps_tfs),
   // Giá trị Admin/chủ đặt (ghi đè) và input hiện tại EA báo lên (rỗng nếu EA đời cũ chưa báo hoặc chưa chạy lần nào).
   overrides: parseValuesJson(r?.vals),
   current: ((): Record<string, string> => {
@@ -184,13 +195,14 @@ const paramsBody = (r: ParamsRow | null, now: number) => ({
 async function getParams(env: Env, actor: Actor, serverId: string, login: string, now: number): Promise<Response> {
   const f = await accountFor(env, actor, serverId, login)
   if (f instanceof Response) return f
-  const r = await env.DB.prepare('SELECT vals, rev, applied_rev, ea_rev, setup, changed, symbols, vps_symbols FROM account_params WHERE server = ? AND login = ?').bind(serverId, login).first<ParamsRow>()
+  const r = await env.DB.prepare('SELECT vals, rev, applied_rev, ea_rev, setup, changed, symbols, vps_symbols, tfs, vps_tfs FROM account_params WHERE server = ? AND login = ?').bind(serverId, login).first<ParamsRow>()
   return json(200, { login, spec: REMOTE_PARAMS, ...paramsBody(r, now) })
 }
 
 /**
  * Đổi một phần bộ input: `values` = { khóa: giá trị } để đặt, { khóa: null } để bỏ ghi đè. Sai một khóa/giá trị là từ chối cả bản vá.
  * `symbols` (tùy chọn) = lọc symbol của tài khoản: "XAUUSD,USDJPY" | ["XAUUSD"] | "ALL" (nhận tất cả) | null (Worker bỏ đặt, VPS theo bản cài).
+ * `tfs` (tùy chọn, 0.2.3) = lọc khung thời gian của tài khoản: "M3,M15" | ["M3"] | "ALL" (mọi khung) | null (Worker bỏ đặt, VPS theo bản cài).
  * Đổi thật sự thì `rev + 1` rồi đẩy ngay xuống VPS; hụt thì VPS nhận ở lần kéo kế tiếp.
  */
 async function setParams(env: Env, actor: Actor, serverId: string, login: string, body: Record<string, unknown>, deps: Deps): Promise<Response> {
@@ -199,7 +211,8 @@ async function setParams(env: Env, actor: Actor, serverId: string, login: string
   const { s } = f
   if (s.locked === 1 || s.owner_locked === 1) return err(403, 'server_locked', 'VPS hoặc tài khoản chủ VPS đang bị Admin khóa')
   const hasSym = 'symbols' in body
-  if (body.values === undefined && !hasSym) return err(400, 'bad_params', 'Không có thay đổi nào')
+  const hasTfs = 'tfs' in body
+  if (body.values === undefined && !hasSym && !hasTfs) return err(400, 'bad_params', 'Không có thay đổi nào')
   const patch = body.values === undefined ? ({ ok: true, set: {}, unset: [] } as const) : sanitizePatch(body.values)
   if (!patch.ok) return err(400, 'bad_params', patch.error)
   let symJson: string | null | undefined
@@ -211,23 +224,34 @@ async function setParams(env: Env, actor: Actor, serverId: string, login: string
       symJson = JSON.stringify(l.value)
     }
   }
+  let tfJson: string | null | undefined
+  if (hasTfs) {
+    if (body.tfs === null) tfJson = null
+    else {
+      const l = parseTfList(body.tfs)
+      if (!l.ok) return err(400, 'bad_tfs', l.error)
+      tfJson = JSON.stringify(l.value)
+    }
+  }
 
   const { now } = deps
-  const cur = await env.DB.prepare('SELECT vals, rev, applied_rev, ea_rev, setup, changed, symbols, vps_symbols FROM account_params WHERE server = ? AND login = ?').bind(serverId, login).first<ParamsRow>()
+  const cur = await env.DB.prepare('SELECT vals, rev, applied_rev, ea_rev, setup, changed, symbols, vps_symbols, tfs, vps_tfs FROM account_params WHERE server = ? AND login = ?').bind(serverId, login).first<ParamsRow>()
   const next = { ...parseValuesJson(cur?.vals), ...patch.set }
   for (const k of patch.unset) delete next[k]
   const nextJson = JSON.stringify(next)
   const curSym = cur?.symbols ?? null
   const nextSym = symJson === undefined ? curSym : symJson
-  const same = nextJson === JSON.stringify(parseValuesJson(cur?.vals)) && nextSym === curSym
+  const curTf = cur?.tfs ?? null
+  const nextTf = tfJson === undefined ? curTf : tfJson
+  const same = nextJson === JSON.stringify(parseValuesJson(cur?.vals)) && nextSym === curSym && nextTf === curTf
 
   let rev = cur?.rev ?? 0
   if (!same) {
     const r = await env.DB.prepare(
-      'INSERT INTO account_params (server, login, vals, rev, changed, changed_by, symbols) VALUES (?, ?, ?, 1, ?, ?, ?) ' +
-        'ON CONFLICT(server, login) DO UPDATE SET vals = excluded.vals, rev = account_params.rev + 1, changed = excluded.changed, changed_by = excluded.changed_by, symbols = excluded.symbols RETURNING rev',
+      'INSERT INTO account_params (server, login, vals, rev, changed, changed_by, symbols, tfs) VALUES (?, ?, ?, 1, ?, ?, ?, ?) ' +
+        'ON CONFLICT(server, login) DO UPDATE SET vals = excluded.vals, rev = account_params.rev + 1, changed = excluded.changed, changed_by = excluded.changed_by, symbols = excluded.symbols, tfs = excluded.tfs RETURNING rev',
     )
-      .bind(serverId, login, nextJson, now, actor.id, nextSym)
+      .bind(serverId, login, nextJson, now, actor.id, nextSym, nextTf)
       .first<{ rev: number }>()
     if (!r) return err(500, 'store_failed', 'Không lưu được input, thử lại')
     rev = r.rev
@@ -237,13 +261,15 @@ async function setParams(env: Env, actor: Actor, serverId: string, login: string
   if (!vpsApplied && rev > 0) {
     // `symbols` chỉ gửi khi Worker đang đặt; vắng = Worker không đặt (VPS theo bản cài), nên VPS đời cũ/test cũ không thấy khác.
     const sym = parseSymbolsJson(nextSym)
-    const p = await pushParams(env, serverId, { login, rev, values: next, at: now, ...(sym !== null ? { symbols: sym } : {}) }, now, deps.fetchFn)
+    // `tfs` cũng vậy (0.2.3): vắng = Worker không đặt. VPS đời cũ không biết khóa này thì bỏ qua (không lọc khung theo tài khoản).
+    const tf = parseTfsJson(nextTf)
+    const p = await pushParams(env, serverId, { login, rev, values: next, at: now, ...(sym !== null ? { symbols: sym } : {}), ...(tf !== null ? { tfs: tf } : {}) }, now, deps.fetchFn)
     if (p.ok) {
       vpsApplied = true
       await env.DB.prepare('UPDATE account_params SET applied_rev = MAX(applied_rev, ?) WHERE server = ? AND login = ?').bind(rev, serverId, login).run()
     } else pushError = p.error
   }
-  return json(200, { ok: true, login, rev, changed: !same, vps_applied: vpsApplied, ea_applied: (cur?.ea_rev ?? 0) >= rev && rev > 0, overrides: next, symbols: symbolsView(nextSym, cur?.vps_symbols), push_error: pushError })
+  return json(200, { ok: true, login, rev, changed: !same, vps_applied: vpsApplied, ea_applied: (cur?.ea_rev ?? 0) >= rev && rev > 0, overrides: next, symbols: symbolsView(nextSym, cur?.vps_symbols), tfs: tfsView(nextTf, cur?.vps_tfs), push_error: pushError })
 }
 
 /** Admin cấp VPS + chọn các tài khoản MT cho một User (thay toàn bộ danh sách tài khoản của người đó trên VPS này). */
@@ -343,28 +369,30 @@ export async function reportAccounts(env: Env, server: string, raw: unknown, now
   }
   // Trạng thái input EA từ xa (VPS đời mới): VPS giữ bộ ghi đè rev nào, EA đã áp rev nào, và input hiện tại của EA.
   for (const a of list) {
-    if (a.params_rev === undefined && a.setup === undefined && a.vps_symbols === undefined) continue
+    if (a.params_rev === undefined && a.setup === undefined && a.vps_symbols === undefined && a.vps_tfs === undefined) continue
     // VPS báo rev CAO hơn Worker (Worker mất dữ liệu) thì nhận rev đó để lần đổi kế tiếp không đụng rev cũ (bộ giá trị thì không khôi phục được).
     await env.DB.prepare(
-      "INSERT INTO account_params (server, login, vals, rev, applied_rev, ea_rev, setup, vps_symbols) VALUES (?, ?, '{}', ?, ?, ?, ?, ?) " +
+      "INSERT INTO account_params (server, login, vals, rev, applied_rev, ea_rev, setup, vps_symbols, vps_tfs) VALUES (?, ?, '{}', ?, ?, ?, ?, ?, ?) " +
         'ON CONFLICT(server, login) DO UPDATE SET applied_rev = excluded.applied_rev, ea_rev = excluded.ea_rev, ' +
         "rev = MAX(account_params.rev, excluded.rev), setup = CASE WHEN excluded.setup = '{}' THEN account_params.setup ELSE excluded.setup END, " +
         // Lọc symbol của bản cài: VPS báo mỗi lần (vắng = bản cài không đặt) nên ghi thẳng.
-        'vps_symbols = excluded.vps_symbols',
+        // Lọc khung của bản cài (0.2.3): như trên. VPS đời cũ không báo `vps_tfs` thì ghi NULL (= bản cài không lọc khung theo tài khoản, đúng thật).
+        'vps_symbols = excluded.vps_symbols, vps_tfs = excluded.vps_tfs',
     )
-      .bind(server, a.login, a.params_rev ?? 0, a.params_rev ?? 0, a.ea_rev ?? 0, JSON.stringify(a.setup ?? {}), a.vps_symbols ? JSON.stringify(a.vps_symbols) : null)
+      .bind(server, a.login, a.params_rev ?? 0, a.params_rev ?? 0, a.ea_rev ?? 0, JSON.stringify(a.setup ?? {}), a.vps_symbols ? JSON.stringify(a.vps_symbols) : null, a.vps_tfs ? JSON.stringify(a.vps_tfs) : null)
       .run()
   }
   return json(200, { ok: true, accepted: list.length })
 }
 
 /** Bộ input EA mà VPS này chưa xác nhận đã giữ (kèm trong `/api/pull`). */
-export async function pendingParams(env: Env, server: string): Promise<{ login: string; rev: number; values: Record<string, number>; at: number; symbols?: SymbolList }[]> {
+export async function pendingParams(env: Env, server: string): Promise<{ login: string; rev: number; values: Record<string, number>; at: number; symbols?: SymbolList; tfs?: TfList }[]> {
   if (server === '') return []
-  const rows = (await env.DB.prepare('SELECT login, vals, rev, changed, symbols FROM account_params WHERE server = ? AND rev > applied_rev ORDER BY login LIMIT ?').bind(server, MAX_ACCOUNTS).all<{ login: string; vals: string; rev: number; changed: number; symbols: string | null }>()).results
+  const rows = (await env.DB.prepare('SELECT login, vals, rev, changed, symbols, tfs FROM account_params WHERE server = ? AND rev > applied_rev ORDER BY login LIMIT ?').bind(server, MAX_ACCOUNTS).all<{ login: string; vals: string; rev: number; changed: number; symbols: string | null; tfs: string | null }>()).results
   return rows.map((r) => {
     const symbols = parseSymbolsJson(r.symbols)
-    return { login: r.login, rev: r.rev, values: parseValuesJson(r.vals), at: r.changed, ...(symbols !== null ? { symbols } : {}) }
+    const tfs = parseTfsJson(r.tfs)
+    return { login: r.login, rev: r.rev, values: parseValuesJson(r.vals), at: r.changed, ...(symbols !== null ? { symbols } : {}), ...(tfs !== null ? { tfs } : {}) }
   })
 }
 

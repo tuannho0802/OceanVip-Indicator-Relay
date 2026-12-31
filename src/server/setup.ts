@@ -1,10 +1,12 @@
 import { decodeConnectCode } from '../shared/connect'
 import { DEFAULT_GW_PORT } from '../shared/defaults'
 import { type SymbolList, formatSymbolFilterMap, formatSymbolList } from '../shared/symbols'
+import { type TfList, formatTfFilterMap, formatTfList } from '../shared/tfs'
 import { ConfigError, type ServerConfig, loadConfig } from './config'
 import type { Logger } from './log'
 import { DEFAULT_RETENTION_DAYS } from './retention'
 import type { WorkerCheck } from './runtime'
+import { DEDUP_DEFAULT, type DedupCfg } from '../shared/sig-dedup'
 import { VPS_SETTING_KEYS, type VpsSettings } from '../shared/vps-settings'
 import { type Settings, mergeSettings, normalizeSettings, readSettings, writeSettings } from './settings'
 
@@ -23,6 +25,10 @@ export type SetupView = {
   symbolFilter: string
   /** Tài khoản mà Worker đang đặt bộ lọc symbol (Worker thắng bản cài): { login: "XAUUSD,USDJPY" | "ALL" }. */
   remoteSymbols: Record<string, string>
+  /** 0.2.3: lọc khung theo tài khoản của bản cài, dạng chữ ("900001: M3" mỗi dòng); '' = nhận mọi khung. */
+  tfFilter: string
+  /** Tài khoản mà Worker đang đặt bộ lọc khung (Worker thắng bản cài): { login: "M3,M15" | "ALL" }. */
+  remoteTfs: Record<string, string>
   /** Cổng Gateway hiện hành (EA nối tới) và cổng mặc định, để trang Cài đặt ghi đúng địa chỉ cho Allow WebRequest. */
   gatewayPort: number
   defaultGatewayPort: number
@@ -33,6 +39,9 @@ export type SetupView = {
   chartMain: string
   chartCheck: string[]
   chartOff: string[]
+  /** 0.2.3: lọc tín hiệu trùng giá đang có hiệu lực, và mặc định. */
+  dedup: DedupCfg
+  defaultDedup: DedupCfg
   /** 'ui' = đặt trên giao diện; 'env' = từ server.env; 'none' = chưa cài đặt. */
   source: 'ui' | 'env' | 'none'
   mode: 'quick' | 'public' | 'none'
@@ -48,6 +57,8 @@ export type SetupDeps = {
   apply: () => Promise<WorkerCheck | null>
   /** Bộ lọc symbol Worker đang đặt theo tài khoản (để trang Cài đặt cho biết tài khoản nào đang do Worker quyết định). */
   remoteSymbols?: () => Record<string, SymbolList>
+  /** Bộ lọc khung Worker đang đặt theo tài khoản (0.2.3). */
+  remoteTfs?: () => Record<string, TfList>
 }
 
 /**
@@ -74,6 +85,8 @@ export class SetupController {
       tfs: cfg.tfs,
       symbolFilter: formatSymbolFilterMap(cfg.symbolFilter),
       remoteSymbols: Object.fromEntries(Object.entries(this.d.remoteSymbols?.() ?? {}).map(([k, v]) => [k, formatSymbolList(v)])),
+      tfFilter: formatTfFilterMap(cfg.tfFilter),
+      remoteTfs: Object.fromEntries(Object.entries(this.d.remoteTfs?.() ?? {}).map(([k, v]) => [k, formatTfList(v)])),
       gatewayPort: cfg.gatewayPort,
       defaultGatewayPort: DEFAULT_GW_PORT,
       retentionDays: cfg.retentionDays,
@@ -81,6 +94,8 @@ export class SetupController {
       chartMain: cfg.chartMain,
       chartCheck: [...cfg.chartCheck],
       chartOff: [...cfg.chartOff],
+      dedup: { ...cfg.dedup },
+      defaultDedup: { ...DEDUP_DEFAULT },
       source: Object.keys(s).length > 0 ? 'ui' : cfg.workerUrl ? 'env' : 'none',
       mode: cfg.publicUrl ? 'public' : cfg.quickTunnel ? 'quick' : 'none',
     }
@@ -136,7 +151,8 @@ export class SetupController {
     cfg.chartMain = next.chartMain
     cfg.chartCheck = next.chartCheck
     cfg.chartOff = next.chartOff
-    log.info(`đã nhận cài đặt chung từ Worker: tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs ? cfg.tfs.join(',') || 'tất cả' : 'mặc định'} giữTínHiệu=${cfg.retentionDays}ngày`)
+    cfg.dedup = next.dedup
+    log.info(`đã nhận cài đặt chung từ Worker: tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs && cfg.tfs.length > 0 ? cfg.tfs.join(',') : 'tất cả'} giữTínHiệu=${cfg.retentionDays}ngày lọcTrùng=${cfg.dedup.on ? `bật (lệch ${cfg.dedup.tol}, ${cfg.dedup.min} phút)` : 'tắt'}`)
     return true
   }
 
@@ -160,7 +176,7 @@ export class SetupController {
     // Những thứ không đổi lúc đang chạy (cổng, đường dẫn dữ liệu, khóa EA) giữ nguyên.
     const { port, host, dataDir, dbFile, logDir, logLevel, eaKey, uiDir, ...live } = next
     Object.assign(cfg, live)
-    log.info(`đã lưu cài đặt từ giao diện: worker=${cfg.workerUrl ? 'có' : 'không'} id=${cfg.serverId || '-'} tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs ? cfg.tfs.join(',') || 'tất cả' : 'mặc định'} cổngGateway=${cfg.gatewayPort} giữTínHiệu=${cfg.retentionDays}ngày`)
+    log.info(`đã lưu cài đặt từ giao diện: worker=${cfg.workerUrl ? 'có' : 'không'} id=${cfg.serverId || '-'} tàiKhoản=${cfg.accounts.length} symbolMap=${cfg.symbolMap ? Object.keys(cfg.symbolMap).length : 'mặc định'} tfs=${cfg.tfs && cfg.tfs.length > 0 ? cfg.tfs.join(',') : 'tất cả'} cổngGateway=${cfg.gatewayPort} giữTínHiệu=${cfg.retentionDays}ngày`)
     const worker = await this.d.apply()
     return { ok: true, view: this.view(), worker }
   }

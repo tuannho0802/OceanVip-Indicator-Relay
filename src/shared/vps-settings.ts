@@ -1,3 +1,4 @@
+import { type DedupCfg, type DedupSettings, normalizeDedup } from './sig-dedup'
 import { type Stamped, mergeStamped, restamp, sanitizeStamped } from './stamped'
 
 /**
@@ -9,9 +10,9 @@ import { type Stamped, mergeStamped, restamp, sanitizeStamped } from './stamped'
  */
 export const DEFAULT_RETENTION_DAYS = 7
 export const MAX_RETENTION_DAYS = 3650
-export const VPS_SETTING_KEYS = ['accounts', 'symbolMap', 'tfs', 'retentionDays', 'chartMain', 'chartCheck', 'chartOff'] as const
+export const VPS_SETTING_KEYS = ['accounts', 'symbolMap', 'tfs', 'retentionDays', 'chartMain', 'chartCheck', 'chartOff', 'dedupOn', 'dedupTol', 'dedupMin'] as const
 export type VpsSettingKey = (typeof VPS_SETTING_KEYS)[number]
-export type VpsSettings = {
+export type VpsSettings = DedupSettings & {
   accounts?: string[]
   symbolMap?: Record<string, string>
   tfs?: string[]
@@ -174,6 +175,11 @@ export function normalizeVpsSettings(input: Record<string, unknown>): { ok: true
       else value.chartOff = u
     }
   }
+  // 0.2.3: lọc tín hiệu trùng giá giữa các indicator (src/shared/sig-dedup.ts).
+  const dd = normalizeDedup(input)
+  if (!dd.ok) return dd
+  Object.assign(value, dd.value)
+  remove.push(...dd.remove)
   if ('retentionDays' in input) {
     const v = input.retentionDays
     if (v === null || (typeof v === 'string' && v.trim() === '')) remove.push('retentionDays')
@@ -193,15 +199,15 @@ export function normalizeVpsSettings(input: Record<string, unknown>): { ok: true
 
 export type VsPart = Stamped & {
   /** Giá trị VPS đang chạy thật (kể cả lấy từ server.env / mặc định), chỉ để Worker hiển thị. Luôn lấy theo VPS. */
-  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number; chartMain?: string; chartCheck?: string[]; chartOff?: string[]; upd?: VsUpdEff }
+  eff?: { accounts: string[]; symbolMap: Record<string, string> | null; tfs: string[] | null; retentionDays: number; defaultRetentionDays: number; chartMain?: string; chartCheck?: string[]; chartOff?: string[]; upd?: VsUpdEff; dedup?: DedupCfg }
 }
 /** Trạng thái cập nhật của VPS (chỉ để Worker hiển thị, bản 0.1.8). */
 export type VsUpdEff = { current: string; latest: string | null; newer: boolean; lastCheckAt: number | null; nextCheckAt: number | null; canInstall: boolean; reason: string; phase: string }
-const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays|chartMain|chartCheck|chartOff|updHours|updAuto)$/
+const VS_KEY_RE = /^(accounts|symbolMap|tfs|retentionDays|chartMain|chartCheck|chartOff|updHours|updAuto|dedupOn|dedupTol|dedupMin)$/
 
 /** Kiểm lại giá trị của từng khóa (dữ liệu từ bên kia): khóa hỏng bị bỏ. */
 export function sanitizeVsPart(input: unknown): VsPart | undefined {
-  const s = sanitizeStamped(input, VS_KEY_RE, 12, 64 * 1024)
+  const s = sanitizeStamped(input, VS_KEY_RE, 20, 64 * 1024)
   if (!s) return undefined
   const out: VsPart = { v: {}, at: {} }
   for (const k of Object.keys(s.v)) {
@@ -226,6 +232,11 @@ export function sanitizeVsPart(input: unknown): VsPart | undefined {
     if (Array.isArray(e.chartOff)) out.eff.chartOff = e.chartOff.filter((x): x is string => typeof x === 'string' && /^\d{3,12}$/.test(x)).slice(0, 50)
     if (Array.isArray(e.chartCheck)) out.eff.chartCheck = e.chartCheck.filter((x): x is string => typeof x === 'string' && /^\d{3,12}$/.test(x)).slice(0, 2)
     if (typeof e.chartMain === 'string' && /^(\d{3,12})?$/.test(e.chartMain)) out.eff.chartMain = e.chartMain
+    const dd = e.dedup
+    if (isObj(dd)) {
+      const r = normalizeDedup({ dedupOn: dd.on, dedupTol: dd.tol, dedupMin: dd.min })
+      if (r.ok && r.value.dedupOn !== undefined && r.value.dedupTol !== undefined && r.value.dedupMin !== undefined) out.eff.dedup = { on: r.value.dedupOn, tol: r.value.dedupTol, min: r.value.dedupMin }
+    }
     const u = e.upd
     if (isObj(u)) {
       const str = (x: unknown, max: number) => (typeof x === 'string' ? x.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max) : '')

@@ -4,6 +4,7 @@ import { DEFAULT_GW_PORT, MAX_PORT, MIN_GW_PORT, isGwPort } from '../shared/defa
 import { safeEqual, signSignal } from '../shared/hmac'
 import { parseCfgLine } from '../shared/makeup'
 import { validateParamsLine } from '../shared/params'
+import { tfAllowed } from '../shared/tfs'
 
 export type GatewayConfig = {
   port: number
@@ -433,7 +434,8 @@ export class Gateway {
         continue
       }
       const tf = (s.tf ?? '').toUpperCase()
-      if (this.tfs.length > 0 && !this.tfs.includes(tf)) {
+      // So khớp theo tên chuẩn hóa (0.2.3): ô khung chung ghi M3 thì tín hiệu khung "3" (kiểu {{interval}} TradingView) cũng khớp.
+      if (!tfAllowed(this.tfs, tf)) {
         skipped.push({ id: s.id, result: 'skipped_tf' })
         continue
       }

@@ -14,15 +14,19 @@ function latLine(l){if(!l)return null;const p=[];
 const ago=s=>s<60?s+'s':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':Math.floor(s/86400)+'d';
 function lv(label,val,cls){const d=el('div',cls);d.append(el('small','',label),el('span','',fmt(val)));return d}
 function signalCard(s,now){
-  const c=el('div','card sig'+(s.side==='buy'||s.side==='sell'?' sig-'+s.side:'')+(s.expired?' exp':''));c.dataset.fxKey='sig-'+s.id;const r=el('div','row');
+  const c=el('div','card sig'+(s.side==='buy'||s.side==='sell'?' sig-'+s.side:'')+(s.expired?' exp':'')+(s.kind==='dup'?' dup':''));c.dataset.fxKey='sig-'+s.id;const r=el('div','row');
   if(s.kind==='entry')r.append(el('span','badge '+s.side,s.side.toUpperCase()+' ENTRY'));
   else if(s.kind==='update')r.append(el('span','badge upd',(s.side||'').toUpperCase()+' · '+s.status));
+  // Lọc trùng giá (0.2.3): tín hiệu đến sau trùng giá tín hiệu đến trước, đã hủy (không EA, không Telegram/Zalo).
+  else if(s.kind==='dup')r.append(el('span','badge dup','TRÙNG · '+(s.side||'').toUpperCase()+(s.tp1!==null&&s.tp1!==undefined?' ENTRY':' · '+(s.status||'cập nhật'))));
   else r.append(el('span','badge unk','KHÔNG ĐỌC ĐƯỢC'));
   if(s.symbol)r.append(el('span','sym',s.symbol),el('span','tf',s.tf||''));
   if(s.src==='worker')r.append(el('span','src','qua Worker'));r.append(el('span','time','#'+s.id+' · '+ago(Math.max(0,now-s.received_at))+' trước'));c.append(r);
   if(s.kind==='entry'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP1 40%',s.tp1,'tp'),lv('TP2 80%',s.tp2,'tp'),lv('TP3 100%',s.tp3,'tp'));c.append(g);
     if(s.rr)c.append(el('div','del','R:R theo TP3 ≈ 1:'+String(Math.round(s.rr*100)/100)))}
   else if(s.kind==='update'){const g=el('div','lv');g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP',s.tp,'tp'));c.append(g)}
+  else if(s.kind==='dup'){const g=el('div','lv');if(s.tp1!==null&&s.tp1!==undefined)g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP1 40%',s.tp1,'tp'),lv('TP2 80%',s.tp2,'tp'),lv('TP3 100%',s.tp3,'tp'));else g.append(lv('Entry',s.entry),lv('SL',s.sl,'sl'),lv('TP',s.tp,'tp'));c.append(g);
+    c.append(el('div','del','Đã hủy: '+(s.note||'trùng giá với tín hiệu đến trước')+'. Không giao cho EA, không gửi Telegram/Zalo.'));return c}
   else{c.append(el('div','del','Lý do: '+(s.note||'')));c.append(el('div','raw',s.raw))}
   if(s.kind!=='unknown'){const L=latLine(s.lat);if(L)c.append(L)}
   if(s.kind!=='unknown'){const d=s.deliveries.length?'Terminal: '+s.deliveries.map(x=>x.tid+' → '+x.result).join(' · '):(s.expired?'Quá hạn, không giao cho EA':'Chưa terminal nào nhận');c.append(el('div','del',d))}

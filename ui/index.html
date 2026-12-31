@@ -85,20 +85,32 @@
 
     <details class="card" id="adv">
       <summary>Nâng cao (không bắt buộc)</summary>
-      <p class="hint">Tài khoản MT5 ở mục 2, ánh xạ symbol, khung giờ và số ngày tự xóa sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>): hai bên tự cập nhật cho nhau. Cổng Gateway và mã kết nối chỉ sửa ở đây.</p>
+      <p class="hint">Tài khoản MT5 ở mục 2, ánh xạ symbol, khung giờ chung và số ngày tự xóa sửa được cả ở trang Worker (tab <b>Cài đặt VPS</b>); lọc symbol và lọc khung theo từng tài khoản sửa được ở Worker (tab <b>Bật/tắt EA</b> &gt; <b>Tuỳ chỉnh input</b>): hai bên tự cập nhật cho nhau. Cổng Gateway và mã kết nối chỉ sửa ở đây.</p>
       <label for="fMap">Đổi tên symbol cho khớp sàn của bạn</label>
       <input id="fMap" type="text" autocomplete="off" spellcheck="false" placeholder="ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm">
       <p class="hint">Dạng TRADINGVIEW=SÀN, cách nhau bằng dấu phẩy. Để trống = giữ nguyên tên symbol.</p>
-      <label for="fTfs">Chỉ nhận tín hiệu ở các khung giờ</label>
-      <input id="fTfs" type="text" autocomplete="off" spellcheck="false" placeholder="mặc định của bộ cài (M3, M5, M15, H1)">
-      <p class="hint">Ví dụ M5,M15. Ghi ALL để nhận mọi khung giờ. Để trống = mặc định của bộ cài.</p>
+      <label for="fTfs">Khung giờ chung cho cả VPS</label>
+      <input id="fTfs" type="text" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)">
+      <p class="hint">Cổng ngoài cùng cho mọi tài khoản trên máy này. Ví dụ M3,M15: khung khác bị bỏ cho mọi tài khoản. Để trống hoặc ALL = nhận mọi khung. Muốn mỗi tài khoản một kiểu thì để trống ô này và dùng ô theo từng tài khoản ngay dưới.</p>
       <label for="fSyms">Chỉ nhận tín hiệu của các symbol (theo từng tài khoản)</label>
       <textarea id="fSyms" rows="3" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi symbol)&#10;ví dụ:&#10;900001: XAUUSD, USDJPY&#10;*: XAUUSD"></textarea>
       <p class="hint">Mỗi dòng một tài khoản: <code>SỐ_TÀI_KHOẢN: XAUUSD, USDJPY</code>. Tín hiệu symbol khác (ví dụ EURUSD) bị bỏ qua và ghi <b>skipped_symbol</b>. Dòng <code>*: ...</code> áp cho mọi tài khoản không có dòng riêng; <code>ALL</code> = nhận mọi symbol. Gõ tên TradingView (XAUUSD) hay tên ở sàn sau khi đổi tên (GOLD) đều được, không phân biệt hoa/thường. Để trống = nhận mọi symbol. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
       <p class="hint" id="symsRemote" hidden></p>
+      <label for="fTfsAcc">Chỉ nhận tín hiệu ở các khung (theo từng tài khoản)</label>
+      <textarea id="fTfsAcc" rows="3" autocomplete="off" spellcheck="false" placeholder="mặc định: ALL (mọi khung có trong tín hiệu)&#10;ví dụ:&#10;900001: M3&#10;900002: ALL&#10;*: M3, M15"></textarea>
+      <p class="hint">Mỗi dòng một tài khoản: <code>SỐ_TÀI_KHOẢN: M3</code> hoặc <code>SỐ_TÀI_KHOẢN: M3, M15, H1</code>. Tín hiệu khung khác bị bỏ qua và ghi <b>skipped_tf</b> (không giao lại, kể cả bù lệnh). Dòng <code>*: ...</code> áp cho mọi tài khoản không có dòng riêng; <code>ALL</code> = nhận mọi khung. Ghi M3 hay 3 (kiểu TradingView) đều được. Để trống = mọi tài khoản nhận mọi khung. Tài khoản nào đã được đặt trên Worker thì theo Worker.</p>
+      <p class="hint" id="tfsRemote" hidden></p>
       <label for="fRet">Tự xóa tín hiệu đã xong sau (ngày)</label>
       <input id="fRet" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 7">
       <p class="hint">Mỗi ngày một lần (lúc 03:00 giờ VPS) Server xóa tín hiệu cũ hơn số ngày này, giống Worker. Ghi 0 để không tự xóa. Tín hiệu còn hạn giao cho EA không bao giờ bị xóa. Muốn xóa ngay: dùng nút ở danh sách Tín hiệu (chỉ hiện khi mở từ chính VPS). Để trống = mặc định.</p>
+      <label class="sw-row" for="fDdOn"><input id="fDdOn" type="checkbox" checked> Lọc tín hiệu trùng giá giữa các indicator</label>
+      <div class="dd-row">
+        <span><label for="fDdTol">Entry lệch tối đa (giá)</label>
+        <input id="fDdTol" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="mặc định 0"></span>
+        <span><label for="fDdMin">Xét trong (phút)</label>
+        <input id="fDdMin" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 15"></span>
+      </div>
+      <p class="hint">Hai indicator (hoặc một indicator ở hai khung) bắn tín hiệu cùng symbol, cùng hướng, Entry trùng nhau trong khoảng thời gian này: chỉ tín hiệu <b>đến trước</b> được giao cho EA và gửi Telegram/Zalo. Tín hiệu đến sau và các tin TP/SL của nó bị hủy, vẫn hiện ở danh sách Tín hiệu với nhãn <b>TRÙNG</b>. Lệch 0 = Entry phải đúng bằng nhau; ví dụ XAUUSD lệch 0.5 = cách nhau tối đa 0.5 giá vẫn coi là trùng. Sửa được cả ở trang Worker (tab Cài đặt VPS).</p>
       <label for="fPort">Cổng Gateway (cổng EA trong MT5 kết nối tới)</label>
       <input id="fPort" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="mặc định 47860">
       <p class="hint">Chỉ đổi khi cổng bị trùng với chương trình khác trên VPS (ví dụ Gateway khác đang dùng 47800). Từ 1024 đến 65535, không trùng cổng của Server. Để trống = mặc định. Gateway tự chuyển sang cổng mới trong vài giây, sau đó làm lại bước 3 trong MT5 với địa chỉ mới.</p>
@@ -119,8 +131,25 @@
         <li>Mặc định EA <b>chỉ theo dõi</b>, chưa vào lệnh. Thử trên tài khoản DEMO rồi mới bật <b>InpAllowTrading</b>.</li>
       </ol>
       <details id="mt4" class="mt4">
-        <summary>Dùng MT4? (Experts báo <code>Gateway loi, HTTP=-1 err=5200</code>)</summary>
+        <summary>Dùng MT4? Kiểm tra và tự sửa cổng 80 (Experts báo <code>Gateway loi, HTTP=-1 err=5200</code>)</summary>
         <p class="hint">MT4 không gọi được địa chỉ có cổng như <code>:47860</code> (lỗi 5200), MT5 thì được. Cách xử lý: cho Windows chuyển cổng 80 sang cổng Gateway, rồi trong MT4 dùng địa chỉ <b>không có cổng</b>. Chỉ MT4 cần làm; MT5 giữ nguyên như bước 3 ở trên.</p>
+        <div class="mt4-auto" id="mt4Auto">
+          <p class="hint"><b>Kiểm tra kết nối MT4</b> gọi thử đúng đường MT4 dùng (<code>http://127.0.0.1/v1/status</code>) và đọc rule chuyển cổng, dịch vụ IP Helper, chương trình đang giữ cổng 80, rồi nói rõ lỗi nằm ở đâu. <b>Sửa ngay</b> chạy đúng các lệnh cho lỗi vừa thấy (thêm/xóa rule netsh, bật hoặc khởi động lại IP Helper, bật lại Gateway), ghi từng bước vào log rồi kiểm lại. Bản cài không bao giờ tắt chương trình khác của bạn. <b>Debug</b> hiện kết quả thô của từng lệnh để chép gửi người hỗ trợ.</p>
+          <p class="mt4-verdict" id="mt4Verdict" role="status" aria-live="polite"></p>
+          <ul class="checks" id="mt4Checks"></ul>
+          <div class="actions">
+            <button class="btn primary sm" id="mt4Check" type="button">Kiểm tra kết nối MT4</button>
+            <button class="btn sm" id="mt4Fix" type="button" hidden>Sửa ngay</button>
+            <button class="btn ghost sm" id="mt4Debug" type="button">Debug</button>
+          </div>
+          <label class="tg-inl mt4-auto-sw"><input id="mt4AutoFix" type="checkbox" checked> Tự sửa khi đường cổng 80 hỏng</label>
+          <p class="hint" id="mt4AutoInfo"></p>
+          <div class="msg sm" id="mt4Msg" role="status" aria-live="polite"></div>
+          <div class="mt4-todo" id="mt4Todo" hidden><b>Việc bạn vẫn phải làm trong MT4</b> (bản cài không làm thay được):<ol class="steps" id="mt4TodoList"></ol></div>
+          <details class="mt4-raw" id="mt4DebugBox" hidden><summary>Kết quả thô của lệnh (Debug)</summary>
+            <pre class="diag-log" id="mt4Raw"></pre><button class="btn ghost sm" data-copy="mt4Raw" type="button">Chép</button></details>
+        </div>
+        <p class="hint"><b>Làm bằng tay</b> (nếu muốn tự chạy lệnh):</p>
         <ol class="steps">
           <li>Trên VPS, mở <b>PowerShell</b> hoặc <b>CMD</b> bằng <b>Run as administrator</b>. Kiểm tra cổng 80 còn trống (không in ra gì là trống):
             <pre class="cmd"><code id="mt4Chk">netstat -ano | findstr "127.0.0.1:80 "</code></pre><button class="btn ghost sm" data-copy="mt4Chk" type="button">Chép</button></li>
@@ -294,5 +323,6 @@
 <script src="/health.js"></script>
 <script src="/update.js"></script>
 <script src="/diag.js"></script>
+<script src="/mt4port.js"></script>
 </body>
 </html>

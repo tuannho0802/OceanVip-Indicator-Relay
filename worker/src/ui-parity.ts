@@ -567,14 +567,29 @@ export const PARITY_JS = String.raw`
       h('label', { text: 'Đổi tên symbol cho khớp sàn (TRADINGVIEW=SÀN)' },
         h('input', { name: 'symbolMap', value: vsMapText(s.symbolMap), maxlength: 2000, spellcheck: 'false', placeholder: 'ví dụ: XAUUSD=GOLD, EURUSD=EURUSDm (trống = giữ nguyên tên)' }),
         now(e && e.symbolMap && Object.keys(e.symbolMap).length ? vsMapText(e.symbolMap) : 'giữ nguyên tên')),
-      h('label', { text: 'Chỉ nhận tín hiệu ở các khung giờ' },
-        h('input', { name: 'tfs', value: s.tfs ? (s.tfs.length ? s.tfs.join(', ') : 'ALL') : '', maxlength: 200, spellcheck: 'false', placeholder: 'ví dụ M5, M15; ALL = mọi khung giờ; trống = mặc định của bộ cài' }),
-        now(e ? (e.tfs === null ? 'mặc định của bộ cài' : e.tfs.length ? e.tfs.join(', ') : 'mọi khung giờ') : '')),
+      h('label', { text: 'Khung giờ chung cho cả VPS (lọc theo từng tài khoản: tab Bật/tắt EA > Tuỳ chỉnh input)' },
+        h('input', { name: 'tfs', value: s.tfs ? (s.tfs.length ? s.tfs.join(', ') : 'ALL') : '', maxlength: 200, spellcheck: 'false', placeholder: 'ví dụ M3, M15; trống hoặc ALL = mọi khung giờ' }),
+        // VPS 0.2.3+ báo [] khi chưa đặt; null chỉ còn ở VPS đời cũ (Gateway rơi về gateway.env).
+        now(e ? (e.tfs === null ? 'mặc định của bộ cài (VPS bản cũ)' : e.tfs.length ? e.tfs.join(', ') : 'mọi khung giờ') : '')),
       h('label', { text: 'Tự xóa tín hiệu đã xong trên VPS sau (ngày, 0 = không tự xóa)' },
         h('input', { name: 'retentionDays', class: 'num', value: s.retentionDays === null || s.retentionDays === undefined ? '' : String(s.retentionDays), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + d.default_retention }),
         now(e ? e.retentionDays + ' ngày' : '')),
       h('p', { class: 'muted', text: 'Lọc symbol theo từng tài khoản MT: đặt ở tab Bật/tắt EA (mỗi tài khoản một ô; Worker đặt cho tài khoản nào thì Worker thắng bản cài). Ngày tự xóa ở đây là của VPS; Worker tự xóa tín hiệu của mình theo ô ở tab Tín hiệu.' }),
       h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu cài đặt VPS' }))))
+    // Lọc tín hiệu trùng giá giữa các indicator (bản 0.2.3, src/shared/sig-dedup.ts): cùng ba khóa với mục Nâng cao trên VPS.
+    add(out, h('h2', { id: 'vsDd', text: 'Lọc tín hiệu trùng giá giữa các indicator' }))
+    var dd = d.default_dedup || { on: true, tol: 0, min: 15 }
+    var ddOn = s.dedupOn === null || s.dedupOn === undefined ? dd.on : s.dedupOn
+    var ed = e && e.dedup
+    add(out, h('form', { class: 'card vs-f vs-dd', 'data-form': 'vsDedup' },
+      h('label', { class: 'row', style: 'flex-direction:row' }, h('input', { type: 'checkbox', class: 'sw', name: 'dedupOn', 'data-v0': ddOn ? '1' : '0', checked: ddOn ? true : null }), 'Hủy tín hiệu vào lệnh đến sau khi trùng giá với tín hiệu đến trước'),
+      h('label', { text: 'Entry lệch tối đa (theo giá, 0 = phải đúng bằng nhau)' },
+        h('input', { name: 'dedupTol', class: 'num', value: s.dedupTol === null || s.dedupTol === undefined ? '' : String(s.dedupTol), inputmode: 'decimal', maxlength: 16, spellcheck: 'false', placeholder: 'mặc định ' + dd.tol }),
+        e ? h('span', { class: 'vs-now', text: ed ? 'VPS đang dùng: ' + (ed.on ? 'bật, lệch tối đa ' + ed.tol + ', trong ' + ed.min + ' phút' : 'tắt') : 'VPS chưa báo (bản cài cũ hơn 0.2.3 không lọc trùng giá)' }) : null),
+      h('label', { text: 'Xét trùng trong khoảng (phút)' },
+        h('input', { name: 'dedupMin', class: 'num', value: s.dedupMin === null || s.dedupMin === undefined ? '' : String(s.dedupMin), inputmode: 'numeric', maxlength: 4, placeholder: 'mặc định ' + dd.min })),
+      h('p', { class: 'muted', text: 'Hai indicator (hoặc một indicator chạy ở hai khung) bắn tín hiệu cùng symbol, cùng hướng, Entry trùng nhau trong khoảng thời gian này: chỉ tín hiệu đến trước được giao cho EA và gửi Telegram/Zalo. Tín hiệu đến sau và các tin TP/SL của nó bị hủy, vẫn xem được ở danh sách tín hiệu trên VPS với nhãn TRÙNG. Ví dụ XAUUSD: lệch 0.5 = Entry cách nhau tối đa 0.5 giá vẫn coi là trùng.' }),
+      h('div', { class: 'row' }, h('button', { class: 'pri', type: 'submit', text: 'Lưu lọc trùng' }))))
     // Nến cho ảnh chart (bản 0.2.1): bảng terminal MT4/MT5 trên VPS (bật/tắt Lấy nến, vai trò) + nút Kiểm tra nến (VPS xin nến ngay, không gửi gì).
     add(out, h('h2', { id: 'vsCt', 'data-beta': true, title: 'Tính năng thử nghiệm (Beta): ảnh chart vị thế dựng từ nến EA gửi lên, kiểm chéo nến giữa các terminal.', text: 'Nến cho ảnh chart: terminal lấy nến' }))
     add(out, vsCandles(d))
@@ -611,6 +626,14 @@ export const PARITY_JS = String.raw`
     var au = f.elements.namedItem('updAuto')
     if (hs && hs.value !== hs.getAttribute('data-v0')) b.updHours = Number(hs.value)
     if (au && (au.checked ? '1' : '0') !== au.getAttribute('data-v0')) b.updAuto = au.checked
+    if (Object.keys(b).length === 0) { toast('Bạn chưa đổi ô nào', true); return }
+    call('PATCH', '/api/vset/' + S.parServer, b).then(function (r) { if (r) { S.vs = { d: r, server: S.parServer }; toast(r.changed === false ? 'Không có gì thay đổi' : 'Đã lưu. VPS nhận trong vài giây khi đang online.'); render() } })
+  }
+  forms.vsDedup = function (f) {
+    var b = {}
+    var on = f.elements.namedItem('dedupOn')
+    if (on && (on.checked ? '1' : '0') !== on.getAttribute('data-v0')) b.dedupOn = on.checked
+    ;['dedupTol', 'dedupMin'].forEach(function (k) { var e = f.elements.namedItem(k); if (e && e.value.trim() !== e.defaultValue.trim()) b[k] = e.value.trim() })
     if (Object.keys(b).length === 0) { toast('Bạn chưa đổi ô nào', true); return }
     call('PATCH', '/api/vset/' + S.parServer, b).then(function (r) { if (r) { S.vs = { d: r, server: S.parServer }; toast(r.changed === false ? 'Không có gì thay đổi' : 'Đã lưu. VPS nhận trong vài giây khi đang online.'); render() } })
   }

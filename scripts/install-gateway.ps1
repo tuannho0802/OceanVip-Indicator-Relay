@@ -6,7 +6,7 @@ param(
   [Parameter(Mandatory)][string]$ServerUrl,
   [Parameter(Mandatory)][string]$EaKey,
   [string]$InstallDir = "$env:ProgramFiles\OceanRelayGateway",
-  [string]$Tfs = 'M3,M5,M15,H1',
+  [string]$Tfs = '',
   [string]$SymbolMap = '',
   [int]$Port = 0
 )

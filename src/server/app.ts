@@ -7,12 +7,14 @@ import { dedupeKey, parseAlert, riskReward } from '../shared/parse'
 import { type ParamsItem, paramsLine, sanitizeParamsItem } from '../shared/params'
 import { LOGIN_RE, type AccountReport, type SwitchItem, sanitizeSwitchItem } from '../shared/switch'
 import { type EffectiveSymbols, effectiveSymbols, formatSymbolList, localSymbolsFor, symbolAllowed } from '../shared/symbols'
+import { type EffectiveTfs, effectiveTfs, formatTfList, localTfsFor, tfAllowed } from '../shared/tfs'
 import { APP_VERSION, type ServerConfig } from './config'
 import type { Updater } from './updater'
 import { UPD_HOURS_DEFAULT, type VpsSettings, type VsUpdEff } from '../shared/vps-settings'
 import { type PurgeSpec, type SignalRow, Store } from './db'
 import { type LogControl, type LogRing, type Logger, nullLogger } from './log'
 import { buildDiag, diagFileName } from './diag'
+import { Mt4Port, type Probe as Mt4Probe, type Runner as Mt4Runner } from './mt4-port'
 import { LatencyBook } from './latency'
 import { FailLimiter } from './ratelimit'
 import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_DAYS, lastRetention, purgeNow } from './retention'
@@ -132,6 +134,8 @@ export type AppDeps = {
   chartRetryGapMs?: number
   /** Vừa lưu một tín hiệu mới đọc được (vào lệnh/cập nhật, không trùng): đẩy sang Telegram song song với việc giao cho EA. */
   onSignal?: (id: number) => void
+  /** 0.2.3: tín hiệu vừa lưu bị hủy vì trùng giá (kind = 'dup'): phần Telegram báo Worker bỏ các lượt giao của nó. */
+  onDup?: (id: number) => void
   /** Tự cập nhật bộ cài (/api/update, chỉ từ chính VPS). Không có thì /api/update trả 404. */
   update?: Pick<Updater, 'http'> & Partial<Pick<Updater, 'settings' | 'saveSettings' | 'view'>>
   /**
@@ -139,6 +143,8 @@ export type AppDeps = {
    * (đẩy Telegram, cập nhật, sức khỏe...). Không có thì /api/diag vẫn chạy với phần DB + cấu hình.
    */
   diag?: { ring?: LogRing; control?: LogControl; live?: Record<string, () => unknown> }
+  /** Chỉ để test: chẩn đoán/tự sửa chuyển cổng 80 cho MT4 (mt4-port.ts) với lệnh Windows, lượt gọi thử và hệ điều hành giả. */
+  mt4Port?: { runner?: Mt4Runner; probe?: Mt4Probe; platform?: string; sleep?: (ms: number) => Promise<void>; intervalMs?: number }
 }
 
 export type App = {
@@ -166,6 +172,8 @@ export type App = {
   chart: ChartService
   /** Xin nến của EA qua Gateway cho ảnh chart. */
   chartBars: ChartBars
+  /** Chẩn đoán + tự sửa chuyển cổng 80 cho MT4 (bản 0.2.3): main.ts gọi mt4Port.start() để bật nhịp tự kiểm. */
+  mt4Port: Mt4Port
   close: () => void
 }
 
@@ -226,7 +234,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   if (deps.setup) {
     const setup = deps.setup
     telegram.vsHook = {
-      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: cfg.tfs, retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, chartMain: cfg.chartMain, chartCheck: [...cfg.chartCheck], chartOff: [...cfg.chartOff], ...updEff() } }),
+      read: () => ({ settings: { ...setup.sharedSettings(), ...updShared() }, eff: { accounts: [...cfg.accounts], symbolMap: cfg.symbolMap, tfs: gwTfs(), retentionDays: cfg.retentionDays, defaultRetentionDays: DEFAULT_RETENTION_DAYS, chartMain: cfg.chartMain, chartCheck: [...cfg.chartCheck], chartOff: [...cfg.chartOff], dedup: { ...cfg.dedup }, ...updEff() } }),
       // Hai khóa cập nhật (updHours, updAuto) đi về Updater; các khóa còn lại về settings.json như trước.
       write: (s) => {
         const rest: Record<string, unknown> = {}
@@ -280,12 +288,28 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
   const termCaps = new Map<string, { bars: boolean; platform: 'MT4' | 'MT5' | '' }>()
   const msNow = deps.msClock ?? (() => Date.now())
   const latency = new LatencyBook(store.db, msNow, log)
+  // Chuyển cổng 80 cho MT4 (mt4-port.ts): kiểm/sửa rule netsh + IP Helper bằng bộ lệnh cố định, nút trên trang Cài đặt và nhịp tự sửa.
+  const mt4Port = new Mt4Port({
+    meta: store,
+    log,
+    clock: () => Math.floor(clock()),
+    gwPort: () => cfg.gatewayPort,
+    gwLink: () => gwLink,
+    mt4Terminals: () => {
+      const t = Math.floor(clock())
+      return store
+        .terminals()
+        .filter((x) => termCaps.get(x.tid)?.platform === 'MT4')
+        .map((x) => ({ tid: maskTid(x.tid), online: t - x.last_seen <= ONLINE_SEC, lastSeenAgoSec: Math.max(0, t - x.last_seen) }))
+    },
+    ...(deps.mt4Port ?? {}),
+  })
 
   /** Một đường duy nhất để một body alert thành một dòng tín hiệu, dù đến từ webhook trực tiếp hay từ Worker. */
   const ingest = (raw: string, now: number, ext?: { wid: number; receivedAt: number; via?: 'push' | 'pull'; wt?: number | null }) => {
     const parsed = parseAlert(raw)
     const key = parsed.kind === 'unknown' ? null : dedupeKey(parsed)
-    const r = store.insertSignal(parsed, raw, key, now, cfg.dedupeSec, ext ? { wid: ext.wid, receivedAt: ext.receivedAt } : undefined)
+    const r = store.insertSignal(parsed, raw, key, now, cfg.dedupeSec, ext ? { wid: ext.wid, receivedAt: ext.receivedAt } : undefined, cfg.dedup)
     if (!('duplicateOf' in r)) {
       try {
         latency.received(r.id, ext ? (ext.via ?? 'pull') : 'hook', ext?.wid ?? null, ext?.wt ?? null)
@@ -295,9 +319,18 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     }
     const via = ext ? `worker wid=${ext.wid}` : 'webhook'
     if ('duplicateOf' in r) log.info(`${via}: trùng tín hiệu #${r.duplicateOf}`)
-    else if (parsed.kind === 'unknown') log.warn(`${via}: không đọc được body (${parsed.reason}) -> lưu #${r.id}`)
+    else if (r.dupOf !== undefined && parsed.kind !== 'unknown') {
+      // Lọc trùng giá (0.2.3): đã lưu để xem lại nhưng hủy (không EA, không Telegram/Zalo, không ảnh chart). Báo phần Telegram để Worker
+      // (đường dự phòng) cũng không gửi tin này.
+      log.info(`${via}: hủy ${parsed.kind} #${r.id} ${parsed.symbol} ${parsed.tf}: trùng giá với tín hiệu #${r.dupOf}`)
+      try {
+        deps.onDup?.(r.id)
+      } catch (e) {
+        log.error(`telegram: ${String(e).slice(0, 160)}`)
+      }
+    } else if (parsed.kind === 'unknown') log.warn(`${via}: không đọc được body (${parsed.reason}) -> lưu #${r.id}`)
     else log.info(`${via}: nhận ${parsed.kind} #${r.id} ${parsed.symbol} ${parsed.tf}`)
-    if (!('duplicateOf' in r) && parsed.kind !== 'unknown') {
+    if (!('duplicateOf' in r) && r.dupOf === undefined && parsed.kind !== 'unknown') {
       gwVersion.bump()
       try {
         deps.onSignal?.(r.id)
@@ -336,9 +369,16 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     }
     return changed
   }
-  const accountReports = (): AccountReport[] => store.accountReports(cfg.accounts, (l) => localSymbolsFor(cfg.symbolFilter, l))
+  const accountReports = (): AccountReport[] => store.accountReports(cfg.accounts, (l) => localSymbolsFor(cfg.symbolFilter, l), (l) => localTfsFor(cfg.tfFilter, l))
   /** Bộ lọc symbol đang có hiệu lực cho một tài khoản: Worker đặt thì Worker thắng, không thì bản cài (dòng riêng, rồi dòng *), không thì ALL. */
   const symbolsFor = (login: string | null | undefined): EffectiveSymbols => effectiveSymbols(store.remoteSymbols(login), localSymbolsFor(cfg.symbolFilter, login))
+  /** 0.2.3: bộ lọc khung thời gian đang có hiệu lực cho một tài khoản, cùng thứ tự ưu tiên với lọc symbol (Worker > bản cài > ALL). */
+  const tfsFor = (login: string | null | undefined): EffectiveTfs => effectiveTfs(store.remoteTfs(login), localTfsFor(cfg.tfFilter, login))
+  /**
+   * Khung giờ chung gửi xuống Gateway. Chưa đặt (null) = [] = mọi khung (0.2.3): trước đây null làm Gateway rơi về OCEAN_TFS trong
+   * gateway.env (bộ cài ghi sẵn M3,M5,M15,H1), nên tín hiệu M1/M30/H4... bị bỏ dù người dùng không chọn lọc gì.
+   */
+  const gwTfs = (): string[] => cfg.tfs ?? []
 
   const applyParams = (items: ParamsItem[]): boolean => {
     const now = clock()
@@ -381,6 +421,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       }
       const { r, parsed } = ingest(raw, now)
       if ('duplicateOf' in r) return json(res, 200, { ok: true, duplicate: true, id: r.duplicateOf })
+      if (r.dupOf !== undefined) return json(res, 200, { ok: true, id: r.id, kind: 'dup', dup_of: r.dupOf })
       return json(res, 200, { ok: true, id: r.id, kind: parsed.kind })
     }
 
@@ -616,12 +657,22 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         return false
       }
       if (symf.list.length > 0) rows = rows.filter(symOk)
+      // 0.2.3: lọc khung thời gian theo tài khoản (Worker hoặc bản cài): tài khoản chỉ nhận M3 thì tín hiệu M15/H1... ghi `skipped_tf`
+      // (cùng mã Gateway dùng cho ô khung chung), không bao giờ giao lại kể cả bù lệnh. Áp cho cả tín hiệu vào lệnh lẫn cập nhật.
+      const tff = tfsFor(t.login)
+      const tfOk = (r: SignalRow): boolean => {
+        if (tfAllowed(tff.list, r.tf)) return true
+        store.ack(tid, r.id, 'skipped_tf', now)
+        log.info(`lọc khung: bỏ #${r.id} ${r.symbol ?? '?'} ${r.tf ?? '?'} cho ${tid} (chỉ nhận ${formatTfList(tff.list)}, theo ${tff.source === 'worker' ? 'Worker' : 'bản cài'})`)
+        return false
+      }
+      if (tff.list.length > 0) rows = rows.filter(tfOk)
       // Bù lệnh: EA bật bù (khai trong setup) thì giao lại tín hiệu còn dở, kể cả đã quá hạn bình thường, trong cửa sổ N giây của EA.
       const mk = off ? 0 : makeupWindow(parseSetup(t.setup))
       if (mk > 0 && rows.length < 10) {
         const extra = store.makeupCandidates(tid, t.cursor, now, {
           makeupSec: mk, maxAgeSec: cfg.maxAgeSec, resendSec: MAKEUP_RESEND_SEC, isIncomplete: isIncompleteResult, limit: 10 - rows.length,
-        }).filter((x) => x.received_at >= since && (symf.list.length === 0 || symOk(x)))
+        }).filter((x) => x.received_at >= since && (symf.list.length === 0 || symOk(x)) && (tff.list.length === 0 || tfOk(x)))
         if (extra.length > 0) log.info(`bù lệnh: giao lại ${extra.length} tín hiệu còn dở cho ${tid} (#${extra.map((x) => x.id).join(', #')})`)
         rows.push(...extra)
       }
@@ -647,7 +698,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       // Xin nến cho ảnh chart: Gateway chỉ chuyển dòng `C|` cho EA đã báo hỗ trợ (cap=bars).
       // 0.2.1: terminal bị tắt "Lấy nến" (cfg.chartOff) không nhận yêu cầu nến.
       const barsReq = off || (!!t.login && cfg.chartOff.includes(t.login)) ? [] : chartBars.forTerminal(tid)
-      return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), ...(barsReq.length > 0 ? { bars_req: barsReq } : {}), config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap } })
+      return json(res, 200, { now, signals, remote: !off, ...(params ? { params } : {}), ...(barsReq.length > 0 ? { bars_req: barsReq } : {}), config: { tfs: gwTfs(), symbolMap: cfg.symbolMap } })
     }
 
     // 3a) Gateway chờ "có gì mới cho EA không" (long-poll): trả ngay nếu phiên bản khác `v` Gateway đang biết, không thì giữ
@@ -686,7 +737,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
       gwLink.port = typeof b.port === 'number' && Number.isInteger(b.port) && b.port >= 0 && b.port <= 65535 ? b.port : 0
       gwLink.error = typeof b.error === 'string' ? b.error.slice(0, 200) : ''
       // gatewayPort null = chưa đặt rõ: Gateway dùng cổng trong gateway.env của nó.
-      return json(res, 200, { now, config: { tfs: cfg.tfs, symbolMap: cfg.symbolMap, gatewayPort: cfg.gatewayPortSet ? cfg.gatewayPort : null } })
+      return json(res, 200, { now, config: { tfs: gwTfs(), symbolMap: cfg.symbolMap, gatewayPort: cfg.gatewayPortSet ? cfg.gatewayPort : null } })
     }
 
     // 4) Công khai, chỉ đọc: giao diện xem tín hiệu và terminal (không đăng nhập).
@@ -722,6 +773,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
         })(),
         // Lọc symbol đang có hiệu lực cho tài khoản này: list [] = ALL; source 'worker' | 'vps' | 'all'.
         symbols: symbolsFor(t.login),
+        // 0.2.3: lọc khung đang có hiệu lực cho tài khoản này: list [] = ALL; source 'worker' | 'vps' | 'all'.
+        tfs: tfsFor(t.login),
       }))
       const view = (s: SignalRow) => ({
         id: s.id, received_at: s.received_at, kind: s.kind, side: s.side, symbol: s.symbol, tf: s.tf,
@@ -783,6 +836,8 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     if (await profit.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
     // Ảnh chart vị thế: xem trước từ tín hiệu Entry gần nhất (bản cài) và qua Worker (ký HMAC).
     if (await chart.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
+    // Chuyển cổng 80 cho MT4: kiểm tra, Debug, sửa, bật/tắt tự sửa (chỉ từ chính VPS). Xem mt4-port.ts.
+    if (await mt4Port.http(req, res, p, { json, readBody, local: isLocalAdmin(req) })) return
 
     // Xóa bớt log tín hiệu đã xong: chỉ từ chính VPS (cùng điều kiện trang Cài đặt), POST + x-ocean-setup + JSON.
     // Body: {mode:'older', days:1..3650} (xóa cũ hơn N ngày) hoặc {mode:'all'} (xóa mọi tín hiệu đã xong). Tín hiệu còn hạn giao cho EA luôn được giữ.
@@ -845,6 +900,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
           gateway: () => ({ port: cfg.gatewayPort, listening: gwLink.at > 0 ? gwLink.port : null, error: gwLink.error || null, last_report_ago_sec: gwLink.at > 0 ? now - gwLink.at : null }),
           ea_flags: () => Object.fromEntries([...eaFlags].map(([k, v]) => [maskTid(k), v])),
           clock: () => latency.clock(),
+          mt4_port: () => mt4Port.diag(),
           latency: () => {
             const l = latency.summary()
             return { ...l, terms: l.terms.map((t) => ({ ...t, tid: maskTid(t.tid) })) }
@@ -927,7 +983,7 @@ export function createApp(cfg: ServerConfig, deps: AppDeps = {}): App {
     })
   })
   return {
-    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency, chart, chartBars,
-    close: () => { telegram.stop(); profit.stop(); chart.stop(); gwVersion.close(); server.close(); store.db.close() },
+    server, store, ingestFromWorker, applySwitches, accountReports, applyParams, telegram, profit, gwVersion, eaFlags, latency, chart, chartBars, mt4Port,
+    close: () => { telegram.stop(); profit.stop(); chart.stop(); mt4Port.stop(); gwVersion.close(); server.close(); store.db.close() },
   }
 }

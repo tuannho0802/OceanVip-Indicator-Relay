@@ -57,6 +57,7 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
 | Nhóm chỉ cấu hình ở VPS (chưa đồng bộ lên Worker) | VPS gửi một mình (Worker trả `unknown`), rồi báo lên để Worker có bản đồ trả lời; không có dự phòng cho nhóm đó |
 | Nhóm vừa bị tắt ở VPS nhưng Worker còn | VPS nhả chỗ (`release`), Worker quyết theo cấu hình của nó |
 | TradingView gửi lại cùng alert | Server và Worker cùng chống trùng 300 giây (`OCEAN_DEDUPE_SEC` khác 300 thì có thể lệch) |
+| Hai indicator bắn trùng giá (0.2.3) | Tín hiệu đến sau: lượt giao `skipped` / `dup_signal` ở cả hai đường, bên nào hủy cũng báo bên kia ([SIGNAL-DEDUP.md](SIGNAL-DEDUP.md)) |
 
 ## Hạn mức
 - Worker Free: tối đa 50 subrequest ra ngoài mỗi lần chạy (Cloudflare giữ nguyên mức này ở bản đổi 11/02/2026; gói Paid nay mặc định 10.000).
@@ -67,7 +68,7 @@ TradingView ─► Worker (D1: tg_deliveries, tg_messages = nguồn sự thật)
 
 ## API (Worker, xác thực như `/api/pull`)
 - `POST /api/tgpush/claim` `{items:[{wid, chat}]}` → `{now, results:[{wid, chat, grant:true, lease_until, reply_to} | {wid, chat, grant:false, state:'sent'|'failed'|'skipped'|'held'|'wait'|'unknown', reason?:'no_entry', message_id?, retry_at?}]}`
-- `POST /api/tgpush/done` `{items:[{wid, chat, ok:true, message_id, moved_to?} | {wid, chat, ok:false, error}]}` (`error:'release'` = nhả chỗ, `error:'no_entry'` = bỏ vì nhóm chưa có tin Entry làm mốc) → `{ok, saved, duplicate?}`
+- `POST /api/tgpush/done` `{items:[{wid, chat, ok:true, message_id, moved_to?} | {wid, chat, ok:false, error}]}` (`error:'release'` = nhả chỗ, `error:'no_entry'` = bỏ vì nhóm chưa có tin Entry làm mốc, `error:'dup_signal'` = VPS hủy tín hiệu vì trùng giá, [SIGNAL-DEDUP.md](SIGNAL-DEDUP.md)) → `{ok, saved, duplicate?}`
 - Chỉ VPS là đích của tín hiệu (`deliveries`) mới giữ chỗ / báo được cho tín hiệu đó.
 
 ## Dữ liệu

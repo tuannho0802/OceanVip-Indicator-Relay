@@ -32,7 +32,11 @@ Khi Gateway chưa mở được cổng mới, nó vẫn giữ cổng cũ để E
 3. EA mặc định **chỉ theo dõi**. Thử trên DEMO, thấy tín hiệu hiện ra rồi mới bật `InpAllowTrading=true` và chỉnh `InpLotPerOrder`.
 
 ## Dùng MT4 (một lần)
-MT4 không gọi được địa chỉ có cổng, nên nếu Experts báo `Gateway loi, HTTP=-1 err=5200` thì làm như sau. Trang Cài đặt, bước 3, mục **Dùng MT4?** có sẵn các lệnh dưới đây kèm nút **Chép**.
+MT4 không gọi được địa chỉ có cổng, nên nếu Experts báo `Gateway loi, HTTP=-1 err=5200` thì cần chuyển cổng 80 sang cổng Gateway.
+
+**Cách nhanh (từ 0.2.3):** trang Cài đặt, bước 3, mở mục **Dùng MT4?**, bấm **Kiểm tra kết nối MT4**. Bản cài nói rõ lỗi ở đâu (Gateway tắt, chưa có chuyển cổng, chuyển cổng trỏ sai cổng, dịch vụ IP Helper dừng, cổng 80 bị chương trình khác giữ, hay chuyển cổng có mà không thông). Bấm **Cài chuyển cổng 80** / **Sửa ngay** để bản cài tự chạy đúng lệnh rồi kiểm lại. **Debug** hiện kết quả thô của từng lệnh để chép gửi người hỗ trợ. Công tắc **Tự sửa khi đường cổng 80 hỏng** (mặc định bật) cứ 2 phút kiểm một lần và tự sửa khi đường này hỏng. Sau đó chỉ còn làm bước 2 và 3 bên dưới trong MT4.
+
+**Cách làm tay** (các lệnh dưới đây cũng có trong mục **Dùng MT4?** kèm nút **Chép**):
 1. Trên VPS, mở PowerShell hoặc CMD bằng **Run as administrator**, chạy (đổi `47860` nếu bạn đã đổi cổng Gateway):
    ```
    netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=80 connectaddress=127.0.0.1 connectport=47860

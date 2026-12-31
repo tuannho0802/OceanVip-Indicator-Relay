@@ -21,8 +21,11 @@ import {
 } from '../../src/shared/telegram-push'
 import { formatSignal } from '../../src/shared/tg-format'
 import { TG_SKIP_KIND, signalSkipped } from '../../src/shared/msg-skip'
+import { type DedupCand, type DedupCfg, TG_DUP, dedupOf, findDup, sameEntry } from '../../src/shared/sig-dedup'
+import type { EntrySignal } from '../../src/shared/parse'
 import type { Env } from './handler'
 import { json } from './http'
+import { readVsPart } from './telegram'
 
 /**
  * Đường DỰ PHÒNG đẩy tín hiệu sang Telegram + nơi giữ trạng thái giao chung cho cả hai đường (D1, nhất quán mạnh vì D1 chỉ có một bản chính
@@ -79,6 +82,66 @@ const randomHolder = (): string => {
   return `worker:${[...b].map((x) => x.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** Lọc trùng giá (0.2.3) của một VPS: cài đặt chung VPS ⇄ Worker (TgDoc.vs, khóa dedupOn/dedupTol/dedupMin). Lỗi đọc = mặc định. */
+async function dedupCfgOf(env: Env, server: string): Promise<DedupCfg> {
+  try {
+    return dedupOf((await readVsPart(env, server))?.v as Record<string, unknown> | undefined)
+  } catch {
+    return dedupOf(undefined)
+  }
+}
+
+/** Server của một `grp` (`<servers.id>:<mã chat>`). */
+const serverOfGrp = (grp: string): string => splitGrp(grp).server
+
+/**
+ * Lọc trùng giá phía Worker (src/shared/sig-dedup.ts): tín hiệu vào lệnh `sid` có trùng một tín hiệu vào lệnh ĐÃ GIỮ, đến trước, đã giao
+ * cho cùng VPS `server` không. "Đã giữ" = chưa có lượt giao nào của VPS đó bị bỏ vì trùng (tg_deliveries.error = dup_signal), nên không cần
+ * bảng mới. VPS đã báo tín hiệu này là trùng (lượt giao dup_signal của VPS này) cũng tính là trùng. Trả số tín hiệu được giữ, hoặc null.
+ */
+export async function workerDupOf(env: Env, server: string, sid: number, p: EntrySignal, created: number, cfg: DedupCfg): Promise<number | null> {
+  if (!cfg.on) return null
+  const own = (await env.DB.prepare('SELECT grp FROM tg_deliveries WHERE sid = ? AND error = ? LIMIT 50').bind(sid, TG_DUP).all<{ grp: string }>()).results
+  if (own.some((x) => serverOfGrp(x.grp) === server)) return sid
+  const win = cfg.min * 60
+  const rows = (
+    await env.DB.prepare(
+      'SELECT s.id AS id, s.created AS created, s.raw AS raw FROM signals s JOIN deliveries d ON d.sid = s.id AND d.server = ? ' +
+        'WHERE s.id < ? AND s.id > ? AND s.created >= ? AND s.created <= ? ORDER BY s.id DESC LIMIT 100',
+    )
+      .bind(server, sid, sid - 1000, created - win, created + 1)
+      .all<{ id: number; created: number; raw: string }>()
+  ).results
+  const cands: DedupCand[] = []
+  for (const r of rows) {
+    const q = prepareSignal(r.raw).parsed
+    if (q.kind !== 'entry' || q.symbol !== p.symbol || q.side !== p.side || !sameEntry(q.entry, p.entry, cfg.tol)) continue
+    cands.push({ id: r.id, at: r.created, symbol: q.symbol, side: q.side, entry: q.entry, tf: q.tf })
+  }
+  if (cands.length === 0) return null
+  const ids = cands.map((c) => c.id)
+  const dropped = new Set(
+    (await env.DB.prepare(`SELECT sid, grp FROM tg_deliveries WHERE error = ? AND sid IN (${ids.map(() => '?').join(',')})`).bind(TG_DUP, ...ids).all<{ sid: number; grp: string }>()).results
+      .filter((x) => serverOfGrp(x.grp) === server)
+      .map((x) => x.sid),
+  )
+  return findDup({ at: created, symbol: p.symbol, side: p.side, entry: p.entry }, cands.filter((c) => !dropped.has(c.id)), cfg)?.id ?? null
+}
+
+/**
+ * Tin cập nhật của một tín hiệu đã hủy vì trùng giá (ở chat này): tín hiệu vào lệnh gần nhất cùng vị thế (pkey; thiếu Entry thì pbase và chỉ
+ * khi không có tín hiệu vào lệnh nào được giữ) có lượt giao bị bỏ vì dup_signal.
+ */
+async function updateOfDup(env: Env, chat: string, sid: number, keys: { pkey: string | null; pbase: string } | null, now: number): Promise<boolean> {
+  if (!keys) return false
+  if (keys.pkey) {
+    const r = await env.DB.prepare("SELECT error FROM tg_deliveries WHERE chat = ? AND kind = 'entry' AND pkey = ? AND sid < ? ORDER BY sid DESC LIMIT 1").bind(chat, keys.pkey, sid).first<{ error: string | null }>()
+    return r?.error === TG_DUP
+  }
+  const rows = (await env.DB.prepare("SELECT error FROM tg_deliveries WHERE chat = ? AND kind = 'entry' AND pbase = ? AND sid < ? AND created >= ? LIMIT 50").bind(chat, keys.pbase, sid, now - 7 * 86400).all<{ error: string | null }>()).results
+  return rows.length > 0 && rows.every((x) => x.error === TG_DUP)
+}
+
 /**
  * Lúc nhận alert: tạo lượt giao Telegram cho mọi chat của các VPS đích. Một chat (chat_id) chỉ một lượt cho mỗi tín hiệu, kể cả khi hai VPS
  * cùng cấu hình chat đó. Alert gửi lại (cùng khóa chống trùng trong TG_DEDUPE_SEC) không tạo lượt mới. Trả về số lượt đã tạo.
@@ -96,6 +159,17 @@ export async function planTelegram(env: Env, r: TgResolver, sid: number, raw: st
     } catch {
       continue
     }
+    if (routes.length === 0) continue
+    // Lọc trùng giá (0.2.3): tín hiệu vào lệnh đến sau trùng giá một tín hiệu đã giữ của VPS này -> mọi lượt giao của VPS này thành `skipped`.
+    const dcfg = await dedupCfgOf(env, server)
+    let dupEntry = false
+    if (dcfg.on && prep.parsed.kind === 'entry') {
+      try {
+        dupEntry = (await workerDupOf(env, server, sid, prep.parsed, now, dcfg)) !== null
+      } catch {
+        dupEntry = false
+      }
+    }
     for (const rt of routes) {
       if (seen.has(rt.chat) || !symbolAllowed(rt, symbol)) continue
       seen.add(rt.chat)
@@ -106,10 +180,18 @@ export async function planTelegram(env: Env, r: TgResolver, sid: number, raw: st
       // Nhóm tắt loại tin này (msg-skip): vẫn tạo lượt giao nhưng ở trạng thái `skipped` ngay từ đầu. Worker là bên quyết duy nhất khi có
       // lượt giao: VPS xin giữ chỗ thì nhận `skipped` (không tự gửi một mình như khi Worker không biết nhóm), dự phòng cũng không gửi.
       const skip = signalSkipped(rt, raw, prep.parsed)
+      let dup = dupEntry
+      if (!dup && dcfg.on && prep.parsed.kind === 'update') {
+        try {
+          dup = await updateOfDup(env, rt.chat, sid, prep.keys, now)
+        } catch {
+          dup = false
+        }
+      }
       await env.DB.prepare(
         'INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, error, holder, lease_until, tries, next_at, created, updated, anchor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 0, ?, ?, ?)',
       )
-        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, skip ? 'skipped' : 'pending', skip ? TG_SKIP_KIND : null, now, now, prep.parsed.kind === 'update' && rt.needEntry !== false ? 1 : 0)
+        .bind(sid, rt.chat, grpOf(server, rt.group), prep.dedupe, prep.parsed.kind, prep.keys?.pkey ?? null, prep.keys?.pbase ?? null, dup || skip ? 'skipped' : 'pending', dup ? TG_DUP : skip ? TG_SKIP_KIND : null, now, now, prep.parsed.kind === 'update' && rt.needEntry !== false ? 1 : 0)
         .run()
       n++
     }
@@ -326,6 +408,18 @@ export async function doneFromVps(env: Env, server: string, body: unknown, now: 
   for (const it of items) {
     if (!(await isTarget(env, it.wid, server))) continue
     let row = await findRow(env, it.wid, it.chat)
+    if (!row && it.ok === false && it.error === TG_DUP) {
+      // VPS hủy tín hiệu vì trùng giá trước khi Worker kịp lập lượt giao: ghi sẵn lượt `skipped` để lập lượt sau (INSERT OR IGNORE) không thành `pending`.
+      const sig = await env.DB.prepare('SELECT raw FROM signals WHERE id = ?').bind(it.wid).first<{ raw: string }>()
+      const prep = sig ? prepareSignal(sig.raw) : null
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO tg_deliveries (sid, chat, grp, dkey, kind, pkey, pbase, state, error, holder, lease_until, tries, next_at, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'skipped', ?, NULL, 0, 0, 0, ?, ?)",
+      )
+        .bind(it.wid, it.chat, `${server}:?`, prep?.dedupe ?? null, prep?.parsed.kind ?? 'unknown', prep?.keys?.pkey ?? null, prep?.keys?.pbase ?? null, TG_DUP, now, now)
+        .run()
+      saved++
+      continue
+    }
     if (!row && it.ok && it.message_id) {
       // Chat Worker chưa biết (VPS gửi một mình): vẫn ghi lại để tin cập nhật sau này (kể cả do Worker gửi) trả lời được.
       const sig = await env.DB.prepare('SELECT raw FROM signals WHERE id = ?').bind(it.wid).first<{ raw: string }>()
@@ -352,6 +446,10 @@ export async function doneFromVps(env: Env, server: string, body: unknown, now: 
     } else if (it.ok === false && it.error === 'release' && row.state === 'pending' && row.holder === `vps:${server}`) {
       // VPS không còn nhóm này (vừa tắt/xóa ở VPS, chưa đồng bộ): nhả chỗ, Worker tự quyết theo cấu hình của nó sau thời gian ân hạn.
       await env.DB.prepare('UPDATE tg_deliveries SET holder = NULL, lease_until = 0, updated = ? WHERE sid = ? AND chat = ?').bind(now, row.sid, row.chat).run()
+      saved++
+    } else if (it.ok === false && it.error === TG_DUP && row.state === 'pending') {
+      // VPS hủy tín hiệu vì trùng giá (0.2.3): không bên nào gửi lượt này nữa (kể cả khi Worker đang giữ chỗ và chưa gửi).
+      await env.DB.prepare("UPDATE tg_deliveries SET state = 'skipped', error = ?, holder = NULL, lease_until = 0, updated = ? WHERE sid = ? AND chat = ? AND state = 'pending'").bind(TG_DUP, now, row.sid, row.chat).run()
       saved++
     } else if (it.ok === false && it.error === TG_NO_ENTRY && row.state === 'pending' && mine) {
       // VPS bỏ tin cập nhật vì nhóm chưa có tin Entry làm mốc (nhóm chỉ có ở VPS / công tắc của VPS).

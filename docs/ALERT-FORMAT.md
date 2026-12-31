@@ -42,6 +42,8 @@ Mọi thứ khác (JSON, text khác khuôn, thiếu trường) → `kind=unknown
 ## Chống trùng
 TradingView có thể gửi lại cùng alert. Khóa chống trùng của lệnh vào: `entry|symbol|tf|side|entry` trong `OCEAN_DEDUPE_SEC` (mặc định 300 giây). Tín hiệu cũ hơn `OCEAN_MAX_AGE_SEC` (mặc định 120 giây) không giao cho EA.
 
+Từ 0.2.3 còn lọc **trùng giá giữa các indicator**: tín hiệu vào lệnh đến sau cùng symbol, cùng hướng, Entry trùng (lệch tối đa `dedupTol`, mặc định 0) trong `dedupMin` phút (mặc định 15) với một tín hiệu đã giữ thì bị hủy, kể cả khi tên indicator hay khung khác nhau. Xem [SIGNAL-DEDUP.md](SIGNAL-DEDUP.md).
+
 ## Cách thêm mẫu thật mới
 1. Bắt body từ Worker (`GET /api/recent`) hoặc giao diện Server (tín hiệu `unknown` hiển thị body gốc).
 2. Dán nguyên văn vào mục này.

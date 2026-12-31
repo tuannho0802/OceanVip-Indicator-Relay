@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS account_params (
   changed_by INTEGER,                        -- users.id người đổi
   symbols TEXT,                              -- lọc symbol Worker đặt (JSON, '[]' = ALL, NULL = chưa đặt) (khớp migrations/0007_symbol_filter.sql)
   vps_symbols TEXT,                          -- lọc symbol bản cài trên VPS đang đặt (VPS báo, chỉ hiển thị)
+  tfs TEXT,                                  -- lọc khung Worker đặt (JSON, '[]' = ALL, NULL = chưa đặt) (khớp migrations/0027_tf_filter.sql)
+  vps_tfs TEXT,                              -- lọc khung bản cài trên VPS đang đặt (VPS báo, chỉ hiển thị)
   PRIMARY KEY (server, login)
 );
 -- ==== Bot + nhóm Telegram theo VPS (khớp migrations/0006_telegram.sql) ====

@@ -9,6 +9,7 @@
 
 import { pickSetup } from './params'
 import { type SymbolList, sanitizeSymbols } from './symbols'
+import { type TfList, sanitizeTfs } from './tfs'
 
 /** Số tài khoản MT4/MT5: chỉ gồm chữ số. */
 export const LOGIN_RE = /^\d{1,20}$/
@@ -32,6 +33,8 @@ export type AccountReport = {
   setup?: Record<string, string>
   /** Bộ lọc symbol do bản cài trên VPS đặt cho tài khoản này (`[]` = ALL); không có = bản cài không đặt. Chỉ để Worker hiển thị. */
   vps_symbols?: SymbolList
+  /** 0.2.3: bộ lọc khung thời gian do bản cài trên VPS đặt cho tài khoản này (`[]` = ALL); không có = bản cài không đặt. Chỉ để Worker hiển thị. */
+  vps_tfs?: TfList
 }
 
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
@@ -83,6 +86,10 @@ export function sanitizeAccountReports(v: unknown): AccountReport[] {
     if (o.vps_symbols !== undefined) {
       const vs = sanitizeSymbols(o.vps_symbols)
       if (vs) rep.vps_symbols = vs
+    }
+    if (o.vps_tfs !== undefined) {
+      const vt = sanitizeTfs(o.vps_tfs)
+      if (vt) rep.vps_tfs = vt
     }
     out.push(rep)
   }
